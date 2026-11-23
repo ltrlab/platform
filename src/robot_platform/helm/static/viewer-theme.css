@@ -98,6 +98,7 @@
 .embed .view-tools button,
 .embed .view-tools label {
   font-size: 12px;
+  font-weight: 700;
   padding: 4px 9px;
   box-shadow: 3px 3px 0 #000;
   cursor: pointer;

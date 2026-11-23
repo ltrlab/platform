@@ -171,7 +171,8 @@ strong {
   font-weight: 700;
 }
 /* Titles and values beside other controls are regular at 16 px, set apart from 12 px detail by size; bold stays on
-   eyebrows and short labels. Headings are Jersey 15, which has one weight and is sharp at 15, 30 and 45 px: h1, h2 and
+   eyebrows, short labels and, as in LTR WIKI and the Kitchen, on what is pressed or says a state: buttons and tabs at
+   15 px, pills at 12 px. Headings are Jersey 15, which has one weight and is sharp at 15, 30 and 45 px: h1, h2 and
    Helm's name are set at 30 px. Live numbers are var(--mono), whose digits are one width. */
 h1,
 h2,
@@ -186,8 +187,7 @@ h2,
 button {
   --pix: var(--pix-ink);
   --bw: 3px;
-  font: inherit;
-  line-height: 1.25;
+  font: 700 15px/1.25 var(--font);
   color: var(--page-text);
   background: var(--btn);
   border: var(--bw) solid var(--ink);
@@ -338,7 +338,7 @@ header {
 }
 header button,
 header .via {
-  font-size: 16px;
+  font-size: 15px;
   white-space: nowrap;
 }
 header .pill,
@@ -480,6 +480,7 @@ nav {
   align-items: center;
   gap: 6px;
   font-size: 12px;
+  font-weight: 700;
   padding: 3px 8px;
   border: 3px solid var(--line);
   border-image: var(--pix) 1/3px/0 stretch;
@@ -1638,7 +1639,7 @@ body[data-teleop-state='FAULT'] #t-state,
   box-shadow: none;
   background: none;
   color: var(--muted);
-  font-size: 16px;
+  font-size: 15px;
   line-height: 1.3;
 }
 .settings-nav button:hover:not(:disabled) {
@@ -2655,9 +2656,9 @@ body[data-touch='on'] .global-controls > div {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 4px;
   font-size: 12px;
-  padding: 6px 5px;
+  padding: 6px 3px;
   min-width: 0;
 }
 .pedal-actions kbd {
