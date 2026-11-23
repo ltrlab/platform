@@ -109,6 +109,12 @@ every session from starting. So on the robot Helm reads and saves them in `~/min
 - **The release** carries Helm's page, the 3D viewer and the locks, never meshes. `robot-platform deploy` installs the
   new release's dependencies and meshes and then restarts Helm on it, but never while a session or Check runs, so Helm
   and the loops it starts stay on one release.
+- **The page's files** are validated by what is in them. A browser asks on every load whether its copy still stands
+  (`no-cache`), and Helm answers by an ETag made from the file's bytes, with no Last-Modified (`page_file` in
+  `viewer/server.py`). Every file of a release carries the time 0, so a file's time and length, which aiohttp
+  validates a file by, did not tell a browser that a release had changed a file and kept its length. This covers
+  Helm's page and its folder under `/helm`, the viewer's page and files, and a model's limit review. The login page
+  and the headset's page are never stored (`no-store`).
 
 ## Resources
 
@@ -143,7 +149,8 @@ route and the mode pill the PC version had. A release that replaced saved operat
 
 `tests/unit/test_gello_bridge.py` (the link through the hub and relay with a real `LeaderLinkInput`, restamped leaders,
 a wrong machine or token refused, a silent Helm ending the connection), `tests/unit/test_helm_on_robot.py` (access and
-backoff, the gated server, operator files seeded, kept, updated and set aside, the mesh store's gzip and ETag),
+backoff, the gated server, operator files seeded, kept, updated and set aside, the mesh store's gzip and ETag,
+a page file fetched again after a release changed it and not its length),
 `tests/unit/test_helm_service.py` (prepare, the narrow key lines, the unit, a restart refused under a session, `run`'s
 options, mesh upload, dependencies, the bridge package, the locks) and `tests/unit/test_ops_release.py` (a built release
 has the page, the viewer, the locks and the buses' hardware profiles, and no meshes).

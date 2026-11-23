@@ -142,6 +142,9 @@ def test_the_page_needs_a_login_and_changes_need_control_but_any_device_may_stop
         ):
             served = await client.get(path)
             assert served.status == 200 and (await served.read()).startswith(starts)
+            # Validated by what is in it, not by its file's time, which is 0 in every release.
+            assert 'Last-Modified' not in served.headers
+            assert (await client.get(path, headers={'If-None-Match': served.headers['ETag']})).status == 304
         for other in (
             '/helm/helm.js',
             '/helm/fonts.css',
@@ -394,6 +397,68 @@ def test_the_mesh_store_serves_converted_meshes_by_digest_and_revalidates(tmp_pa
     async def run():
         async with TestClient(TestServer(viewer_app([profile], mesh_store=store))) as client:
             await scenario(client)
+
+    asyncio.run(run())
+
+
+def test_a_release_that_changes_a_page_file_and_not_its_length_is_fetched_again(tmp_path):
+    # Every file of a release carries the time 0 (ops/release.py), and a browser asks on each load whether its copy
+    # still stands. So a page file is validated by what is in it. By its time and length, as aiohttp validates a file,
+    # a release that changed "16px" to "15px" was answered "not modified", and the browser kept the old page.
+    import json
+    import os
+    from urllib.parse import quote
+
+    from aiohttp.test_utils import TestClient, TestServer
+    from robot_platform.models import ModelProfile
+    from robot_platform.viewer.server import create_app as viewer_app, page_files
+    from yarl import URL
+
+    (tmp_path / 'machine.urdf').write_text('<robot name="m"><link name="base"/></robot>')
+    (tmp_path / 'model.json').write_text(
+        json.dumps({'schema_version': 1, 'id': 'fixture', 'title': 'Box', 'urdf': 'machine.urdf'})
+    )
+    pages = tmp_path / 'pages'
+    (pages / 'fonts').mkdir(parents=True)
+    (tmp_path / 'outside.txt').write_text('never served')
+
+    def release(name, text):
+        (pages / name).write_text(text)
+        os.utime(pages / name, (0, 0))
+
+    async def changed(client, url, name, kinds, old, new):
+        release(name, old)
+        first = await client.get(url)
+        assert first.status == 200 and await first.text() == old and first.headers['Content-Type'] in kinds
+        assert first.headers['Cache-Control'] == 'no-cache' and 'Last-Modified' not in first.headers
+        kept = await client.get(url, headers={'If-None-Match': first.headers['ETag']})
+        assert kept.status == 304 and kept.headers['ETag'] == first.headers['ETag'] and await kept.read() == b''
+        release(name, new)  # The same length and the same time: only what is in it differs.
+        again = await client.get(url, headers={'If-None-Match': first.headers['ETag']})
+        assert again.status == 200 and await again.text() == new
+        assert again.headers['ETag'] != first.headers['ETag']
+
+    async def run():
+        app = viewer_app([ModelProfile.load(tmp_path / 'model.json')], index_html=pages / 'index.html')
+        app.router.add_get('/helm/{name:.*}', page_files(pages))  # As helm/server.py serves its own folder.
+        async with TestClient(TestServer(app)) as client:
+            await changed(client, '/', 'index.html', {'text/html'}, '<p>16px</p>', '<p>15px</p>')
+            await changed(client, '/helm/helm.css', 'helm.css', {'text/css'}, 'b{font-size:16px}', 'b{font-size:15px}')
+            scripts = {'text/javascript', 'application/javascript'}  # Python 3.12 names it as the standard now does.
+            await changed(client, '/helm/helm.js', 'helm.js', scripts, 'const size = 16;', 'const size = 15;')
+            head = await client.head('/helm/helm.css')
+            assert head.status == 200 and head.headers['ETag'] and await head.read() == b''
+            # Nothing outside the folder, by any spelling, and no folder.
+            for name in (
+                '..%2Foutside.txt',
+                '%2E%2E/outside.txt',
+                quote(str(tmp_path / 'outside.txt'), safe=''),
+                '',
+                'fonts',
+                'fonts/',
+                'missing.css',
+            ):
+                assert (await client.get(URL(f'/helm/{name}', encoded=True))).status == 404, name
 
     asyncio.run(run())
 

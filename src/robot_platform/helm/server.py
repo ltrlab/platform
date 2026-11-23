@@ -157,7 +157,7 @@ def create_app(
     starts. `restart()`: stop Helm so its service starts it again, as Joint zero's Verify needs to load the arms' new
     reference; None: the page says to restart it."""
     from aiohttp import web
-    from robot_platform.viewer.server import create_app as viewer_app
+    from robot_platform.viewer.server import create_app as viewer_app, page_files
     from .live_view import LiveView
     from .telemetry import select_telemetry
 
@@ -1601,5 +1601,5 @@ def create_app(
     app.router.add_get('/api/helm/episodes/{session}/{episode}', episode_get)
     app.router.add_get('/api/helm/episodes/{session}/{episode}/frame/{index}/{role}', episode_frame)
     app.router.add_post('/api/helm/episodes/{session}/{episode}/review', episode_review)
-    app.router.add_static('/helm', STATIC, show_index=False)
+    app.router.add_get('/helm/{name:.*}', page_files(STATIC))
     return app
