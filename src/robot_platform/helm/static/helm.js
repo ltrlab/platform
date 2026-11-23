@@ -5,6 +5,7 @@ import { LiveReplayCard, ReplayView, replayTelemetry } from './replay.js';
 import { driverText, HOLD_STILL, policyLabel, policyNote, policyOptions, policyStats, switchLabel } from './policy.js';
 import { GRIP_SETTINGS, gripLive, gripSettingText, gripSliderValue, gripView } from './grip.js';
 import { upsView } from './ups.js';
+import { powerView } from './power.js';
 import { bridgeView, headsetLinks, networkView } from './network.js';
 import { headView } from './head.js';
 import { taskView } from './task_view.js';
@@ -536,6 +537,7 @@ function render(state) {
   renderMaps(state);
   renderRecording(state);
   renderUps(state.ups);
+  renderPower(state);
   renderAccess(state);
   renderTune(state.tune, state);
   renderCheck(state.check);
@@ -644,6 +646,127 @@ function renderUps(ups) {
   banner.hidden = !view.banner;
   banner.textContent = view.banner?.text || '';
   banner.dataset.tone = view.banner?.tone || '';
+  pill.setAttribute('aria-label', `${view.title}. Open Settings, Power.`);
+}
+// The battery pill opens Settings → Power (power.js), the page that tells the UPS, the Jetson and the motors' supply.
+$('ups-pill').onclick = () => {
+  showTab('settings');
+  settingsPanel.show('power');
+};
+
+function clock(at) {
+  const time = typeof at === 'number' ? new Date(at * 1000) : at ? new Date(at) : null;
+  return time && !Number.isNaN(time.getTime())
+    ? time.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+    : '';
+}
+function definitions(host, rows) {
+  host.replaceChildren(
+    ...rows.flatMap(([term, value]) => {
+      const dt = document.createElement('dt'),
+        dd = document.createElement('dd');
+      dt.textContent = term;
+      dd.textContent = value;
+      return [dt, dd];
+    }),
+  );
+}
+function renderPower(state) {
+  if ($('settings-power').hidden) return; // Drawn while on screen only; the page reads the latest state when shown.
+  const view = powerView(state);
+  const ups = view.ups;
+  $('power-ups').dataset.tone = ups.tone;
+  $('power-ups-headline').textContent = ups.headline;
+  $('power-ups-fill').style.width = `${ups.level ?? 0}%`;
+  $('power-ups-summary').textContent = ups.summary;
+  definitions(
+    $('power-ups-rows'),
+    ups.rows.map(([term, value, extra]) =>
+      extra?.since ? [term, `${value} since ${clock(extra.since) || 'a moment ago'}`] : [term, value],
+    ),
+  );
+  $('power-ups-notes').replaceChildren(
+    ...ups.notes.map((note) => {
+      const line = document.createElement('p');
+      line.textContent = note;
+      return line;
+    }),
+  );
+  $('power-ups-history').hidden = !ups.events.length;
+  $('power-ups-events').replaceChildren(
+    ...ups.events.map((event) => {
+      const item = document.createElement('li'),
+        when = document.createElement('time');
+      when.textContent = clock(event.at);
+      if (event.at) when.dateTime = event.at;
+      item.append(when, document.createTextNode(event.text));
+      return item;
+    }),
+  );
+  const jetson = view.jetson;
+  $('power-jetson-status').textContent = jetson
+    ? 'Read with the UPS, every 2 s.'
+    : state.ups
+      ? 'Not read now: Minerva is not heard.'
+      : 'Helm runs in simulation here: there is no Jetson to read.';
+  definitions($('power-jetson-rows'), [
+    ...(jetson?.up ? [['Up', jetson.up]] : []),
+    ...(jetson?.zones || []).map((zone) => [zone.zone, zone.text]),
+  ]);
+  const arms = view.arms;
+  $('power-arms-status').textContent = arms.status;
+  $('power-arms-status').dataset.tone = arms.tone;
+  $('power-arms-summary').textContent = arms.summary ? `Supply ${arms.summary}` : '';
+  $('power-arms-summary').hidden = !arms.summary;
+  $('power-arms-sides').replaceChildren(
+    ...arms.sides
+      .filter((side) => side.drives.length)
+      .map((side) => {
+        const table = document.createElement('table'),
+          caption = table.createCaption(),
+          head = table.createTHead().insertRow();
+        caption.textContent = side.title;
+        for (const title of ['Drive', 'Supply', 'Temperature']) {
+          const cell = document.createElement('th');
+          cell.scope = 'col';
+          cell.textContent = title;
+          head.append(cell);
+        }
+        const body = table.createTBody();
+        for (const drive of side.drives) {
+          const row = body.insertRow();
+          const name = document.createElement('th');
+          name.scope = 'row';
+          name.textContent = drive.label;
+          row.append(name);
+          const volts = row.insertCell();
+          volts.textContent = drive.volts;
+          if (drive.age) {
+            const age = document.createElement('small');
+            age.textContent = drive.age;
+            volts.append(age);
+          }
+          volts.dataset.stale = String(drive.stale);
+          const heat = row.insertCell();
+          heat.textContent = drive.temperature;
+          heat.dataset.stale = String(drive.temperatureStale);
+        }
+        return table;
+      }),
+  );
+  $('power-arms-note').textContent = arms.note;
+  const head = view.head;
+  $('power-head-status').textContent = head.status;
+  $('power-head-status').dataset.tone = head.tone;
+  $('power-head-servos').replaceChildren(
+    ...head.servos.map((servo) => {
+      const line = document.createElement('p');
+      line.textContent = [servo.label, servo.volts, servo.temperature, servo.torque, servo.alarms]
+        .filter(Boolean)
+        .join(' · ');
+      return line;
+    }),
+  );
 }
 
 // Gripper force feedback: the leader trigger pushes open while the robot's gripper squeezes, only while following.

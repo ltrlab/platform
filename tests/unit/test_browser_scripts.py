@@ -114,6 +114,13 @@ def test_the_ups_pill_and_banner_say_what_the_battery_is_doing():
     assert result.returncode == 0, result.stderr.decode(errors='replace')[-2000:]
 
 
+def test_the_power_page_tells_the_ups_the_jetson_and_the_motors_supply_from_what_was_read():
+    node = shutil.which('node')
+    assert node, 'Node.js is required to check the Power page'
+    result = subprocess.run([node, str(ROOT / 'tests/ui/test_helm_power.mjs')], capture_output=True, timeout=60)
+    assert result.returncode == 0, result.stderr.decode(errors='replace')[-2000:]
+
+
 def test_policy_mode_choices_and_card_text():
     node = shutil.which('node')
     assert node, 'Node.js is required to check the policy mode page'

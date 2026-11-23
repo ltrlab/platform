@@ -108,6 +108,53 @@ def test_the_watcher_tells_ok_missing_stale_and_unreachable_apart():
     assert offline['last']['source'] == 'battery' and offline['last']['seen_s_ago'] == round(SILENT_S + 1)
 
 
+def test_the_robot_script_passes_on_the_services_last_transitions_when_its_log_changes(tmp_path):
+    state, log = tmp_path / 'state.json', tmp_path / 'events.jsonl'
+    state.write_text(json.dumps(dict(ON_POWER, updated_at=time.time())))
+    rows = [
+        {'at': '2026-11-21T18:00:00+00:00', 'event': 'started', 'config': {'cells': 3}},
+        {'at': '2026-11-21T18:02:11+00:00', 'event': 'on_battery', 'voltage_v': 11.92, 'current_a': -1.38},
+        {'at': '2026-11-21T18:03:11+00:00', 'event': 'battery_sample', 'percent': 60},
+        {'at': '2026-11-21T18:09:40+00:00', 'event': 'power_back', 'on_battery_s': 449, 'used_wh': 1.8},
+    ]
+    log.write_text(''.join(json.dumps(row) + '\n' for row in rows) + 'half a line')
+    script = subprocess.Popen(
+        [sys.executable, '-u', '-c', helm_ups.WATCH, str(state), str(log)], stdout=subprocess.PIPE, text=True
+    )
+    try:
+        record = json.loads(script.stdout.readline())
+        # Transitions only: not the service's start (its whole profile) nor its samples on battery.
+        assert [row['event'] for row in record['events']] == ['on_battery', 'power_back']
+        assert 'events' not in json.loads(script.stdout.readline())  # Unchanged: not sent again.
+        with log.open('a') as handle:
+            handle.write('\n' + json.dumps({'at': '2026-11-21T19:00:00+00:00', 'event': 'level_low'}) + '\n')
+        record = json.loads(script.stdout.readline())
+        assert [row['event'] for row in record['events']] == ['on_battery', 'power_back', 'level_low']
+    finally:
+        script.kill()
+        script.wait(5)
+
+
+def test_the_watcher_keeps_the_last_transitions_it_heard_and_the_release_names_its_pack():
+    clock = Clock()
+    watch = UpsWatch(lambda address: None, lambda: 'tether', clock=clock)
+    assert watch.snapshot()['events'] is None
+    watch.take({'missing': False, 'events': [{'event': 'on_battery'}, 'not a row']})
+    watch.take({'missing': False})  # A line without them keeps the last ones.
+    clock.now += SILENT_S + 1
+    assert watch.snapshot()['events'] == [{'event': 'on_battery'}]  # A history, kept while the robot is not heard.
+    profile = helm_ups.ups_profile()
+    assert profile == {
+        'cells': 3,
+        'capacity_wh': 28.0,
+        'pack_ohm': 0.2,
+        'notice_s': 30.0,
+        'grace_s': 60.0,
+        'terminate_s': 30.0,
+        'assumed': True,
+    }
+
+
 def test_the_watcher_passes_the_jetsons_readings_on_only_while_the_robot_is_heard():
     clock = Clock()
     watch = UpsWatch(lambda address: None, lambda: 'tether', clock=clock)

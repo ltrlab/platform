@@ -70,7 +70,10 @@ and never shut anything down. The install stops and disables that service; port 
   - A watcher keeps one pinned SSH command open on the robot that prints the state file and its age every 2 s. The age
     is measured by the robot's own clock, never compared with the viewer's.
   - A battery pill sits in the header on every tab: green when charging or full, amber on battery, red when low or
-    shutting down, grey with no reading.
+    shutting down, grey with no reading. Pressing it opens Settings → Power (`static/power.js`): the charge, the pack's
+    voltage, current, power and cell voltage, the time to shutdown on battery, the running service's thresholds, the
+    pack from the release's profile, and the service's last transitions from `events.jsonl`, which the watcher passes on
+    when the log changes (never its start or its samples on battery).
   - A banner shows on battery and during a shutdown, with the charge, the estimated time left and what to do.
   - While critical or shutting down Helm refuses to start teleop, recording, the servo sweep or return, Minerva Check's
     live sweep and the gripper zero. When a shutdown is announced it stops the recording, then the teleop session and

@@ -197,6 +197,9 @@ def create_app(
     from .telemetry import select_telemetry
 
     token = token or secrets.token_urlsafe(24)
+    from .ups import ups_profile
+
+    power_profile = ups_profile()  # Read once: the release's files do not change under a running Helm.
     camera_change = asyncio.Lock()
     video_sockets = set()
     from .xr import Headset
@@ -372,6 +375,11 @@ def create_app(
         state['tune'] = tune.snapshot() if tune is not None else None
         state['gripper_zero'] = grippers.snapshot() if grippers is not None else None
         state['ups'] = ups.snapshot() if ups is not None else None
+        # Settings → Power: the pack as this release describes it, and whether software can cut the arms' power.
+        state['power'] = {
+            'ups_profile': power_profile if ups is not None else None,
+            'arms_cutoff': session.device.get('programmatic_power_cutoff'),
+        }
         state['calibration'] = calibration.snapshot() if calibration is not None else None
         state['head_alignment'] = head_alignment.snapshot() if head_alignment is not None else None
         state['maps'] = maps.snapshot() if maps is not None else None

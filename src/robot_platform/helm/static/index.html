@@ -84,10 +84,11 @@
         <span id="access-pill" class="pill" role="status" hidden></span>
         <button id="access-claim" type="button" hidden>Take control</button>
         <span id="net-pill" class="pill" role="status" hidden></span>
-        <span id="ups-pill" class="pill" role="status" data-tone="muted" title="Reading Minerva's UPS"
+        <!-- The battery opens Settings → Power, where the UPS, the Jetson and the motors' supply are told in full. -->
+        <button id="ups-pill" class="pill" type="button" data-tone="muted" title="Reading Minerva's UPS"
           ><span class="battery" aria-hidden="true"><span class="battery-fill"></span></span
           ><svg class="bolt" viewBox="0 0 8 12" aria-hidden="true"><path d="M5 0 0 7h3l-1 5 6-8H4z" /></svg
-          ><span id="ups-text">…</span></span
+          ><span id="ups-text">…</span></button
         >
         <span id="mode-pill" class="pill" role="status">Robot mode</span>
         <span id="feed-pill" class="pill" role="status"
@@ -1053,6 +1054,47 @@
                 <button id="camera-refresh">Read camera settings</button>
                 <p id="camera-status" role="status" aria-live="polite" class="muted"></p>
                 <div id="camera-cards"></div>
+              </section>
+              <section id="settings-power" class="settings-group" hidden>
+                <h2>Power</h2>
+                <p class="muted">
+                  What runs Minerva and how it is: the UPS that keeps the Jetson up and shuts it down cleanly before
+                  its battery runs out, the Jetson itself, the arms' motor power as each drive reads it, and the head's
+                  servos. Every value is read, never guessed; one no reader has says where to read it.
+                </p>
+                <div class="power-cards">
+                  <article id="power-ups" class="power-card" aria-labelledby="power-ups-title">
+                    <h3 id="power-ups-title">Jetson UPS</h3>
+                    <div class="power-gauge">
+                      <span class="power-battery" aria-hidden="true"><span id="power-ups-fill"></span></span>
+                      <b id="power-ups-headline">…</b>
+                    </div>
+                    <p id="power-ups-summary" class="power-status"></p>
+                    <dl id="power-ups-rows" class="power-rows"></dl>
+                    <div id="power-ups-notes" class="power-notes muted"></div>
+                    <details id="power-ups-history" class="power-history">
+                      <summary>Recent UPS events</summary>
+                      <ol id="power-ups-events"></ol>
+                    </details>
+                  </article>
+                  <article id="power-jetson" class="power-card" aria-labelledby="power-jetson-title">
+                    <h3 id="power-jetson-title">Jetson</h3>
+                    <p id="power-jetson-status" class="power-status"></p>
+                    <dl id="power-jetson-rows" class="power-rows"></dl>
+                  </article>
+                  <article id="power-arms" class="power-card wide" aria-labelledby="power-arms-title">
+                    <h3 id="power-arms-title">Arm motors</h3>
+                    <p id="power-arms-status" class="power-status"></p>
+                    <p id="power-arms-summary" class="power-figure"></p>
+                    <div id="power-arms-sides" class="power-sides"></div>
+                    <p id="power-arms-note" class="muted"></p>
+                  </article>
+                  <article id="power-head" class="power-card" aria-labelledby="power-head-title">
+                    <h3 id="power-head-title">Head servos</h3>
+                    <p id="power-head-status" class="power-status"></p>
+                    <div id="power-head-servos" class="power-servos"></div>
+                  </article>
+                </div>
               </section>
               <section id="settings-network" class="settings-group" hidden>
                 <h2>Network</h2>

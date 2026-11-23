@@ -26,13 +26,15 @@ else:  # The SSH client stages these two source files together, by content hash.
 
 
 POWER_ON_RANGE = 0x7029  # zero_sta: the window a drive puts its angle in at power-on (0: 0…2π, 1: −π…π).
+SUPPLY = 0x701C  # VBUS: the drive's supply voltage, the arms' motor power as the drive sees it (Settings → Power).
+SUPPLY_BUDGET_S = 0.25  # The live stream reads a supply voltage only after a scan quicker than this.
 
 
 def stopped_exchange(exchange):
     def call(bus, frame, kind, parameter):
         if kind not in {'identity', 'stop', 'version', 'read'}:
             raise ValueError('Calibration permits stopped reads only')
-        if kind == 'read' and parameter not in {0x7005, 0x7019, 0x701B, POWER_ON_RANGE}:
+        if kind == 'read' and parameter not in {0x7005, 0x7019, 0x701B, SUPPLY, POWER_ON_RANGE}:
             raise ValueError('Calibration parameter is not allowlisted')
         return exchange(bus, frame, kind, parameter)
 
@@ -137,7 +139,8 @@ def alternating(motors):
 def live_scan(reader, motors, *, power_on=True):
     """Stop and read every motor, rows in roster order, each with the temperature its stop reply reports.
     Requests alternate buses, so one adapter answers while the other waits out its spacing. `power_on` also reads each drive's zero_sta, for Check's scan; the live
-    stream never uses it, and skipping it cuts each frame by a third."""
+    stream never uses it, and skipping it cuts each frame by a third. With it each drive's supply voltage is read
+    too; the live stream reads one drive's a frame instead (supply_reading)."""
 
     def request(motor, *args):
         try:
@@ -161,7 +164,23 @@ def live_scan(reader, motors, *, power_on=True):
                 rows[motor['name']]['zero_sta'] = reader.request(motor, 'read', POWER_ON_RANGE)
             except (TimeoutError, RuntimeError):
                 rows[motor['name']]['zero_sta'] = None  # Firmware without the parameter: unknown, not silent.
+        # And each drive's supply voltage, for Check's report, in a pass of its own so the buses still alternate:
+        # unknown, never silent, when a drive does not answer.
+        for motor in rank if power_on else ():
+            try:
+                rows[motor['name']]['supply_v'] = reader.request(motor, 'read', SUPPLY)
+            except (TimeoutError, RuntimeError):
+                rows[motor['name']]['supply_v'] = None
     return [rows[motor['name']] for motor in motors]
+
+
+def supply_reading(reader, motor):
+    """One drive's supply voltage for the live stream, asked once (no repeat): {'name', 'supply_v'}, or None when it
+    does not answer, which ends the stream's supply reads (stream in main)."""
+    try:
+        return {'name': motor['name'], 'supply_v': reader.request(motor, 'read', SUPPLY, repeat=False)}
+    except (TimeoutError, RuntimeError):
+        return None
 
 
 def run_capture(device, reference, *, live=None, maintain=None):
@@ -276,6 +295,7 @@ def main():
         signal.signal(signal.SIGHUP, signal.SIG_IGN)
         started = time.perf_counter()
         sequence = rejected = consecutive = 0
+        supplied = 0  # The next drive whose supply voltage a frame reads; None once one did not answer.
         result['raw_frames'] = str(directory / (name + '-frames.jsonl'))
         with (directory / (name + '-frames.jsonl')).open('x') as audit:
             try:
@@ -323,6 +343,14 @@ def main():
                         )
                         continue  # Never emit or freshen a partial scan.
                     consecutive = 0
+                    # One drive's supply voltage a frame, in turn, after the positions and outside their scan time:
+                    # a stopped read like theirs, asked once. A drive that does not answer ends these reads for this
+                    # stream and a slow scan skips one, so a frame never waits long on it (the PC drops a frame that
+                    # comes later than 0.75 s after its request).
+                    supply = None
+                    if supplied is not None and span <= SUPPLY_BUDGET_S:
+                        supply = supply_reading(reader, motors[supplied % len(motors)])
+                        supplied = None if supply is None else supplied + 1
                     sequence += 1
                     frame = {
                         'kind': 'positions',
@@ -332,6 +360,7 @@ def main():
                         'asset_id': device['asset_id'],
                         'scan_seconds': span,
                         'motors': rows,
+                        'supply': supply,
                         'enable_requested': False,
                         'parameter_writes_requested': False,
                     }

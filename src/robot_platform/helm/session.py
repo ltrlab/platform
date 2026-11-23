@@ -164,6 +164,7 @@ class HelmSession:
             self.labels = {s['motor']: s['label'] for s in self.steps}
             self.labels.update({t['motor']: t['motor'].replace('_', ' ').capitalize() for t in self.transmissions})
             self.raw, self.frame, self.received = None, None, 0.0
+            self.supply = {}  # Motor -> (its drive's supply voltage, when it was read): one a reader frame, in turn.
             self.feed = dict(
                 state='disconnected',
                 message='Not connected. Press Connect to read the disabled motors.',
@@ -284,6 +285,14 @@ class HelmSession:
                 positions[transmission['joint']] = row['cad_value']
                 rows.append(row)
             self.raw, self.frame, self.received = raw, frame, self.clock()
+            supply = frame.get('supply')
+            if (
+                isinstance(supply, dict)
+                and supply.get('name') in raw
+                and type(supply.get('supply_v')) in (int, float)
+                and math.isfinite(supply['supply_v'])
+            ):
+                self.supply[supply['name']] = (supply['supply_v'], self.received)
             self.feed['state'] = 'reading'
             self._guide = {
                 'model': self.model.profile.id,
@@ -463,6 +472,12 @@ class HelmSession:
                     'age_seconds': age,
                     'fresh': self.fresh(),
                     'scan_seconds': self.frame['scan_seconds'] if self.frame else None,
+                },
+                # The arm drives' supply voltages, read by the reader one a frame in turn (Settings → Power), each
+                # with how long ago it was read.
+                'supply': {
+                    motor: {'volts': round(volts, 2), 'age_s': round(self.clock() - at, 1)}
+                    for motor, (volts, at) in self.supply.items()
                 },
                 'limits': {
                     'rows': rows,

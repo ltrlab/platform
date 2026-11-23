@@ -13,17 +13,44 @@ import shlex
 import threading
 import time
 
-from robot_platform.ops.ups import STATE
+from robot_platform.ops.ups import EVENTS, STATE
 
 STALE_S = 10.0  # A state the service wrote longer ago than this (robot clock): the service is not running.
 SILENT_S = 8.0  # No line from the robot for this long (PC clock): the link is down; reconnect.
 
-# Runs on the robot (python3 -u -c WATCH <state path>): the state and its age every 2 s, off the control CPUs, with the
-# Jetson's own readings (`host`) for the login page's bar: how long it has been up and its temperatures by thermal
-# zone, read as Minerva Check's health probe reads them. A file another computer lacks is left out.
+# Runs on the robot (python3 -u -c WATCH <state path> [<event log>]): the state and its age every 2 s, off the control
+# CPUs, with the Jetson's own readings (`host`) for the login page's bar: how long it has been up and its temperatures
+# by thermal zone, read as Minerva Check's health probe reads them. A file another computer lacks is left out. When
+# the service's event log has changed, a line also carries its last transitions (`events`) for Settings → Power.
 WATCH = r"""
 import glob, json, os, sys, time
 path = sys.argv[1]
+log = sys.argv[2] if len(sys.argv) > 2 else None
+seen = None
+def events():
+    global seen
+    try:
+        info = os.stat(log)
+    except Exception:
+        return None
+    if (info.st_size, info.st_mtime) == seen:
+        return None
+    seen = (info.st_size, info.st_mtime)
+    found = []
+    try:
+        with open(log, 'rb') as handle:
+            handle.seek(max(0, info.st_size - 8192))
+            lines = handle.read().decode('utf-8', 'replace').splitlines()
+    except Exception:
+        return found
+    for line in lines[-40:]:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get('event') not in ('battery_sample', 'started'):
+            found.append(row)
+    return found[-12:]
 try:
     os.nice(10)
 except Exception:
@@ -69,12 +96,15 @@ while True:
     except Exception as exc:
         record['error'] = str(exc) or type(exc).__name__
     record['host'] = host()
+    tail = events()
+    if tail is not None:
+        record['events'] = tail
     print(json.dumps(record), flush=True)
     time.sleep(2)
 """
 
 
-def robot_ups(profile, *, open_ssh=None, timeout=5.0, path=STATE):
+def robot_ups(profile, *, open_ssh=None, timeout=5.0, path=STATE, log=EVENTS):
     """open(address) -> a line stream of the robot's UPS state, over the pinned SSH connection."""
 
     def open_connection(address):
@@ -82,9 +112,8 @@ def robot_ups(profile, *, open_ssh=None, timeout=5.0, path=STATE):
 
         client = (open_ssh or connect)(profile, address=address, timeout=timeout)
         try:
-            _stdin, out, _err = open_command(
-                client, 'python3 -u -c ' + shlex.quote(WATCH) + ' ' + shlex.quote(path), timeout=timeout
-            )
+            command = ' '.join(['python3 -u -c', shlex.quote(WATCH), shlex.quote(path), shlex.quote(log)])
+            _stdin, out, _err = open_command(client, command, timeout=timeout)
             out.channel.settimeout(SILENT_S)  # A line comes every 2 s; silence means the link is down.
         except BaseException:
             client.close()
@@ -104,6 +133,27 @@ def robot_ups(profile, *, open_ssh=None, timeout=5.0, path=STATE):
     return open_connection
 
 
+def ups_profile(path=None):
+    """The UPS profile beside this release (config/devices/minerva-ups.json) for Settings → Power: the pack, and the
+    timing of a shutdown, as this release installs them; None without one. The thresholds the page shows are the
+    running service's own (its state's `thresholds`), which an older install may set apart from these."""
+    from pathlib import Path
+
+    from robot_platform.ops.ups import load_config, release_config
+
+    path = path or release_config()
+    if path is None:
+        return None
+    try:
+        config = load_config(path)
+        note = json.loads(Path(path).read_text(encoding='utf-8')).get('note') or ''
+    except (OSError, ValueError, AttributeError):
+        return None
+    profile = {key: config[key] for key in ('cells', 'capacity_wh', 'pack_ohm', 'notice_s', 'grace_s', 'terminate_s')}
+    profile['assumed'] = 'assumed' in note  # The capacity and resistance, until a logged discharge measures them.
+    return profile
+
+
 class UpsWatch:
     """The robot's latest UPS state for Helm. `transport(address)` opens a line stream (robot_ups); `address()`
     is where Minerva is reached now (tether or Wi-Fi). `on_shutdown(record)` runs once per announced shutdown."""
@@ -114,6 +164,7 @@ class UpsWatch:
         self._lock = threading.Lock()
         self._record = self._heard_at = self._error = self._connection = None
         self._good = None  # The latest record with a fresh state: shown as "last seen" when offline.
+        self._events = None  # The service's last transitions, as a line last carried them (WATCH): a history.
         self._handled = None  # The announced shutdown already acted on (its start time).
         self._closed = threading.Event()
         self._thread = None
@@ -181,6 +232,8 @@ class UpsWatch:
             self._record, self._heard_at, self._error = record, self.clock(), None
             if fresh:
                 self._good = (record, self._heard_at)
+            if isinstance(record.get('events'), list):
+                self._events = [row for row in record['events'] if isinstance(row, dict)]
         shutdown = state.get('shutdown') if fresh else None
         if isinstance(shutdown, dict) and shutdown.get('since') != self._handled:
             self._handled = shutdown.get('since')
@@ -189,9 +242,11 @@ class UpsWatch:
 
     def snapshot(self):
         """What the pill and banner show: status ok, missing (no service), stale, unreachable or starting. `host`:
-        the Jetson's own readings from the latest line (WATCH), while the robot is heard."""
+        the Jetson's own readings from the latest line (WATCH), while the robot is heard. `events`: the service's last
+        transitions (a history, kept while the robot is not heard)."""
         with self._lock:
             record, heard_at, error, good = self._record, self._heard_at, self._error, self._good
+            events = list(self._events) if self._events is not None else None
         now = self.clock()
         heard = heard_at is not None and now - heard_at <= SILENT_S
         result = {
@@ -202,6 +257,7 @@ class UpsWatch:
             'error': error,
             'last': None,
             'host': None,
+            'events': events,
         }
         if not heard:
             if error is not None or heard_at is not None:

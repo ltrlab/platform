@@ -97,6 +97,29 @@ def test_session_starts_disconnected_with_every_motor_and_seeded_directions(helm
     assert guide['live'] is False and 'NOT CONNECTED' in guide['badge']
 
 
+def test_the_readers_supply_voltages_are_kept_by_drive_with_their_age(helm):
+    assert helm.snapshot()['supply'] == {}
+    first = frame(helm, 1)
+    first['supply'] = {'name': 'left_arm_j1', 'supply_v': 47.83}
+    helm.on_frame(first)
+    helm.test_clock.now += 2.5
+    second = frame(helm, 2)
+    second['supply'] = {'name': 'right_gripper', 'supply_v': 47.61}
+    helm.on_frame(second)
+    helm.test_clock.now += 0.5
+    assert helm.snapshot()['supply'] == {
+        'left_arm_j1': {'volts': 47.83, 'age_s': 3.0},
+        'right_gripper': {'volts': 47.61, 'age_s': 0.5},
+    }
+    # A frame with none, or with one that is not a drive's reading, changes nothing.
+    for sequence, supply in enumerate(
+        (None, {'name': 'not_a_motor', 'supply_v': 48.0}, {'name': 'left_arm_j1', 'supply_v': float('nan')}), 3
+    ):
+        helm.on_frame(dict(frame(helm, sequence), supply=supply))
+    assert set(helm.snapshot()['supply']) == {'left_arm_j1', 'right_gripper'}
+    assert helm.snapshot()['supply']['left_arm_j1']['volts'] == 47.83
+
+
 def test_live_frames_drive_the_model_and_record_limits(helm):
     sweep(helm, 'left_arm_j2', [0.0, -0.6, -0.6, 0.9, 0.9])
     guide = helm.guide()
