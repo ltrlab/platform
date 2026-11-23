@@ -18,9 +18,11 @@ from robot_platform.ops.ups import STATE
 STALE_S = 10.0  # A state the service wrote longer ago than this (robot clock): the service is not running.
 SILENT_S = 8.0  # No line from the robot for this long (PC clock): the link is down; reconnect.
 
-# Runs on the robot (python3 -u -c WATCH <state path>): the state and its age every 2 s, off the control CPUs.
+# Runs on the robot (python3 -u -c WATCH <state path>): the state and its age every 2 s, off the control CPUs, with the
+# Jetson's own readings (`host`) for the login page's bar: how long it has been up and its temperatures by thermal
+# zone, read as Minerva Check's health probe reads them. A file another computer lacks is left out.
 WATCH = r"""
-import json, os, sys, time
+import glob, json, os, sys, time
 path = sys.argv[1]
 try:
     os.nice(10)
@@ -30,6 +32,26 @@ try:  # The background CPUs when the split is installed (robot_platform.ops.cpu_
     os.sched_setaffinity(0, json.load(open('/etc/minerva/cpu-partition.json'))['background'])
 except Exception:
     pass
+def host():
+    found, temperatures = {}, {}
+    try:
+        with open('/proc/uptime') as handle:
+            found['uptime_s'] = round(float(handle.read().split()[0]))
+    except Exception:
+        pass
+    for zone in sorted(glob.glob('/sys/class/thermal/thermal_zone*')):
+        try:
+            with open(zone + '/type') as handle:
+                name = handle.read().strip()
+            with open(zone + '/temp') as handle:
+                value = int(handle.read().strip()) / 1000
+        except Exception:
+            continue
+        if name and -40 < value < 150:
+            temperatures[name] = round(value, 1)
+    if temperatures:
+        found['temperatures_c'] = temperatures
+    return found
 while True:
     record = {'missing': False}
     try:
@@ -46,6 +68,7 @@ while True:
         record['missing'] = True
     except Exception as exc:
         record['error'] = str(exc) or type(exc).__name__
+    record['host'] = host()
     print(json.dumps(record), flush=True)
     time.sleep(2)
 """
@@ -165,7 +188,8 @@ class UpsWatch:
                 threading.Thread(target=self.on_shutdown, args=(record,), daemon=True, name='helm-ups-shutdown').start()
 
     def snapshot(self):
-        """What the pill and banner show: status ok, missing (no service), stale, unreachable or starting."""
+        """What the pill and banner show: status ok, missing (no service), stale, unreachable or starting. `host`:
+        the Jetson's own readings from the latest line (WATCH), while the robot is heard."""
         with self._lock:
             record, heard_at, error, good = self._record, self._heard_at, self._error, self._good
         now = self.clock()
@@ -177,6 +201,7 @@ class UpsWatch:
             'poweroff_in_s': None,
             'error': error,
             'last': None,
+            'host': None,
         }
         if not heard:
             if error is not None or heard_at is not None:
@@ -184,6 +209,7 @@ class UpsWatch:
             if good is not None:
                 result['last'] = dict(good[0].get('state') or {}, seen_s_ago=round(now - good[1]))
             return result
+        result['host'] = record.get('host') if isinstance(record.get('host'), dict) else None
         result['age_s'] = record.get('age_s')
         if record.get('missing'):
             result['status'] = 'missing'

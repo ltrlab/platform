@@ -35,7 +35,42 @@ LOGIN_FILES = frozenset(
         '/helm/sky.js',
     }
 )
+# Also before a login: the login page's bar, which says which robot this is (robot_plate).
+ROBOT_PLATE = '/api/helm/robot'
 RETURN_MOVED_RAD = 0.02  # A confirmed return starts only if no joint moved more than this since it was shown.
+
+
+def robot_plate(device, asset_id, ups_view, *, simulation=False):
+    """Which robot this is and a few of its readings, for the login page's bar: anyone who reaches the page sees
+    them. Its name, unit and host name (on its certificate already), its UPS battery and the Jetson's temperature
+    and uptime (helm.ups's watch); never its address, a session, the operator's files or a serial."""
+    view = ups_view or {}
+    state = view.get('state') if view.get('status') == 'ok' else None
+    battery = None
+    if isinstance(state, dict) and state.get('sensor') == 'ok' and type(state.get('percent')) in (int, float):
+        battery = {key: state.get(key) for key in ('percent', 'source', 'charge', 'level', 'minutes_left')}
+        battery['shutting_down'] = bool(state.get('shutdown'))
+    host = view.get('host') or {}
+    temperatures = [value for value in (host.get('temperatures_c') or {}).values() if type(value) in (int, float)]
+    jetson = None
+    if temperatures or type(host.get('uptime_s')) in (int, float):
+        jetson = {
+            'temperature_c': max(temperatures) if temperatures else None,
+            'uptime_s': host.get('uptime_s') if type(host.get('uptime_s')) in (int, float) else None,
+        }
+    name = str(device.get('robot') or 'robot')
+    return {
+        'robot': name[:1].upper() + name[1:],
+        'unit': asset_id,
+        'host': device.get('hostname'),
+        'mode': 'simulation' if simulation else 'robot',
+        # The UPS watch's status (helm.ups): ok, missing, stale (the robot heard), starting or unreachable.
+        'reading': view.get('status') if ups_view is not None else None,
+        'battery': battery,
+        'jetson': jetson,
+    }
+
+
 RESTART_DELAY_S = 1.5  # Joint zero's Verify answers the page before Helm stops to load the new reference.
 
 
@@ -257,7 +292,9 @@ def create_app(
         async def gate(request, handler):
             """Logged-in devices only; changes only from the device in control, except stopping."""
             path = request.path
-            if path in ('/login', '/api/helm/login') or (request.method == 'GET' and path in LOGIN_FILES):
+            if path in ('/login', '/api/helm/login') or (
+                request.method == 'GET' and path in LOGIN_FILES | {ROBOT_PLATE}
+            ):
                 return await handler(request)
             session_token = request.cookies.get(COOKIE)
             if access.session(session_token) is None:
@@ -375,6 +412,16 @@ def create_app(
 
     async def login_page(_request):
         return web.FileResponse(STATIC / 'login.html', headers={'Cache-Control': 'no-store'})
+
+    async def plate(_request):
+        """Before a login too (robot_plate): read from memory, so asking often costs the robot nothing."""
+        card = robot_plate(
+            session.device,
+            session.asset_id,
+            ups.snapshot() if ups is not None else None,
+            simulation=simulation_only,
+        )
+        return web.json_response(card, headers={'Cache-Control': 'no-store'})
 
     async def login(request):
         """A password and a device name for a session cookie (helm.access)."""
@@ -1547,6 +1594,7 @@ def create_app(
     app.router.add_post('/api/helm/cameras/{role}', camera_set)
     app.router.add_get('/api/helm/cameras/{role}/frame', camera_frame)
     app.router.add_get('/api/helm/state', state)
+    app.router.add_get(ROBOT_PLATE, plate)
     if access is not None:
         app.router.add_get('/login', login_page)
         app.router.add_post('/api/helm/login', login)

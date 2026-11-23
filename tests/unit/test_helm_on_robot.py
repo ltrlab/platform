@@ -2,6 +2,7 @@
 wired, Check's tether item, and teleop through the GELLO bridge (refused without one, its link bound on the tether)."""
 
 import asyncio
+import json
 from pathlib import Path
 import re
 import time
@@ -10,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from robot_platform.helm.access import Access, save_password, stop_request
-from robot_platform.helm.server import LOGIN_FILES, STATIC, create_app
+from robot_platform.helm.server import LOGIN_FILES, ROBOT_PLATE, STATIC, create_app, robot_plate
 from robot_platform.helm.session import WIRED, HelmSession
 from robot_platform.helm.teleop import TeleopSession
 from robot_platform.ops.ssh import TETHER
@@ -113,12 +114,64 @@ def test_the_login_page_asks_for_exactly_what_is_served_before_a_login():
     assert all((STATIC / path.removeprefix('/helm/')).is_file() for path in LOGIN_FILES)
     # What the login itself needs is still on the page: the device's name, the password and where they are sent.
     assert all(part in page for part in ('id="device"', 'id="password"', "fetch('/api/helm/login'", 'id="error"'))
+    assert f"fetch('{ROBOT_PLATE}'" in page  # The bar that says which robot this is: its one request.
     # The fonts the page uses come with their licences, which need no login to be owed.
     assert {path.name for path in (STATIC / 'fonts').glob('OFL-*.txt')} >= {
         'OFL-Jersey15.txt',
         'OFL-AtkinsonHyperlegibleNext.txt',
         'OFL-AtkinsonHyperlegibleMono.txt',
     }
+
+
+def test_the_robot_plate_says_which_robot_and_how_it_is_and_nothing_a_login_keeps():
+    device = {
+        'robot': 'minerva',
+        'hostname': 'aizee-rover',
+        'address': '192.0.2.7',
+        'machine_id': 'ab' * 16,
+        'module_serial': '1234567890123',
+    }
+    ups = {
+        'status': 'ok',
+        'state': {
+            'sensor': 'ok',
+            'source': 'battery',
+            'charge': 'discharging',
+            'level': 'low',
+            'percent': 22,
+            'minutes_left': 41,
+            'voltage_v': 10.91,
+            'shutdown': None,
+        },
+        'host': {'uptime_s': 670000, 'temperatures_c': {'cpu-thermal': 47.2, 'tj-thermal': 48.9}},
+    }
+    card = robot_plate(device, 'minerva-production-01', ups)
+    assert card == {
+        'robot': 'Minerva',
+        'unit': 'minerva-production-01',
+        'host': 'aizee-rover',
+        'mode': 'robot',
+        'reading': 'ok',
+        'battery': {
+            'percent': 22,
+            'source': 'battery',
+            'charge': 'discharging',
+            'level': 'low',
+            'minutes_left': 41,
+            'shutting_down': False,
+        },
+        'jetson': {'temperature_c': 48.9, 'uptime_s': 670000},  # Its hottest zone.
+    }
+    assert all(kept not in json.dumps(card) for kept in ('192.0.2.7', 'ab' * 16, '1234567890123', '10.91'))
+    shutting = dict(ups, state=dict(ups['state'], level='critical', shutdown={'stage': 'pending'}))
+    assert robot_plate(device, 'u', shutting)['battery']['shutting_down'] is True
+    # Not heard: the robot's name still, and its battery and Jetson unknown, never an old reading.
+    card = robot_plate(device, 'u', {'status': 'unreachable', 'state': None, 'host': None})
+    assert (card['robot'], card['reading'], card['battery'], card['jetson']) == ('Minerva', 'unreachable', None, None)
+    sensorless = robot_plate(device, 'u', dict(ups, state={'sensor': 'error', 'error': 'I2C'}))
+    assert sensorless['battery'] is None and sensorless['jetson']['uptime_s'] == 670000
+    simulated = robot_plate(device, 'u', None, simulation=True)
+    assert (simulated['mode'], simulated['reading'], simulated['battery']) == ('simulation', None, None)
 
 
 def test_the_page_needs_a_login_and_changes_need_control_but_any_device_may_stop(tmp_path):
@@ -154,6 +207,13 @@ def test_the_page_needs_a_login_and_changes_need_control_but_any_device_may_stop
             assert (await client.get(other, allow_redirects=False)).status == 302
         state = await client.get('/api/helm/state')
         assert state.status == 401 and (await state.json())['login'] is True
+        # Which robot this is, for the login page's bar: read before a login, and only read.
+        plate = await client.get(ROBOT_PLATE)
+        assert plate.status == 200 and plate.headers['Cache-Control'] == 'no-store'
+        card = await plate.json()
+        assert (card['robot'], card['unit'], card['host']) == ('Minerva', session.asset_id, session.device['hostname'])
+        assert card['mode'] == 'robot' and card['reading'] is None  # This Helm has no UPS watch.
+        assert (await client.post(ROBOT_PLATE, json={})).status == 401
         wrong = await client.post('/api/helm/login', json={'password': 'nope-nope', 'device': 'Tablet'})
         assert wrong.status == 401
         await asyncio.sleep(1.1)  # The wait after one wrong password.

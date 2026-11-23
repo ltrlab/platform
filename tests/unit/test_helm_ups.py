@@ -69,9 +69,14 @@ def test_the_robot_script_prints_the_state_with_its_age_by_the_robots_clock(tmp_
         record = json.loads(script.stdout.readline())
         assert record['age_s'] == pytest.approx(3, abs=1) and record['poweroff_in_s'] == pytest.approx(40, abs=1)
         assert record['state']['shutdown']['stage'] == 'pending' and record['missing'] is False
+        # The Jetson's own readings, where this computer has them: its uptime and its thermal zones.
+        host = record.pop('host')
+        assert set(host) <= {'uptime_s', 'temperatures_c'}
+        if Path('/proc/uptime').is_file():
+            assert host['uptime_s'] >= 0
         path.unlink()
         record = json.loads(script.stdout.readline())
-        assert record == {'missing': True}
+        assert isinstance(record.pop('host'), dict) and record == {'missing': True}
     finally:
         script.kill()
         script.wait(5)
@@ -101,6 +106,20 @@ def test_the_watcher_tells_ok_missing_stale_and_unreachable_apart():
     offline = watch.snapshot()
     assert offline['status'] == 'unreachable' and offline['state'] is None
     assert offline['last']['source'] == 'battery' and offline['last']['seen_s_ago'] == round(SILENT_S + 1)
+
+
+def test_the_watcher_passes_the_jetsons_readings_on_only_while_the_robot_is_heard():
+    clock = Clock()
+    watch = UpsWatch(lambda address: None, lambda: 'tether', clock=clock)
+    assert watch.snapshot()['host'] is None
+    host = {'uptime_s': 670000, 'temperatures_c': {'cpu-thermal': 47.2, 'tj-thermal': 48.9}}
+    watch.take({'missing': True, 'host': host})
+    assert watch.snapshot()['host'] == host  # No UPS service, and the Jetson is heard all the same.
+    watch.take({'missing': True, 'host': 'not a reading'})
+    assert watch.snapshot()['host'] is None
+    watch.take({'state': dict(ON_POWER, updated_at=1.0), 'age_s': 1.0, 'missing': False, 'host': host})
+    clock.now += SILENT_S + 1
+    assert watch.snapshot()['status'] == 'unreachable' and watch.snapshot()['host'] is None  # Never an old one.
 
 
 def test_starts_are_refused_only_while_a_fresh_reading_announces_a_shutdown():

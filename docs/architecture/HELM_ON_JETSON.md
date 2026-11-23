@@ -70,8 +70,11 @@ The GELLO bridge (`teleop.gello_bridge`) runs on the operator station as a task 
   SameSite=Strict, Secure over HTTPS) that lasts 12 hours from its last use.
 - **Before a login** Helm serves the login page and the files that page shows, each by its exact path
   (`LOGIN_FILES` in `helm/server.py`): the night sky picture, the LTR mark, three fonts and the script that draws
-  the stars, the look of LTR WIKI's sign-in page. Everything else under `/helm`, and every other page, redirects to
-  the login; the API answers 401.
+  the stars, the look of LTR WIKI's sign-in page. One request also answers before a login: `GET /api/helm/robot`
+  (`robot_plate`), for the page's bar that says which robot this is: its name, unit and host name, its UPS battery,
+  and the Jetson's hottest temperature and uptime, from the UPS watch's readings in memory. It never carries the
+  robot's address, a session, the operator's files or a serial. Everything else under `/helm`, and every other page,
+  redirects to the login; the rest of the API answers 401.
 - **Control:** one device at a time is in control and may start, move or change anything. Any logged-in device can take
   control, and can always Disable (H) or Shut down (X). Repeated wrong passwords from one address back off, doubling up
   to a minute.
