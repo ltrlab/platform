@@ -70,80 +70,157 @@
         margin-inline: auto;
         padding: 32px 16px 64px;
       }
-      /* At the top of the card, which robot this is and how it is, so nobody takes the page for a website: a robot's
-       mark, its name in the heading's type, its unit and host, and four readings in the letters of a readout, read
-       every 5 s (helm.server's robot_plate). A rule sets it off from the fields under it. */
+      /* At the top of the card, which robot this is and how it is, as a machine's control panel, so nobody takes the
+       page for a website: a graphite face held by four screws, a nameplate (the robot's mark, its name in the
+       heading's type, its unit and host), and four instruments under engraved labels: a status lamp and three
+       readouts in phosphor figures, each with a legend. Read every 5 s (helm.server's robot_plate). A panel is the
+       same by day and by night. */
       .plate {
+        --screw: radial-gradient(circle, #a7aeb6 0 1.5px, #565d65 1.6px 2.6px, #1b1e22 2.7px 3.2px, transparent 3.3px);
+        --engraved: #b9c1ca;
         display: grid;
         gap: 10px;
-        padding-bottom: 14px;
-        border-bottom: 3px solid var(--line);
+        padding: 12px 12px 10px;
+        color: #eef1f4;
+        background:
+          var(--screw) left 3px top 3px / 8px 8px no-repeat,
+          var(--screw) right 3px top 3px / 8px 8px no-repeat,
+          var(--screw) left 3px bottom 3px / 8px 8px no-repeat,
+          var(--screw) right 3px bottom 3px / 8px 8px no-repeat,
+          linear-gradient(180deg, #3b4148, #2a2f35);
+        border: 3px solid #15181d;
+        box-shadow:
+          inset 0 1px 0 rgba(255, 255, 255, 0.14),
+          inset 0 -2px 0 rgba(0, 0, 0, 0.4);
       }
       .plate .who {
         display: flex;
         align-items: center;
         gap: 10px;
         min-width: 0;
+        padding: 0 6px;
       }
       .plate .bot {
         flex: none;
         width: 30px;
         height: 30px;
-        color: var(--blue);
+        color: #8fb4ff;
+        filter: drop-shadow(0 1px 0 #000);
       }
       .plate .name {
         display: block;
         font: 400 30px/1 'Jersey 15', 'Arial Narrow', sans-serif;
+        text-shadow: 0 1px 0 #000;
       }
       .plate .unit,
-      .plate dt {
+      .plate .label,
+      .plate .legend {
         display: block;
         font:
-          12px/1.4 'Atkinson Hyperlegible Mono',
+          11px/1.3 'Atkinson Hyperlegible Mono',
           ui-monospace,
           monospace;
-        letter-spacing: 0.08em;
-        text-transform: uppercase;
-        color: var(--muted);
+        color: var(--engraved);
+        text-shadow: 0 1px 0 #000; /* Cut into the metal. */
       }
       .plate .unit {
         display: grid; /* The unit, and the host under it: each on a line of its own in the narrow card. */
-        letter-spacing: 0.02em;
-        text-transform: none; /* Names as the robot spells them. */
         overflow-wrap: anywhere;
       }
-      .plate dl {
+      .plate .gauges {
         display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 8px 14px;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 6px;
         margin: 0;
       }
-      .plate dl div {
+      .plate .gauge {
         display: grid;
-        gap: 1px;
+        justify-items: center;
+        gap: 4px;
         min-width: 0;
+        text-align: center;
       }
-      .plate dt {
-        font-size: 11px;
+      .plate .label,
+      .plate .legend {
+        font-size: 10px;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        max-width: 100%;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
       }
-      .plate dd {
+      .plate .legend {
         margin: 0;
+        min-height: 1.3em;
+        color: #9aa3ad;
+      }
+      /* Each instrument's window: a recess in the face, its figures lit like phosphor in the tone of what they say. */
+      .plate .window {
+        display: grid;
+        place-items: center;
+        width: 100%;
+        height: 36px;
+        margin: 0;
+        background: #0a0e0c;
+        border: 2px solid #121417;
+        box-shadow:
+          inset 0 2px 4px rgba(0, 0, 0, 0.85),
+          0 1px 0 rgba(255, 255, 255, 0.16);
         font:
-          700 15px/1.3 'Atkinson Hyperlegible Mono',
+          700 16px/1 'Atkinson Hyperlegible Mono',
           ui-monospace,
           monospace;
+        color: #c9f2d8;
+        text-shadow: 0 0 6px rgba(150, 255, 190, 0.45);
+        white-space: nowrap;
       }
-      .plate [data-tone='good'] {
-        color: var(--good);
+      .plate [data-tone='good'] .window {
+        color: #6dff9e;
+        text-shadow: 0 0 7px rgba(109, 255, 158, 0.6);
       }
-      .plate [data-tone='warn'] {
-        color: var(--warn);
+      .plate [data-tone='warn'] .window {
+        color: #ffc44d;
+        text-shadow: 0 0 7px rgba(255, 196, 77, 0.6);
       }
-      .plate [data-tone='bad'] {
-        color: var(--bad);
+      .plate [data-tone='bad'] .window {
+        color: #ff5c6c;
+        text-shadow: 0 0 7px rgba(255, 92, 108, 0.6);
       }
-      .plate [data-tone='muted'] {
-        color: var(--muted);
+      .plate [data-tone='muted'] .window {
+        color: #4e5c54;
+        text-shadow: none;
+      }
+      /* The status lamp: a round lens in a steel bezel, dark until it says something. */
+      .plate .lamp {
+        width: 18px;
+        height: 18px;
+        border-radius: 50%;
+        background: radial-gradient(circle at 35% 30%, #5b6168, #23272b 70%);
+        box-shadow:
+          0 0 0 2px #747b83,
+          0 0 0 3px #16191c;
+      }
+      .plate [data-tone='good'] .lamp {
+        background: radial-gradient(circle at 35% 30%, #f0fff5 0 12%, #44e07f 48%, #0f6b37);
+        box-shadow:
+          0 0 0 2px #747b83,
+          0 0 0 3px #16191c,
+          0 0 12px 2px rgba(68, 224, 127, 0.8);
+      }
+      .plate [data-tone='warn'] .lamp {
+        background: radial-gradient(circle at 35% 30%, #fff8e6 0 12%, #ffb22e 48%, #8a5200);
+        box-shadow:
+          0 0 0 2px #747b83,
+          0 0 0 3px #16191c,
+          0 0 12px 2px rgba(255, 178, 46, 0.8);
+      }
+      .plate [data-tone='bad'] .lamp {
+        background: radial-gradient(circle at 35% 30%, #ffecee 0 12%, #ff4a5c 48%, #8a0f1d);
+        box-shadow:
+          0 0 0 2px #747b83,
+          0 0 0 3px #16191c,
+          0 0 12px 2px rgba(255, 74, 92, 0.8);
       }
       /* The mark glows as one: the letters, and the galaxy drawn over the place the bare logo leaves empty (a box
        from 54,57 to 278,263 of its 600 by 324). Each ring's arcs travel round it, the inner ones faster. */
@@ -212,29 +289,6 @@
       }
       #error:empty {
         display: none;
-      }
-      /* Under the form: what this is, in the letters of a readout. */
-      .facts {
-        margin-top: 8px;
-        font:
-          12px/1.5 'Atkinson Hyperlegible Mono',
-          ui-monospace,
-          monospace;
-        letter-spacing: 0.14em;
-        text-transform: uppercase;
-        text-align: center;
-        color: rgba(222, 212, 255, 0.78);
-        text-shadow:
-          0 0 8px rgba(122, 28, 255, 0.55),
-          0 1px 3px rgba(8, 4, 20, 0.9);
-      }
-      .facts p {
-        margin: 0;
-      }
-      .facts span + span::before {
-        content: '·';
-        margin: 0 0.6em;
-        opacity: 0.6;
       }
       /* The form in RetroUI as LTR WIKI draws it (its retro.css): a pixel box whose corners are whole squares, white
        by day and black by night, in the wiki's type. The fields and the button keep Helm's height, for a finger. */
@@ -396,22 +450,27 @@
               <span id="plate-unit" class="unit">Reading the robot…</span>
             </div>
           </div>
-          <dl>
-            <div>
-              <dt>Status</dt>
-              <dd id="plate-status" data-tone="muted">…</dd>
+          <!-- Four instruments: a label, its window, and a legend that says it in words (the lamp's only words). -->
+          <dl class="gauges">
+            <div id="plate-status" class="gauge" data-tone="muted">
+              <dt class="label">Status</dt>
+              <dd class="window"><span class="lamp" aria-hidden="true"></span></dd>
+              <dd class="legend">…</dd>
             </div>
-            <div>
-              <dt>Battery</dt>
-              <dd id="plate-battery" data-tone="muted">…</dd>
+            <div id="plate-battery" class="gauge" data-tone="muted">
+              <dt class="label">Battery</dt>
+              <dd class="window">—</dd>
+              <dd class="legend"></dd>
             </div>
-            <div>
-              <dt>Jetson</dt>
-              <dd id="plate-jetson" data-tone="muted">…</dd>
+            <div id="plate-jetson" class="gauge" data-tone="muted">
+              <dt class="label">Jetson</dt>
+              <dd class="window">—</dd>
+              <dd class="legend"></dd>
             </div>
-            <div>
-              <dt>Up</dt>
-              <dd id="plate-up" data-tone="muted">…</dd>
+            <div id="plate-up" class="gauge" data-tone="muted">
+              <dt class="label">Uptime</dt>
+              <dd class="window">—</dd>
+              <dd class="legend"></dd>
             </div>
           </dl>
         </div>
@@ -425,9 +484,6 @@
         <p id="error" role="alert"></p>
         <button id="go" type="submit">Log in</button>
       </form>
-      <footer class="facts">
-        <p><span>Helm</span> <span>Minerva</span> <span>LTR LABS</span></p>
-      </footer>
     </main>
     <script>
       const device = document.getElementById('device');
@@ -472,22 +528,26 @@
         }
       };
       // The robot at the top of the card (helm.server's robot_plate), read every 5 s while the page is on screen.
-      function uptime(seconds) {
+      // A span short enough for an instrument's window: 7d 20h, 5h 12m, 14m.
+      function span(seconds) {
         if (!Number.isFinite(seconds)) return null;
         const days = Math.floor(seconds / 86400),
           hours = Math.floor((seconds % 86400) / 3600),
           minutes = Math.floor((seconds % 3600) / 60);
-        return days ? `${days} d ${hours} h` : hours ? `${hours} h ${minutes} min` : `${minutes} min`;
+        return days ? `${days}d ${hours}h` : hours ? `${hours}h ${minutes}m` : `${minutes}m`;
       }
-      function readout(id, text, tone, title = '') {
+      // One instrument: the figures in its window (the status lamp has none), its legend (eight letters at most, the
+      // width of a column), its tone, and its words in full on a hover.
+      function gauge(id, figure, legend, tone, title = '') {
         const node = document.getElementById(id);
-        node.textContent = text;
+        if (figure !== null) node.querySelector('.window').textContent = figure;
+        node.querySelector('.legend').textContent = legend;
         node.dataset.tone = tone;
-        node.title = title;
+        node.title = title || legend;
       }
       function showPlate(card) {
         if (!card) {
-          readout('plate-status', 'Helm not answering', 'bad');
+          gauge('plate-status', null, 'No Helm', 'bad', 'Helm is not answering');
           return;
         }
         document.getElementById('plate-name').textContent = card.robot;
@@ -499,37 +559,41 @@
           }),
         );
         document.title = `${card.robot} · Helm login`;
+        // The lamp: green while the robot is heard, amber while Helm starts reading it, red when it is not heard.
         const status = {
-          ok: ['Online', 'good'],
-          missing: ['Online', 'good'],
-          stale: ['Online', 'good'],
-          starting: ['Starting', 'muted'],
-          unreachable: ['Not heard', 'bad'],
-        }[card.reading] || [card.mode === 'simulation' ? 'Simulation' : '—', 'muted'];
-        readout('plate-status', ...status);
+          ok: ['Online', 'good', 'Online: Helm hears the robot'],
+          missing: ['Online', 'good', 'Online: Helm hears the robot'],
+          stale: ['Online', 'good', 'Online: Helm hears the robot'],
+          starting: ['Starting', 'warn', 'Helm is starting to read the robot'],
+          unreachable: ['No link', 'bad', 'Helm does not hear the robot'],
+        }[card.reading] || (card.mode === 'simulation' ? ['Sim', 'muted', 'A simulation: no robot'] : ['—', 'muted']);
+        gauge('plate-status', null, ...status);
         const battery = card.battery;
         if (!battery) {
-          readout('plate-battery', '—', 'muted', card.reading === 'ok' ? 'The UPS gives no reading' : '');
-        } else if (battery.shutting_down) {
-          readout('plate-battery', `${battery.percent}% shutting down`, 'bad', 'The UPS battery is critical');
-        } else if (battery.source === 'battery') {
-          const low = battery.level === 'low' || battery.level === 'critical';
-          const left = Number.isFinite(battery.minutes_left) ? ` · ${uptime(battery.minutes_left * 60)}` : '';
-          const text = `${battery.percent}% on battery${left}`;
-          readout('plate-battery', text, low ? 'bad' : 'warn', 'Unplugged from its charger');
+          gauge('plate-battery', '—', '', 'muted', card.reading === 'ok' ? 'The UPS gives no reading' : 'No reading');
         } else {
-          const text = battery.charge === 'full' ? 'Full' : battery.charge === 'charging' ? 'charging' : 'on charger';
-          readout('plate-battery', battery.charge === 'full' ? text : `${battery.percent}% ${text}`, 'good');
+          const figure = `${battery.percent}%`;
+          if (battery.shutting_down) gauge('plate-battery', figure, 'Shutdown', 'bad', 'The UPS battery is critical');
+          else if (battery.source === 'battery') {
+            const low = battery.level === 'low' || battery.level === 'critical';
+            const left = span(battery.minutes_left * 60);
+            const title = `On battery, unplugged from its charger${left ? `: about ${left} to shutdown` : ''}`;
+            const legend = !left ? 'Battery' : left.length <= 3 ? `${left} left` : left; // 41m left, 1h 20m.
+            gauge('plate-battery', figure, legend, low ? 'bad' : 'warn', title);
+          } else {
+            const legend = { full: 'Full', charging: 'Charging' }[battery.charge] || 'Charger';
+            gauge('plate-battery', figure, legend, 'good', `${legend === 'Charger' ? 'On its charger' : legend}`);
+          }
         }
         const jetson = card.jetson || {},
           hot = jetson.temperature_c;
-        readout(
-          'plate-jetson',
-          Number.isFinite(hot) ? `${Math.round(hot)} °C` : '—',
-          !Number.isFinite(hot) ? 'muted' : hot >= 90 ? 'bad' : hot >= 80 ? 'warn' : '',
-          Number.isFinite(hot) ? 'Its hottest thermal zone' : '',
-        );
-        readout('plate-up', uptime(jetson.uptime_s) || '—', Number.isFinite(jetson.uptime_s) ? '' : 'muted');
+        if (Number.isFinite(hot)) {
+          const tone = hot >= 90 ? 'bad' : hot >= 80 ? 'warn' : '';
+          gauge('plate-jetson', `${Math.round(hot)}°C`, 'Max zone', tone, 'Its hottest thermal zone');
+        } else gauge('plate-jetson', '—', '', 'muted', 'No reading');
+        const up = span(jetson.uptime_s);
+        if (up) gauge('plate-up', up, 'Running', '', 'How long the Jetson has been up');
+        else gauge('plate-up', '—', '', 'muted', 'No reading');
       }
       async function readPlate() {
         if (document.hidden) return;
