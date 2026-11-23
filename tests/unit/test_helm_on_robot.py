@@ -115,6 +115,8 @@ def test_the_login_page_asks_for_exactly_what_is_served_before_a_login():
     # What the login itself needs is still on the page: the device's name, the password and where they are sent.
     assert all(part in page for part in ('id="device"', 'id="password"', "fetch('/api/helm/login'", 'id="error"'))
     assert f"fetch('{ROBOT_PLATE}'" in page  # Which robot this is, at the top of the card: its one request.
+    # Its heading is the robot's host name, from the same request.
+    assert '<h1 id="robot-host">' in page and "getElementById('robot-host').textContent = card.host" in page
     form = page[page.index('<form id="login"') : page.index('</form>')]
     assert all(f'id="plate-{name}"' in form for name in ('name', 'unit', 'status', 'battery', 'jetson', 'up'))
     # The fonts the page uses come with their licences, which need no login to be owed.

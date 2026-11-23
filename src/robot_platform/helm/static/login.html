@@ -246,6 +246,7 @@
         color: #f4f0ff;
         text-align: center;
         text-wrap: balance;
+        overflow-wrap: anywhere; /* A host name has no spaces to wrap at. */
         text-shadow: 0 2px 6px rgba(8, 4, 20, 0.85);
       }
       form {
@@ -404,7 +405,8 @@
           </g>
         </svg>
       </span>
-      <h1>Log in to Helm</h1>
+      <!-- The robot's host name, from the same request as the panel; a blank line keeps its place until it comes. -->
+      <h1 id="robot-host">&nbsp;</h1>
       <!-- The class is for sky.js: a click in a box is for the box, and scatters no stars. -->
       <form id="login" class="box">
         <!-- Which robot this is, at the top of the card: the script under the form reads it. -->
@@ -529,6 +531,8 @@
       function showPlate(card) {
         if (!card) {
           gauge('plate-status', null, 'No Helm', 'bad', 'Helm is not answering');
+          const heading = document.getElementById('robot-host');
+          if (!heading.textContent.trim()) heading.textContent = 'Helm'; // No host name yet: say what this is.
           return;
         }
         document.getElementById('plate-name').textContent = card.robot;
@@ -540,6 +544,7 @@
           }),
         );
         document.title = `${card.robot} · Helm login`;
+        document.getElementById('robot-host').textContent = card.host || card.robot;
         // The lamp: green while the robot is heard, amber while Helm starts reading it, red when it is not heard.
         const status = {
           ok: ['Online', 'good', 'Online: Helm hears the robot'],
