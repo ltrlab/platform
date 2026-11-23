@@ -169,6 +169,9 @@ function armsView(state) {
   else if (feed.state === 'fault') [status, tone] = [feed.message || 'The reader stopped.', 'bad'];
   else if (feed.state === 'connecting' || feed.state === 'reconnecting')
     [status, tone] = ['Reading the drives…', 'muted'];
+  else if (state.live_view?.enabled === false)
+    // Helm started without its automatic reader (--no-live, as Helm on Minerva's service may be installed).
+    [status, tone] = ['Not read now: Connect, in the header, reads the drives with the motors disabled.', 'muted'];
   else
     [status, tone] = [
       'Not read now: Helm reads the drives, motors disabled, whenever Minerva is online and nothing else holds them.',

@@ -140,7 +140,11 @@ assert.match(waiting.status, /^Not answering: Left J1\. When none answers, motor
 const session = (receiver) => powerView(robot({ teleop: { phase: 'running', receiver } })).arms;
 assert.match(session({ mode: 'live' }).status, /^In a session/);
 assert.equal(session({ mode: 'live', arm: 'head' }).tone, 'good');
-assert.match(powerView(robot({ feed: { state: 'disconnected' }, supply: {} })).arms.status, /^Not read now/);
+const automatic = powerView(robot({ feed: { state: 'disconnected' }, supply: {} })).arms;
+assert.match(automatic.status, /whenever Minerva is online/);
+// Without the automatic reader, Connect is what reads them.
+const manual = powerView(robot({ feed: { state: 'disconnected' }, live_view: { enabled: false } })).arms;
+assert.match(manual.status, /^Not read now: Connect/);
 assert.equal(powerView(robot({ supply: {} })).arms.summary, null);
 
 // The head: its servos' supply while its setup reads them, else where to read it.
