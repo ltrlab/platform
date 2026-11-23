@@ -2,10 +2,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import { OUTLINE, sceneOutline } from '../../src/robot_platform/viewer/static/joint-telemetry.js';
 
-// Helm's RetroUI look outlines the model; its original look and the standalone viewer do not.
+// Helm's look outlines the model; the standalone viewer does not.
 const page = (look) => ({ documentElement: { dataset: look ? { look } : {} } });
-assert.equal(sceneOutline(page('retro')), OUTLINE);
-assert.equal(sceneOutline(page('classic')), null);
+assert.equal(sceneOutline(page('helm')), OUTLINE);
 assert.equal(sceneOutline(page(null)), null);
 assert.equal(OUTLINE.color, 0x000000);
 
@@ -93,4 +92,4 @@ camera.zoom = 1.2;
 camera.updateProjectionMatrix();
 assert.deepEqual(frame(), ['model', 'outline']);
 
-console.log('RetroUI outline: drawn over the picture, the model redrawn only when the view or the model changes.');
+console.log('Outline: drawn over the picture, the model redrawn only when the view or the model changes.');

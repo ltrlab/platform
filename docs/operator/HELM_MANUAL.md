@@ -46,8 +46,8 @@ service, the bridge and the password are installed is in [Install the Jetson](..
   12 hours from its last use and a Helm restart (a deploy) logs every device out.
 - **Control:** only the device in control starts, moves or changes anything. Others see **View only · Take control**; pressing
   it twice (it asks "Take control from ...?") takes control. Any logged-in device can always press **H** or **X**.
-- **Touch consoles:** Settings → Display & touch has *Touch mode* (larger controls), *Look* (RetroUI or Original) and
-  *Day and night*, saved in that browser.
+- **Touch consoles:** Settings → Display & touch has *Touch mode* (larger controls) and *Day and night*, saved in that
+  browser.
 
 ## The header
 
@@ -372,7 +372,7 @@ categories (limits, braking guards, the full profile, bindings), then **Network*
   camera service restarts. A preview drops frames on a slow link rather than closing.
 - **Network:** how Minerva is connected (wired, tether, Wi-Fi) and **Turn the access point on** (the access point `minerva`
   puts devices on Minerva's own Wi-Fi). Not while a session holds the motors.
-- **Display & touch:** *Look*, *Touchscreen layout*, *Day and night*, and the 3D telemetry options (position, torque,
+- **Display & touch:** *Touchscreen layout*, *Day and night*, and the 3D telemetry options (position, torque,
   temperature, direction arrows) with **Reset display preferences**.
 
 ## Files on the robot

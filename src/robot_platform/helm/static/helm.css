@@ -1,14 +1,15 @@
-/* Helm's look follows RetroUI (github.com/Dksie09/RetroUI): pixel borders with notched corners, hard drop shadows and
-   pixel type (fonts.css), in its white theme by day and its black theme by night (<html data-theme>, theme.js), with
-   blue for navigation and actions and green for what is switched on. Status colours keep their meaning in both:
-   green good / following, amber caution / returning, red fault / stop, blue hold / running. The 3D view (the stage)
-   is light by day and dark at night; camera and replay video keep a dark screen in both. A pixel box is a 3px border
-   drawn by a 3x3 border image (--pix, one per colour and theme) whose corner cells are empty. Every colour below is a
-   token, defined once per theme. */
+/* Helm's look follows RetroUI (github.com/Dksie09/RetroUI) as LTR WIKI and the Kitchen's hub draw it: pixel borders
+   whose corners are whole squares, hard drop shadows and the wiki's type (fonts.css), white by day and black by night
+   (<html data-theme>, theme.js), with blue for navigation and actions and green for what is switched on. Status
+   colours keep their meaning in both: green good / following, amber caution / returning, red fault / stop, blue hold
+   / running. The 3D view (the stage) is light by day and dark at night; camera and replay video keep a dark screen in
+   both. A pixel box is a 3px border drawn by a 3x3 border image (--pix, one per colour and theme). Every colour below
+   is a token, defined once per theme. */
 :root {
   color-scheme: light;
-  --font: Minecraft, Monocraft, system-ui, sans-serif;
-  --mono: Monocraft, ui-monospace, monospace;
+  --font: 'Atkinson Hyperlegible Next', system-ui, sans-serif;
+  --head: 'Jersey 15', 'Arial Narrow', sans-serif;
+  --mono: 'Atkinson Hyperlegible Mono', ui-monospace, monospace;
   --ink: #15181d;
   --page-text: #15181d;
   --page-muted: #566070;
@@ -66,14 +67,14 @@
   --stage-text: #15181d;
   --stage-muted: #566070;
   --stage-line: #c9d1da;
-  --pix-ink: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='3' height='3' shape-rendering='crispEdges'%3E%3Cpath fill='%2315181d' d='M1 0h1v1H1zM0 1h1v1H0zM2 1h1v1H2zM1 2h1v1H1z'/%3E%3C/svg%3E");
-  --pix-line: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='3' height='3' shape-rendering='crispEdges'%3E%3Cpath fill='%23b3bcc7' d='M1 0h1v1H1zM0 1h1v1H0zM2 1h1v1H2zM1 2h1v1H1z'/%3E%3C/svg%3E");
-  --pix-blue: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='3' height='3' shape-rendering='crispEdges'%3E%3Cpath fill='%231f5fbf' d='M1 0h1v1H1zM0 1h1v1H0zM2 1h1v1H2zM1 2h1v1H1z'/%3E%3C/svg%3E");
-  --pix-good: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='3' height='3' shape-rendering='crispEdges'%3E%3Cpath fill='%231b7a43' d='M1 0h1v1H1zM0 1h1v1H0zM2 1h1v1H2zM1 2h1v1H1z'/%3E%3C/svg%3E");
-  --pix-warn: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='3' height='3' shape-rendering='crispEdges'%3E%3Cpath fill='%23b06a00' d='M1 0h1v1H1zM0 1h1v1H0zM2 1h1v1H2zM1 2h1v1H1z'/%3E%3C/svg%3E");
-  --pix-bad: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='3' height='3' shape-rendering='crispEdges'%3E%3Cpath fill='%23c0263a' d='M1 0h1v1H1zM0 1h1v1H0zM2 1h1v1H2zM1 2h1v1H1z'/%3E%3C/svg%3E");
-  --pix-info: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='3' height='3' shape-rendering='crispEdges'%3E%3Cpath fill='%232b62b3' d='M1 0h1v1H1zM0 1h1v1H0zM2 1h1v1H2zM1 2h1v1H1z'/%3E%3C/svg%3E");
-  --pix-frame: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='3' height='3' shape-rendering='crispEdges'%3E%3Cpath fill='%23f2f4f7' d='M1 0h1v1H1zM0 1h1v1H0zM2 1h1v1H2zM1 2h1v1H1z'/%3E%3C/svg%3E");
+  --pix-ink: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='3' height='3' shape-rendering='crispEdges'%3E%3Cpath fill='%2315181d' d='M0 0h3v3H0z'/%3E%3C/svg%3E");
+  --pix-line: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='3' height='3' shape-rendering='crispEdges'%3E%3Cpath fill='%23b3bcc7' d='M0 0h3v3H0z'/%3E%3C/svg%3E");
+  --pix-blue: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='3' height='3' shape-rendering='crispEdges'%3E%3Cpath fill='%231f5fbf' d='M0 0h3v3H0z'/%3E%3C/svg%3E");
+  --pix-good: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='3' height='3' shape-rendering='crispEdges'%3E%3Cpath fill='%231b7a43' d='M0 0h3v3H0z'/%3E%3C/svg%3E");
+  --pix-warn: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='3' height='3' shape-rendering='crispEdges'%3E%3Cpath fill='%23b06a00' d='M0 0h3v3H0z'/%3E%3C/svg%3E");
+  --pix-bad: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='3' height='3' shape-rendering='crispEdges'%3E%3Cpath fill='%23c0263a' d='M0 0h3v3H0z'/%3E%3C/svg%3E");
+  --pix-info: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='3' height='3' shape-rendering='crispEdges'%3E%3Cpath fill='%232b62b3' d='M0 0h3v3H0z'/%3E%3C/svg%3E");
+  --pix-frame: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='3' height='3' shape-rendering='crispEdges'%3E%3Cpath fill='%23f2f4f7' d='M0 0h3v3H0z'/%3E%3C/svg%3E");
   --arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 7 4' shape-rendering='crispEdges'%3E%3Cpath fill='%2315181d' d='M0 0h7v1H0zM1 1h5v1H1zM2 2h3v1H2zM3 3h1v1H3z'/%3E%3C/svg%3E");
   --tick: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 7 6' shape-rendering='crispEdges'%3E%3Cpath fill='%23ffffff' d='M0 2h1v2H0zM1 3h1v2H1zM2 4h1v2H2zM3 3h1v2H3zM4 2h1v2H4zM5 1h1v2H5zM6 0h1v2H6z'/%3E%3C/svg%3E");
   --wheel: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 13 13' shape-rendering='crispEdges'%3E%3Cpath fill='%23ffffff' d='M6 0h1v13H6zM0 6h13v1H0zM1 1h1v1H1zM11 1h1v1h-1zM2 2h1v1H2zM10 2h1v1h-1zM4 2h2v1H4zM7 2h2v1H7zM3 3h1v1H3zM9 3h1v1H9zM2 4h1v2H2zM10 4h1v2h-1zM4 4h1v1H4zM8 4h1v1H8zM5 5h1v1H5zM7 5h1v1H7zM2 7h1v2H2zM10 7h1v2h-1zM5 7h1v1H5zM7 7h1v1H7zM4 8h1v1H4zM8 8h1v1H8zM3 9h1v1H3zM9 9h1v1H9zM2 10h1v1H2zM10 10h1v1h-1zM4 10h2v1H4zM7 10h2v1H7zM1 11h1v1H1zM11 11h1v1h-1z'/%3E%3C/svg%3E");
@@ -133,14 +134,14 @@
   --stage-text: #eef1f4;
   --stage-muted: #9aa4b0;
   --stage-line: #2c323b;
-  --pix-ink: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='3' height='3' shape-rendering='crispEdges'%3E%3Cpath fill='%23c5ccd5' d='M1 0h1v1H1zM0 1h1v1H0zM2 1h1v1H2zM1 2h1v1H1z'/%3E%3C/svg%3E");
-  --pix-line: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='3' height='3' shape-rendering='crispEdges'%3E%3Cpath fill='%233d4550' d='M1 0h1v1H1zM0 1h1v1H0zM2 1h1v1H2zM1 2h1v1H1z'/%3E%3C/svg%3E");
-  --pix-blue: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='3' height='3' shape-rendering='crispEdges'%3E%3Cpath fill='%235b9bf0' d='M1 0h1v1H1zM0 1h1v1H0zM2 1h1v1H2zM1 2h1v1H1z'/%3E%3C/svg%3E");
-  --pix-good: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='3' height='3' shape-rendering='crispEdges'%3E%3Cpath fill='%234fd38a' d='M1 0h1v1H1zM0 1h1v1H0zM2 1h1v1H2zM1 2h1v1H1z'/%3E%3C/svg%3E");
-  --pix-warn: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='3' height='3' shape-rendering='crispEdges'%3E%3Cpath fill='%23f2c14e' d='M1 0h1v1H1zM0 1h1v1H0zM2 1h1v1H2zM1 2h1v1H1z'/%3E%3C/svg%3E");
-  --pix-bad: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='3' height='3' shape-rendering='crispEdges'%3E%3Cpath fill='%23ff6b7d' d='M1 0h1v1H1zM0 1h1v1H0zM2 1h1v1H2zM1 2h1v1H1z'/%3E%3C/svg%3E");
-  --pix-info: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='3' height='3' shape-rendering='crispEdges'%3E%3Cpath fill='%236fb0ff' d='M1 0h1v1H1zM0 1h1v1H0zM2 1h1v1H2zM1 2h1v1H1z'/%3E%3C/svg%3E");
-  --pix-frame: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='3' height='3' shape-rendering='crispEdges'%3E%3Cpath fill='%23d9dee5' d='M1 0h1v1H1zM0 1h1v1H0zM2 1h1v1H2zM1 2h1v1H1z'/%3E%3C/svg%3E");
+  --pix-ink: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='3' height='3' shape-rendering='crispEdges'%3E%3Cpath fill='%23c5ccd5' d='M0 0h3v3H0z'/%3E%3C/svg%3E");
+  --pix-line: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='3' height='3' shape-rendering='crispEdges'%3E%3Cpath fill='%233d4550' d='M0 0h3v3H0z'/%3E%3C/svg%3E");
+  --pix-blue: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='3' height='3' shape-rendering='crispEdges'%3E%3Cpath fill='%235b9bf0' d='M0 0h3v3H0z'/%3E%3C/svg%3E");
+  --pix-good: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='3' height='3' shape-rendering='crispEdges'%3E%3Cpath fill='%234fd38a' d='M0 0h3v3H0z'/%3E%3C/svg%3E");
+  --pix-warn: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='3' height='3' shape-rendering='crispEdges'%3E%3Cpath fill='%23f2c14e' d='M0 0h3v3H0z'/%3E%3C/svg%3E");
+  --pix-bad: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='3' height='3' shape-rendering='crispEdges'%3E%3Cpath fill='%23ff6b7d' d='M0 0h3v3H0z'/%3E%3C/svg%3E");
+  --pix-info: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='3' height='3' shape-rendering='crispEdges'%3E%3Cpath fill='%236fb0ff' d='M0 0h3v3H0z'/%3E%3C/svg%3E");
+  --pix-frame: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='3' height='3' shape-rendering='crispEdges'%3E%3Cpath fill='%23d9dee5' d='M0 0h3v3H0z'/%3E%3C/svg%3E");
   --arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 7 4' shape-rendering='crispEdges'%3E%3Cpath fill='%23c5ccd5' d='M0 0h7v1H0zM1 1h5v1H1zM2 2h3v1H2zM3 3h1v1H3z'/%3E%3C/svg%3E");
 }
 :root {
@@ -169,8 +170,16 @@ b,
 strong {
   font-weight: 700;
 }
-/* Minecraft's bold sets half as wide again as its regular: titles and values beside other controls use the regular at
-   16 px (sharp, and set apart from 12 px detail by size); bold stays on headings, eyebrows and short labels. */
+/* Titles and values beside other controls are regular at 16 px, set apart from 12 px detail by size; bold stays on
+   eyebrows and short labels. Headings are Jersey 15, which has one weight and is sharp at 15, 30 and 45 px: h1, h2 and
+   Helm's name are set at 30 px. Live numbers are var(--mono), whose digits are one width. */
+h1,
+h2,
+.name {
+  font-family: var(--head);
+  font-weight: 400;
+  line-height: 1.1;
+}
 
 /* Controls: pixel buttons that press into their shadow; blue for the main action, green when switched on, red for
    stopping or risk. */
@@ -364,12 +373,28 @@ header .tab {
     padding: 4px 6px;
   }
 } /* The Tether / Wi-Fi titles say what they choose. */
-/* At narrow widths the name gives way first, down to the wheel, as before the pixel restyle. */
+/* At narrow widths the name gives way first, down to the mark. */
 .brand {
   display: flex;
   align-items: center;
   gap: 10px;
-  min-width: 41px;
+  min-width: 63px;
+}
+/* The company's mark stands at the top left, as in LTR WIKI: black by day, the gradient by night. Both files are cut
+   to the letters, 600 by 324, so nothing moves when the theme changes, and 63 by 34 puts them on whole pixels.
+   Helm's wheel stays the tab's icon. */
+.brand .logo {
+  display: block;
+  flex: none;
+  width: 63px;
+  height: 34px;
+}
+.brand .logo.night,
+:root[data-theme='dark'] .brand .logo.day {
+  display: none;
+}
+:root[data-theme='dark'] .brand .logo.night {
+  display: block;
 }
 .brand > div {
   min-width: 0;
@@ -387,10 +412,8 @@ header .tab {
   box-shadow: 3px 3px 0 var(--shadow);
 }
 .name {
-  font-size: 18px;
-  font-weight: 700;
+  font-size: 30px;
   line-height: 1;
-  letter-spacing: 0.03em;
 }
 .brand small {
   display: block;
@@ -578,7 +601,7 @@ body.has-banner main {
 .task-window-note h2 {
   max-width: 420px;
   margin: 0 0 12px;
-  font-size: 18px;
+  font-size: 30px;
   line-height: 1.35;
   color: var(--text);
 }
@@ -617,7 +640,7 @@ aside {
   font-weight: 700;
 }
 h1 {
-  font-size: 18px;
+  font-size: 30px;
   line-height: 1.2;
   margin: 6px 0 8px;
 }
@@ -1390,7 +1413,7 @@ body[data-teleop-state='FAULT'] #t-state,
   border-bottom: 3px solid var(--ink);
 }
 .manual-toolbar h2 {
-  font-size: 18px;
+  font-size: 30px;
   margin: 0 0 5px;
 }
 .manual-actions {
@@ -1685,7 +1708,7 @@ body[data-teleop-state='FAULT'] #t-state,
   display: none;
 }
 .settings-group h2 {
-  font-size: 18px;
+  font-size: 30px;
   margin: 6px 0 8px;
 }
 .setting-field {
@@ -1981,7 +2004,7 @@ body[data-teleop-state='FAULT'] #t-state,
 }
 .task-workflow h2 {
   margin: 5px 0 10px;
-  font-size: 18px;
+  font-size: 30px;
 }
 .task-workflow ol {
   padding-left: 22px;
@@ -1994,7 +2017,7 @@ body[data-teleop-state='FAULT'] #t-state,
 }
 .camera-calibration h2 {
   margin: 5px 0 10px;
-  font-size: 18px;
+  font-size: 30px;
 }
 .calibration-actions {
   display: flex;
@@ -3246,7 +3269,7 @@ body[data-session-active='true']
 #t-receiver-choice .target-live {
   border-left: 3px solid var(--line);
 }
-/* RetroUI's pixel font is wider: tighter spacing keeps the row on one line in the 440 px column. */
+/* Tighter spacing keeps the row on one line in the 440 px column. */
 #t-receiver-choice {
   gap: 4px;
 }
@@ -3284,7 +3307,7 @@ body[data-session-active='true']
 }
 .disable-confirm h2 {
   margin: 0 0 8px;
-  font-size: 18px;
+  font-size: 30px;
   color: var(--bad);
 }
 .disable-confirm p {

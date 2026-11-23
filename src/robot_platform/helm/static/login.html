@@ -11,7 +11,7 @@
     <style>
       /* The login page stands on LTR's night sky, as LTR WIKI's sign-in page does, by day as by night: the picture,
        pixel stars over it (sky.js), the LTR mark in white with its galaxy turning, and the heading. The form under
-       them takes Helm's look and the day / night choice saved in this browser (the script below the styles). Before
+       them is day or night as saved in this browser (the script below the styles). Before
        a login the server serves this page's own files and nothing else (helm.server, LOGIN_FILES). */
       @font-face {
         font-family: 'Jersey 15';
@@ -161,8 +161,6 @@
         margin: 0 0.6em;
         opacity: 0.6;
       }
-    </style>
-    <style id="retro-look">
       /* The form in RetroUI as LTR WIKI draws it (its retro.css): a pixel box whose corners are whole squares, white
        by day and black by night, in the wiki's type. The fields and the button keep Helm's height, for a finger. */
       :root {
@@ -272,81 +270,13 @@
         box-shadow: none;
       }
     </style>
-    <style id="classic-look">
-      /* The form in Helm's original look (classic-helm.css), on the same sky. */
-      :root {
-        color-scheme: dark;
-        --panel: #141619;
-        --raised: #1c1f23;
-        --line: #2c3036;
-        --muted: #9ba1a8;
-        --text: #e9ebee;
-        --accent: #7cc4ff;
-        --bad: #ff8b98;
-      }
-      body {
-        color: var(--text);
-        font:
-          15px/1.45 system-ui,
-          -apple-system,
-          'Segoe UI',
-          sans-serif;
-      }
-      form {
-        background: var(--panel);
-        border: 1px solid var(--line);
-        border-radius: 12px;
-        padding: 22px;
-        gap: 12px;
-      }
-      form p {
-        color: var(--muted);
-        font-size: 13px;
-      }
-      label {
-        display: grid;
-        gap: 5px;
-        font-size: 13px;
-        color: var(--muted);
-      }
-      input {
-        font: inherit;
-        color: var(--text);
-        background: var(--raised);
-        border: 1px solid #3a3f46;
-        border-radius: 8px;
-        padding: 10px 12px;
-        min-height: 44px;
-      }
-      button {
-        font: inherit;
-        font-weight: 600;
-        color: #0b0c0e;
-        background: var(--accent);
-        border: 0;
-        border-radius: 8px;
-        padding: 11px;
-        min-height: 46px;
-        cursor: pointer;
-      }
-      button:disabled {
-        opacity: 0.6;
-        cursor: default;
-      }
-      #error {
-        color: var(--bad);
-      }
-    </style>
     <script>
       (() => {
-        let classic = false;
         try {
-          classic = localStorage.getItem('helm-look') === 'classic';
           if (localStorage.getItem('helm-theme') === 'dark') document.documentElement.dataset.theme = 'dark';
         } catch {
-          /* RetroUI by day. */
+          /* By day. */
         }
-        document.getElementById(classic ? 'retro-look' : 'classic-look').disabled = true;
       })();
     </script>
   </head>

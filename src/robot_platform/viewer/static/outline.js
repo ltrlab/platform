@@ -1,4 +1,4 @@
-// A black outline around the model and its parts, for Helm's RetroUI look (joint-telemetry.sceneOutline). Each frame
+// A black outline around the model and its parts, for Helm's look (joint-telemetry.sceneOutline). Each frame
 // the model's visual meshes (on OUTLINE_LAYER) are drawn once more into a target, as view-space normals with their
 // depth; a full-screen pass then draws the outline over the picture wherever the depth jumps (the silhouettes: the
 // model against the background, a part in front of another) or the surface turns sharply (the parts' edges). Only

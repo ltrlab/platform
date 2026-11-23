@@ -12,35 +12,25 @@ const orderRoles = (roles) =>
 export const SPEEDS = [0.25, 0.5, 1, 2, 4];
 const PREFETCH_S = 1.2;
 const JOINT_COLORS = ['#7cc4ff', '#7fdca4', '#f2c380', '#ff8b98', '#c39bff', '#7fe0dc'];
-// The same hues, deep enough to read on RetroUI's white day screen.
+// The same hues, deep enough to read on the white day screen.
 const JOINT_COLORS_DAY = ['#1f6fbf', '#1b8a4c', '#a86400', '#c2334a', '#7a4fd0', '#0f8a85'];
-// The timeline's chrome: the dark screen of Helm's RetroUI look (Minecraft is sharp at 16 px, fonts.css), or the
-// original look's (theme.js sets <html data-look>).
+// The timeline's chrome, in Helm's type (fonts.css) at 16 px: the dark screen at night, and by day the white one the
+// rest of the page has (theme.js sets <html data-theme>).
 const TIMELINE = {
-  retro: {
+  night: {
     background: '#12151a',
     lane: '#363d47',
     label: '#a9b2bd',
-    font: 'Minecraft, system-ui, sans-serif',
+    font: "'Atkinson Hyperlegible Next', system-ui, sans-serif",
     fontPx: 16,
     playhead: '#f2f4f7',
     playheadPx: 2,
   },
-  classic: {
-    background: '#0e1013',
-    lane: '#2c3036',
-    label: '#9ba1a8',
-    font: 'system-ui, sans-serif',
-    fontPx: 11,
-    playhead: '#e9ebee',
-    playheadPx: 1,
-  },
-  // RetroUI by day: the white screen the rest of the page has (night keeps `retro`).
   day: {
     background: '#ffffff',
     lane: '#d5dbe3',
     label: '#566070',
-    font: 'Minecraft, system-ui, sans-serif',
+    font: "'Atkinson Hyperlegible Next', system-ui, sans-serif",
     fontPx: 16,
     playhead: '#15181d',
     playheadPx: 2,
@@ -49,7 +39,7 @@ const TIMELINE = {
 };
 const timelineLook = (canvas) => {
   const root = canvas.ownerDocument?.documentElement?.dataset || {};
-  return TIMELINE[root.look === 'classic' ? 'classic' : root.theme === 'dark' ? 'retro' : 'day'];
+  return TIMELINE[root.theme === 'dark' ? 'night' : 'day'];
 };
 
 // The 3D model's pose at a replayed frame: the recorded positions mapped onto the URDF joints as the stopped reader
@@ -381,12 +371,10 @@ class JointTimeline {
     this.background = null;
     this.dragging = false;
     this.time = 0;
-    for (const event of ['helm-look', 'helm-theme']) {
-      globalThis.addEventListener?.(event, () => {
-        this.background = null;
-        this.draw(this.time);
-      });
-    }
+    globalThis.addEventListener?.('helm-theme', () => {
+      this.background = null;
+      this.draw(this.time);
+    });
     canvas.addEventListener('pointerdown', (event) => {
       if (!this.series) return;
       this.dragging = true;

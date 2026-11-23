@@ -144,8 +144,8 @@ def test_the_page_needs_a_login_and_changes_need_control_but_any_device_may_stop
             assert served.status == 200 and (await served.read()).startswith(starts)
         for other in (
             '/helm/helm.js',
-            '/helm/fonts/minecraft-regular.woff2',
-            '/helm/fonts/monocraft-regular.woff2',
+            '/helm/fonts.css',
+            '/helm/brand/ltr-day.png',
             '/helm/fonts/OFL-Jersey15.txt',
         ):
             assert (await client.get(other, allow_redirects=False)).status == 302
