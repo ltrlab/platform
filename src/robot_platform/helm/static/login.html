@@ -157,6 +157,9 @@
         text-shadow: 0 0 6px rgba(150, 255, 190, 0.45);
         white-space: nowrap;
       }
+      .plate [data-long='true'] .window {
+        font-size: 13px; /* A figure longer than four characters (7d 22h): a size down, so it keeps a margin. */
+      }
       .plate [data-tone='good'] .window {
         color: #6dff9e;
         text-shadow: 0 0 7px rgba(109, 255, 158, 0.6);
@@ -500,19 +503,25 @@
         }
       };
       // The robot at the top of the card (helm.server's robot_plate), read every 5 s while the page is on screen.
-      // A span short enough for an instrument's window: 7d 20h, 5h 12m, 14m.
-      function span(seconds) {
+      // A span short enough for an instrument's window, six characters at most: 7d 20h, 17d, 5h 12m, 23h, 14m. `full`:
+      // to the minute, for its words on a hover.
+      function span(seconds, full = false) {
         if (!Number.isFinite(seconds)) return null;
         const days = Math.floor(seconds / 86400),
           hours = Math.floor((seconds % 86400) / 3600),
           minutes = Math.floor((seconds % 3600) / 60);
-        return days ? `${days}d ${hours}h` : hours ? `${hours}h ${minutes}m` : `${minutes}m`;
+        if (full)
+          return [days && `${days} d`, (days || hours) && `${hours} h`, `${minutes} min`].filter(Boolean).join(' ');
+        if (days) return days >= 10 ? `${days}d` : `${days}d ${hours}h`;
+        if (hours) return hours >= 10 ? `${hours}h` : `${hours}h ${minutes}m`;
+        return `${minutes}m`;
       }
       // One instrument: the figures in its window (the status lamp has none), its legend (eight letters at most, the
       // width of a column), its tone, and its words in full on a hover.
       function gauge(id, figure, legend, tone, title = '') {
         const node = document.getElementById(id);
         if (figure !== null) node.querySelector('.window').textContent = figure;
+        node.dataset.long = String(figure !== null && figure.length > 4);
         node.querySelector('.legend').textContent = legend;
         node.dataset.tone = tone;
         node.title = title || legend;
@@ -564,7 +573,7 @@
           gauge('plate-jetson', `${Math.round(hot)}°C`, 'Max zone', tone, 'Its hottest thermal zone');
         } else gauge('plate-jetson', '—', '', 'muted', 'No reading');
         const up = span(jetson.uptime_s);
-        if (up) gauge('plate-up', up, 'Running', '', 'How long the Jetson has been up');
+        if (up) gauge('plate-up', up, 'Running', '', `The Jetson has been up ${span(jetson.uptime_s, true)}`);
         else gauge('plate-up', '—', '', 'muted', 'No reading');
       }
       async function readPlate() {
