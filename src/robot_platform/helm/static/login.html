@@ -37,13 +37,9 @@
       html {
         background: #0b0718;
       }
-      /* The robot's bar at the top, and under it the column. */
       body {
         margin: 0;
-        display: grid;
-        grid-template-rows: auto 1fr;
         min-height: 100vh;
-        min-height: 100dvh;
         background: #0b0718 url(/helm/brand/sign-in-sky.jpg) center / cover no-repeat fixed;
       }
       @media (hover: none) {
@@ -61,104 +57,93 @@
         background: rgba(6, 3, 18, 0.34);
         pointer-events: none;
       }
-      /* One narrow column, the rest of the window's height, with what it holds at its middle. */
+      /* One narrow column, as tall as the window, with what it holds at its middle. */
       main {
         position: relative;
         z-index: 1;
         display: grid;
         gap: 22px;
         align-content: center;
-        width: 100%;
         max-width: 380px;
+        min-height: 100vh;
+        min-height: 100dvh;
         margin-inline: auto;
         padding: 32px 16px 64px;
       }
-      /* Which robot this is, and how it is, so nobody takes the page for a website: a robot's mark, its name in the
-       heading's type, its unit and host, and its readings in the letters of a readout, read every 5 s (helm.server's
-       robot_plate). On a narrow screen the readings go under the name. */
+      /* At the top of the card, which robot this is and how it is, so nobody takes the page for a website: a robot's
+       mark, its name in the heading's type, its unit and host, and four readings in the letters of a readout, read
+       every 5 s (helm.server's robot_plate). A rule sets it off from the fields under it. */
       .plate {
-        position: relative;
-        z-index: 1;
+        display: grid;
+        gap: 10px;
+        padding-bottom: 14px;
+        border-bottom: 3px solid var(--line);
+      }
+      .plate .who {
         display: flex;
-        flex-wrap: wrap;
         align-items: center;
-        justify-content: space-between;
-        gap: 10px 28px;
-        padding: 10px 16px;
-        background: rgba(6, 3, 18, 0.62);
-        border-bottom: 3px solid rgba(196, 176, 255, 0.3);
-        color: #f4f0ff;
+        gap: 10px;
+        min-width: 0;
+      }
+      .plate .bot {
+        flex: none;
+        width: 30px;
+        height: 30px;
+        color: var(--blue);
+      }
+      .plate .name {
+        display: block;
+        font: 400 30px/1 'Jersey 15', 'Arial Narrow', sans-serif;
+      }
+      .plate .unit,
+      .plate dt {
+        display: block;
         font:
           12px/1.4 'Atkinson Hyperlegible Mono',
           ui-monospace,
           monospace;
         letter-spacing: 0.08em;
         text-transform: uppercase;
-      }
-      .plate .who {
-        display: flex;
-        align-items: center;
-        gap: 12px;
-        min-width: 0;
-      }
-      .plate .bot {
-        flex: none;
-        width: 33px;
-        height: 33px;
-        color: #d6c6ff;
-        filter: drop-shadow(0 0 4px rgba(150, 110, 255, 0.75));
-      }
-      .plate .name {
-        display: block;
-        font: 400 30px/1 'Jersey 15', 'Arial Narrow', sans-serif;
-        letter-spacing: 0.02em;
-        text-transform: none;
-        text-shadow: 0 0 8px rgba(122, 28, 255, 0.6);
+        color: var(--muted);
       }
       .plate .unit {
-        display: block;
-        color: rgba(222, 212, 255, 0.78);
-      }
-      .plate .unit span {
-        white-space: nowrap; /* A narrow screen breaks the line between the unit and the host, not inside them. */
-      }
-      .plate .unit span + span::before {
-        content: '·';
-        margin: 0 0.6em;
-        opacity: 0.6;
+        display: grid; /* The unit, and the host under it: each on a line of its own in the narrow card. */
+        letter-spacing: 0.02em;
+        text-transform: none; /* Names as the robot spells them. */
+        overflow-wrap: anywhere;
       }
       .plate dl {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 6px 24px;
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px 14px;
         margin: 0;
       }
       .plate dl div {
         display: grid;
         gap: 1px;
+        min-width: 0;
       }
       .plate dt {
         font-size: 11px;
-        color: rgba(222, 212, 255, 0.7);
       }
       .plate dd {
         margin: 0;
-        font-size: 15px;
-        font-weight: 700;
-        letter-spacing: 0.04em;
-        white-space: nowrap;
+        font:
+          700 15px/1.3 'Atkinson Hyperlegible Mono',
+          ui-monospace,
+          monospace;
       }
       .plate [data-tone='good'] {
-        color: #93f0b5;
+        color: var(--good);
       }
       .plate [data-tone='warn'] {
-        color: #ffd37a;
+        color: var(--warn);
       }
       .plate [data-tone='bad'] {
-        color: #ff8f9e;
+        color: var(--bad);
       }
       .plate [data-tone='muted'] {
-        color: rgba(222, 212, 255, 0.6);
+        color: var(--muted);
       }
       /* The mark glows as one: the letters, and the galaxy drawn over the place the bare logo leaves empty (a box
        from 54,57 to 278,263 of its 600 by 324). Each ring's arcs travel round it, the inner ones faster. */
@@ -262,6 +247,10 @@
         --blue-hover: #184c99;
         --shadow: #15181d;
         --muted: #566070;
+        --line: #d5dbe3;
+        --good: #1b7a43;
+        --warn: #8a5a00;
+        --bad: #c0263a;
         --info: #2b62b3;
         --bad-soft: #ffe1e5;
         --bad-ink: #7a1020;
@@ -277,6 +266,10 @@
         --blue-hover: #3d80e3;
         --shadow: #000;
         --muted: #9aa4b0;
+        --line: #2c333c;
+        --good: #4fd38a;
+        --warn: #ffd37a;
+        --bad: #ff6b7d;
         --info: #6fb0ff;
         --bad-soft: #341319;
         --bad-ink: #ffd0d6;
@@ -373,38 +366,6 @@
   <body>
     <!-- Stars over the picture, which answer the pointer. sky.js draws them, and stills them for less motion. -->
     <canvas id="sky" aria-hidden="true"></canvas>
-    <header class="plate box" aria-label="This robot">
-      <div class="who">
-        <svg class="bot" viewBox="0 0 11 11" shape-rendering="crispEdges" aria-hidden="true" focusable="false">
-          <path
-            fill="currentColor"
-            d="M5 0h1v2H5zM1 2h9v1H1zM1 3h1v6H1zM9 3h1v6H9zM1 9h9v1H1zM3 4h2v2H3zM6 4h2v2H6zM4 7h3v1H4zM0 5h1v2H0zM10 5h1v2h-1z"
-          />
-        </svg>
-        <div>
-          <b id="plate-name" class="name">Robot</b>
-          <span id="plate-unit" class="unit">Reading the robot…</span>
-        </div>
-      </div>
-      <dl>
-        <div>
-          <dt>Status</dt>
-          <dd id="plate-status" data-tone="muted">…</dd>
-        </div>
-        <div>
-          <dt>Battery</dt>
-          <dd id="plate-battery" data-tone="muted">…</dd>
-        </div>
-        <div>
-          <dt>Jetson</dt>
-          <dd id="plate-jetson" data-tone="muted">…</dd>
-        </div>
-        <div>
-          <dt>Up</dt>
-          <dd id="plate-up" data-tone="muted">…</dd>
-        </div>
-      </dl>
-    </header>
     <main>
       <!-- The logo is drawn without its galaxy, and the galaxy over the place it had, so that it can turn. -->
       <span class="logo-mark">
@@ -421,6 +382,39 @@
       <h1>Log in to Helm</h1>
       <!-- The class is for sky.js: a click in a box is for the box, and scatters no stars. -->
       <form id="login" class="box">
+        <!-- Which robot this is, at the top of the card: the script under the form reads it. -->
+        <div class="plate" role="group" aria-label="This robot">
+          <div class="who">
+            <svg class="bot" viewBox="0 0 11 11" shape-rendering="crispEdges" aria-hidden="true" focusable="false">
+              <path
+                fill="currentColor"
+                d="M5 0h1v2H5zM1 2h9v1H1zM1 3h1v6H1zM9 3h1v6H9zM1 9h9v1H1zM3 4h2v2H3zM6 4h2v2H6zM4 7h3v1H4zM0 5h1v2H0zM10 5h1v2h-1z"
+              />
+            </svg>
+            <div>
+              <b id="plate-name" class="name">Robot</b>
+              <span id="plate-unit" class="unit">Reading the robot…</span>
+            </div>
+          </div>
+          <dl>
+            <div>
+              <dt>Status</dt>
+              <dd id="plate-status" data-tone="muted">…</dd>
+            </div>
+            <div>
+              <dt>Battery</dt>
+              <dd id="plate-battery" data-tone="muted">…</dd>
+            </div>
+            <div>
+              <dt>Jetson</dt>
+              <dd id="plate-jetson" data-tone="muted">…</dd>
+            </div>
+            <div>
+              <dt>Up</dt>
+              <dd id="plate-up" data-tone="muted">…</dd>
+            </div>
+          </dl>
+        </div>
         <label>This device<input id="device" autocomplete="off" maxlength="40" required /></label>
         <label
           >Password<input id="password" type="password" autocomplete="current-password" required autofocus
@@ -477,7 +471,7 @@
           go.disabled = false;
         }
       };
-      // The robot's bar (helm.server's robot_plate), read every 5 s while the page is on screen.
+      // The robot at the top of the card (helm.server's robot_plate), read every 5 s while the page is on screen.
       function uptime(seconds) {
         if (!Number.isFinite(seconds)) return null;
         const days = Math.floor(seconds / 86400),

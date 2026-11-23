@@ -35,13 +35,13 @@ LOGIN_FILES = frozenset(
         '/helm/sky.js',
     }
 )
-# Also before a login: the login page's bar, which says which robot this is (robot_plate).
+# Also before a login: the top of the login card, which says which robot this is (robot_plate).
 ROBOT_PLATE = '/api/helm/robot'
 RETURN_MOVED_RAD = 0.02  # A confirmed return starts only if no joint moved more than this since it was shown.
 
 
 def robot_plate(device, asset_id, ups_view, *, simulation=False):
-    """Which robot this is and a few of its readings, for the login page's bar: anyone who reaches the page sees
+    """Which robot this is and a few of its readings, for the top of the login card: anyone who reaches the page sees
     them. Its name, unit and host name (on its certificate already), its UPS battery and the Jetson's temperature
     and uptime (helm.ups's watch); never its address, a session, the operator's files or a serial."""
     view = ups_view or {}

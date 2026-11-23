@@ -114,7 +114,9 @@ def test_the_login_page_asks_for_exactly_what_is_served_before_a_login():
     assert all((STATIC / path.removeprefix('/helm/')).is_file() for path in LOGIN_FILES)
     # What the login itself needs is still on the page: the device's name, the password and where they are sent.
     assert all(part in page for part in ('id="device"', 'id="password"', "fetch('/api/helm/login'", 'id="error"'))
-    assert f"fetch('{ROBOT_PLATE}'" in page  # The bar that says which robot this is: its one request.
+    assert f"fetch('{ROBOT_PLATE}'" in page  # Which robot this is, at the top of the card: its one request.
+    form = page[page.index('<form id="login"') : page.index('</form>')]
+    assert all(f'id="plate-{name}"' in form for name in ('name', 'unit', 'status', 'battery', 'jetson', 'up'))
     # The fonts the page uses come with their licences, which need no login to be owed.
     assert {path.name for path in (STATIC / 'fonts').glob('OFL-*.txt')} >= {
         'OFL-Jersey15.txt',
@@ -207,7 +209,7 @@ def test_the_page_needs_a_login_and_changes_need_control_but_any_device_may_stop
             assert (await client.get(other, allow_redirects=False)).status == 302
         state = await client.get('/api/helm/state')
         assert state.status == 401 and (await state.json())['login'] is True
-        # Which robot this is, for the login page's bar: read before a login, and only read.
+        # Which robot this is, for the top of the login card: read before a login, and only read.
         plate = await client.get(ROBOT_PLATE)
         assert plate.status == 200 and plate.headers['Cache-Control'] == 'no-store'
         card = await plate.json()

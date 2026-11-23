@@ -19,7 +19,7 @@ STALE_S = 10.0  # A state the service wrote longer ago than this (robot clock): 
 SILENT_S = 8.0  # No line from the robot for this long (PC clock): the link is down; reconnect.
 
 # Runs on the robot (python3 -u -c WATCH <state path> [<event log>]): the state and its age every 2 s, off the control
-# CPUs, with the Jetson's own readings (`host`) for the login page's bar: how long it has been up and its temperatures
+# CPUs, with the Jetson's own readings (`host`) for the login card: how long it has been up and its temperatures
 # by thermal zone, read as Minerva Check's health probe reads them. A file another computer lacks is left out. When
 # the service's event log has changed, a line also carries its last transitions (`events`) for Settings → Power.
 WATCH = r"""
