@@ -3,13 +3,14 @@ wired, Check's tether item, and teleop through the GELLO bridge (refused without
 
 import asyncio
 from pathlib import Path
+import re
 import time
 from types import SimpleNamespace
 
 import pytest
 
 from robot_platform.helm.access import Access, save_password, stop_request
-from robot_platform.helm.server import create_app
+from robot_platform.helm.server import LOGIN_FILES, STATIC, create_app
 from robot_platform.helm.session import WIRED, HelmSession
 from robot_platform.helm.teleop import TeleopSession
 from robot_platform.ops.ssh import TETHER
@@ -105,6 +106,21 @@ class Link:
         pass
 
 
+def test_the_login_page_asks_for_exactly_what_is_served_before_a_login():
+    page = (STATIC / 'login.html').read_text(encoding='utf-8')
+    asked = set(re.findall(r"""(?:src="|href="|url\()(/helm/[^")]+)""", page))
+    assert asked == LOGIN_FILES  # Nothing the page needs is behind the login, and nothing more is before it.
+    assert all((STATIC / path.removeprefix('/helm/')).is_file() for path in LOGIN_FILES)
+    # What the login itself needs is still on the page: the device's name, the password and where they are sent.
+    assert all(part in page for part in ('id="device"', 'id="password"', "fetch('/api/helm/login'", 'id="error"'))
+    # The fonts the page uses come with their licences, which need no login to be owed.
+    assert {path.name for path in (STATIC / 'fonts').glob('OFL-*.txt')} >= {
+        'OFL-Jersey15.txt',
+        'OFL-AtkinsonHyperlegibleNext.txt',
+        'OFL-AtkinsonHyperlegibleMono.txt',
+    }
+
+
 def test_the_page_needs_a_login_and_changes_need_control_but_any_device_may_stop(tmp_path):
     from aiohttp.test_utils import TestClient, TestServer
 
@@ -115,10 +131,23 @@ def test_the_page_needs_a_login_and_changes_need_control_but_any_device_may_stop
     async def scenario(client):
         page = await client.get('/', allow_redirects=False)
         assert page.status == 302 and page.headers['Location'] == '/login'
-        for name in ('minecraft-regular', 'minecraft-bold'):  # The login page's type, before a login.
+        # Before a login: the login page's type, its sky, its logo and the script that draws the stars.
+        for name in ('jersey-15', 'atkinson-hyperlegible-next', 'atkinson-hyperlegible-mono'):
             font = await client.get(f'/helm/fonts/{name}.woff2')
             assert font.status == 200 and (await font.read())[:4] == b'wOF2'
-        for other in ('/helm/helm.js', '/helm/fonts/monocraft-regular.woff2', '/helm/fonts/OFL-Monocraft.txt'):
+        for path, starts in (
+            ('/helm/brand/sign-in-sky.jpg', b'\xff\xd8'),
+            ('/helm/brand/ltr-white-bare.png', b'\x89PNG'),
+            ('/helm/sky.js', b'//'),
+        ):
+            served = await client.get(path)
+            assert served.status == 200 and (await served.read()).startswith(starts)
+        for other in (
+            '/helm/helm.js',
+            '/helm/fonts/minecraft-regular.woff2',
+            '/helm/fonts/monocraft-regular.woff2',
+            '/helm/fonts/OFL-Jersey15.txt',
+        ):
             assert (await client.get(other, allow_redirects=False)).status == 302
         state = await client.get('/api/helm/state')
         assert state.status == 401 and (await state.json())['login'] is True

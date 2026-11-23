@@ -23,8 +23,18 @@ from .session import WIRED
 from .webrtc_link import WebRTCLink
 
 STATIC = Path(__file__).parent / 'static'
-# Served before a login, so the login page has Helm's type: these exact paths, nothing else under /helm.
-LOGIN_FONTS = frozenset({'/helm/fonts/minecraft-regular.woff2', '/helm/fonts/minecraft-bold.woff2'})
+# Served before a login, so the login page has its sky, its logo and its type: these exact paths, nothing else under
+# /helm. A test holds login.html and this list to each other.
+LOGIN_FILES = frozenset(
+    {
+        '/helm/brand/ltr-white-bare.png',
+        '/helm/brand/sign-in-sky.jpg',
+        '/helm/fonts/atkinson-hyperlegible-mono.woff2',
+        '/helm/fonts/atkinson-hyperlegible-next.woff2',
+        '/helm/fonts/jersey-15.woff2',
+        '/helm/sky.js',
+    }
+)
 RETURN_MOVED_RAD = 0.02  # A confirmed return starts only if no joint moved more than this since it was shown.
 RESTART_DELAY_S = 1.5  # Joint zero's Verify answers the page before Helm stops to load the new reference.
 
@@ -247,7 +257,7 @@ def create_app(
         async def gate(request, handler):
             """Logged-in devices only; changes only from the device in control, except stopping."""
             path = request.path
-            if path in ('/login', '/api/helm/login') or (request.method == 'GET' and path in LOGIN_FONTS):
+            if path in ('/login', '/api/helm/login') or (request.method == 'GET' and path in LOGIN_FILES):
                 return await handler(request)
             session_token = request.cookies.get(COOKIE)
             if access.session(session_token) is None:

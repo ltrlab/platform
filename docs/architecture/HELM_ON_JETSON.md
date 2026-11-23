@@ -68,6 +68,10 @@ The GELLO bridge (`teleop.gello_bridge`) runs on the operator station as a task 
 
 - **Login:** a password, stored as a scrypt hash and set by the operator. Each browser gets a session cookie (HttpOnly,
   SameSite=Strict, Secure over HTTPS) that lasts 12 hours from its last use.
+- **Before a login** Helm serves the login page and the files that page shows, each by its exact path
+  (`LOGIN_FILES` in `helm/server.py`): the night sky picture, the LTR mark, three fonts and the script that draws
+  the stars, the look of LTR WIKI's sign-in page. Everything else under `/helm`, and every other page, redirects to
+  the login; the API answers 401.
 - **Control:** one device at a time is in control and may start, move or change anything. Any logged-in device can take
   control, and can always Disable (H) or Shut down (X). Repeated wrong passwords from one address back off, doubling up
   to a minute.
