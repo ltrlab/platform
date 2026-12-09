@@ -21,6 +21,9 @@ from collections import deque
 MAX_HEADER = 4096
 MAX_JPEG = 2 * 1024 * 1024
 ROLES = {'left_wrist': (5563, 'left_wrist'), 'right_wrist': (5565, 'right_wrist'), 'head': (5564, 'scene_cam')}
+# A simulation's own picture of the whole scene (simulation.live_cameras), never a robot camera: only a relay run
+# locally for a simulation is given it (--roles).
+SIM_ROLES = ('overview',)
 # The head camera's depth for a headset: nearer is under the D435's reach, farther is clutter at the table.
 DEPTH_RANGE_M = (0.15, 2.5)
 DEPTH_ENCODING = 'zlib-u16le'
@@ -301,7 +304,7 @@ def _arguments(argv):
             options['roles'] = {}
             for role, (port, identity) in roles.items():
                 if (
-                    role not in ROLES
+                    (role not in ROLES and role not in SIM_ROLES)
                     or type(port) is not int
                     or not 1 <= port <= 65535
                     or not isinstance(identity, str)

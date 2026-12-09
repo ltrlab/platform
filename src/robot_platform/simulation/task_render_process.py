@@ -229,18 +229,25 @@ class SceneRenderer:
             pass
 
 
-def _publish_live(scene, publisher, images, packets, window):
+def _publish_live(scene, publisher, images, packets, window, overview=None):
     """After a request's response: the live pictures the publisher wants now, taken from the recorded frame where it
-    drew them and drawn here only while no request waits, so a live picture never delays a recorded one."""
+    drew them and drawn here only while no request waits, so a live picture never delays a recorded one. The overview
+    (simulation.live_cameras.OverviewCamera) only while a page asks for it."""
+    from .live_cameras import CAMERA_ROLES, OVERVIEW
+
     roles = publisher.due()
     if not roles:
         return
     pictures = {role: images[role] for role in roles if images is not None and role in images}
-    missing = tuple(role for role in roles if role not in pictures)
-    if missing and packets.empty():
+    missing = tuple(role for role in roles if role in CAMERA_ROLES and role not in pictures)
+    asked = overview is not None and OVERVIEW in roles and overview.wanted()
+    if (missing or asked) and packets.empty():
         with window.lock() if window is not None else nullcontext():
-            drawn, _ = scene.render(missing)
-        pictures.update(drawn)
+            if missing:
+                drawn, _ = scene.render(missing)
+                pictures.update(drawn)
+            if asked:
+                pictures[OVERVIEW] = overview.render()
     if pictures:
         publisher.offer(pictures)
 
@@ -248,7 +255,7 @@ def _publish_live(scene, publisher, images, packets, window):
 def _worker():
     from .task_scene import MinervaTaskScene
 
-    scene, memory, window, publisher = None, None, None, None
+    scene, memory, window, publisher, overview = None, None, None, None, None
     packets = queue.Queue(maxsize=1)
     finished = threading.Event()
 
@@ -297,11 +304,16 @@ def _worker():
                 window.user_scn.flags[getattr(scene.mj.mjtRndFlag, flag)] = value
             window.sync()
         if live:
-            from .live_cameras import CAMERA_ROLES, LivePublisher
+            from .live_cameras import IDENTITIES, OVERVIEW, LivePublisher, OverviewCamera
 
-            # `live` is all of helm --sim's endpoints (its head pose's too); the cameras' are the publisher's. A port it
-            # cannot bind leaves it failed, never the renderer.
-            publisher = LivePublisher({role: live[role] for role in CAMERA_ROLES if role in live})
+            # `live` is all of helm --sim's endpoints (its head pose's and view control's too); the pictures' are the
+            # publisher's. A port it cannot bind leaves it failed, never the renderer.
+            publisher = LivePublisher({role: live[role] for role in IDENTITIES if role in live})
+            if OVERVIEW in live and live.get('view'):
+                overview = OverviewCamera(scene, live['view'])
+                # Its own GL context and every mesh, made now, before readiness, as the cameras' are above: never
+                # between two recorded frames, where it took longer than the capture deadline.
+                overview.render()
         _write(sys.stdout.buffer, {'ready': True})
         while True:
             packet = packets.get()
@@ -326,7 +338,7 @@ def _worker():
                 window.sync()
             _write(sys.stdout.buffer, {'camera_times': stamps})
             if publisher is not None:
-                _publish_live(scene, publisher, images, packets, window)
+                _publish_live(scene, publisher, images, packets, window, overview)
     except EOFError:
         pass
     except Exception as exc:
@@ -338,6 +350,8 @@ def _worker():
         finished.set()
         if publisher is not None:
             publisher.close()
+        if overview is not None:
+            overview.close()
         if window is not None:
             window.close()
         if scene is not None:

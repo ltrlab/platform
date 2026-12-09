@@ -23,6 +23,9 @@ STALE_AFTER = 1.0
 # The head camera's frame with its depth (camera_video_worker.head_depth), for a headset's 3D picture: a viewer
 # asks for it as a role of its own.
 DEPTH_ROLE = 'head_depth'
+# A simulation's picture of the whole scene, orbited from Helm's page (simulation.live_cameras): like the depth, it goes
+# only to a viewer that asks for it by name.
+OVERVIEW_ROLE = 'overview'
 
 
 class PacketDecoder:

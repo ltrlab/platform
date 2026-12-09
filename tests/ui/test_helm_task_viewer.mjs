@@ -16,7 +16,9 @@ const frame = {
   },
 };
 const elements = { 'model-view': frame, 'task-window-note': { hidden: true }, 'model-heading': { textContent: '' } };
-const context = { $: (id) => elements[id] };
+// The overview (sim_overview.js): shown exactly while the task scene owns the viewer.
+const overview = { shown: [], update: (_state, visible) => overview.shown.push(visible) };
+const context = { $: (id) => elements[id], simOverview: overview };
 vm.createContext(context);
 vm.runInContext(source.slice(start, end) + ';globalThis.api = {taskOwnsViewer, renderTaskViewer};', context);
 const { taskOwnsViewer, renderTaskViewer } = context.api;
@@ -34,11 +36,15 @@ assert.equal(taskOwnsViewer(null), false);
 
 renderTaskViewer(state('robot'));
 assert.deepEqual(navigations, []); // Physical/calibration viewer never reloads.
+assert.equal(overview.shown.at(-1), false);
 renderTaskViewer(state('simulation', true, 'starting'));
 assert.deepEqual(navigations, ['about:blank']);
 assert.equal(frame.hidden, true);
 assert.equal(elements['task-window-note'].hidden, false);
-assert.equal(elements['model-heading'].textContent, 'LIVE TELEMETRY');
+assert.equal(elements['model-heading'].textContent, 'TASK SCENE');
+assert.equal(overview.shown.at(-1), true);
+renderTaskViewer(state('simulation'), true); // The camera view open over a running task: the overview stays.
+assert.equal(overview.shown.at(-1), true);
 renderTaskViewer(state());
 renderTaskViewer(state());
 assert.deepEqual(navigations, ['about:blank']); // Polling cannot repeatedly navigate.
@@ -47,6 +53,7 @@ assert.deepEqual(navigations, ['about:blank', 'viewer?embed=1']);
 assert.equal(frame.hidden, false);
 assert.equal(elements['task-window-note'].hidden, true);
 assert.equal(elements['model-heading'].textContent, 'MODEL & TELEMETRY');
+assert.equal(overview.shown.at(-1), false);
 renderTaskViewer(state('simulation', false));
 renderTaskViewer(state('robot'));
 assert.equal(navigations.length, 2);

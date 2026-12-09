@@ -3,6 +3,7 @@
 SSH anywhere."""
 
 import json
+from pathlib import Path
 import time
 
 import numpy as np
@@ -12,7 +13,21 @@ import zmq
 from robot_platform.helm import camera_video_worker
 from robot_platform.helm.camera_video import CameraVideo, local_relay
 from robot_platform.simulation import live_cameras
-from robot_platform.simulation.live_cameras import LivePublisher, free_endpoints, port, relay_roles
+from robot_platform.simulation.live_cameras import (
+    DEFAULT_VIEW,
+    OVERVIEW_SIZE,
+    OVERVIEW_TTL_S,
+    LivePublisher,
+    OverviewCamera,
+    ViewControl,
+    free_endpoints,
+    port,
+    relay_roles,
+    view_request,
+)
+
+
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def until(predicate, timeout=5.0):
@@ -59,6 +74,56 @@ def test_the_robots_relay_launch_takes_no_arguments_and_a_local_one_names_its_po
     ):
         with pytest.raises(ValueError):
             camera_video_worker._arguments(argv)
+
+
+def test_a_view_request_is_held_to_what_the_overview_draws():
+    assert view_request({'azimuth': -30, 'elevation': -120, 'distance': 9}) == {
+        'azimuth': 330.0,
+        'elevation': -89.0,
+        'distance': 6.0,
+    }
+    assert view_request({'azimuth': 725, 'elevation': 120, 'distance': 0.01}) == {
+        'azimuth': 5.0,
+        'elevation': 89.0,
+        'distance': 0.3,
+    }
+    for refused in (None, [], {}, {**DEFAULT_VIEW, 'azimuth': 'east'}, {**DEFAULT_VIEW, 'distance': float('nan')}):
+        with pytest.raises(ValueError):
+            view_request(refused)
+    # The relay takes the overview only as a simulation's role, given locally.
+    options = camera_video_worker._arguments(['--roles', json.dumps({'overview': [7003, 'sim_overview']})])
+    assert options == {'roles': {'overview': (7003, 'sim_overview')}}
+    assert 'overview' not in camera_video_worker.ROLES
+
+
+def test_the_overview_is_drawn_where_the_page_aims_it_and_only_while_asked():
+    from robot_platform.simulation.task_scene import MinervaTaskScene
+
+    fixture = json.loads((ROOT / 'tests/fixtures/minerva_task_contact_path.json').read_text())
+    names = fixture['joint_names']
+    joint_map = {n: {'actuator': n, 'scale': 1.0, 'offset': 0.0} for n in names if 'arm' in n}
+    scene = MinervaTaskScene(joint_map, names, width=32, height=24)
+    endpoint = free_endpoints(('view',))['view']
+    clock = [100.0]
+    control, overview = ViewControl(endpoint), None
+    try:
+        overview = OverviewCamera(scene, endpoint, clock=lambda: clock[0])
+        assert not overview.wanted()  # Nobody asked.
+        view = {'azimuth': 45.0, 'elevation': -30.0, 'distance': 2.0}
+        until(lambda: control.send(view) and overview.wanted())  # The SUB joins asynchronously: ask until it hears.
+        assert overview.view == view
+        picture = overview.render()
+        assert picture.shape == (OVERVIEW_SIZE[1], OVERVIEW_SIZE[0], 3) and picture.std() > 5
+        assert (overview.camera.azimuth, overview.camera.elevation, overview.camera.distance) == (45.0, -30.0, 2.0)
+        time.sleep(0.2)
+        overview.wanted()  # Take any request still on its way: each one renews the overview.
+        clock[0] += OVERVIEW_TTL_S + 0.1
+        assert not overview.wanted()  # The page stopped asking: no more overview.
+    finally:
+        if overview is not None:
+            overview.close()
+        control.close()
+        scene.close()
 
 
 def test_the_publisher_draws_only_while_someone_subscribes_and_at_most_at_its_rate():

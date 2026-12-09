@@ -15,15 +15,24 @@ the renderer's shared memory, as before.
 from __future__ import annotations
 
 import io
+import json
+import math
 import socket as sockets
 import threading
 import time
 
 LIVE_HZ = 15.0  # The head D435's rate. The relay forwards at most 10 a second per role, as it does on the robot.
-# The camera identities the robot's capture profile names (config/devices/minerva-task-capture.json), which the
-# relay checks (camera_video_worker.ROLES).
-IDENTITIES = {'left_wrist': 'left_wrist', 'right_wrist': 'right_wrist', 'head': 'scene_cam'}
-CAMERA_ROLES = tuple(IDENTITIES)
+# The robot's cameras, with the identities its capture profile names (config/devices/minerva-task-capture.json),
+# which the relay checks (camera_video_worker.ROLES).
+CAMERA_ROLES = ('left_wrist', 'right_wrist', 'head')
+# The overview: the whole scene from a free camera that Helm's page orbits (OverviewCamera), the simulation's own.
+OVERVIEW = 'overview'
+IDENTITIES = {'left_wrist': 'left_wrist', 'right_wrist': 'right_wrist', 'head': 'scene_cam', OVERVIEW: 'sim_overview'}
+# The overview's size, drawn only within OVERVIEW_TTL_S of the page's last view request, and the views it accepts.
+OVERVIEW_SIZE = (640, 480)
+OVERVIEW_TTL_S = 3.0
+DEFAULT_VIEW = {'azimuth': 90.0, 'elevation': -20.0, 'distance': 1.8}  # The scene's own <global> view.
+ELEVATION_LIMITS, DISTANCE_LIMITS = (-89.0, 89.0), (0.3, 6.0)
 # The robot's camera and head-pose ports (camera_video_worker.ROLES, neck.head_pose.ENDPOINT): never the simulation's.
 ROBOT_PORTS = frozenset({5563, 5564, 5565, 5596})
 JPEG_QUALITY = 85
@@ -74,6 +83,121 @@ def jpeg(image, quality=JPEG_QUALITY):
     buffer = io.BytesIO()
     Image.fromarray(image).save(buffer, format='JPEG', quality=quality)
     return buffer.getvalue()
+
+
+def view_request(payload):
+    """The overview's view from a page's request ({azimuth, elevation, distance}: degrees, degrees, metres), held to
+    what OverviewCamera draws: azimuth turned into [0, 360), elevation and distance clamped. Anything missing or not
+    a finite number is refused."""
+    if not isinstance(payload, dict):
+        raise ValueError('a view is {azimuth, elevation, distance}')
+    values = {}
+    for key in DEFAULT_VIEW:
+        value = payload.get(key)
+        if type(value) not in (int, float) or not math.isfinite(value):
+            raise ValueError(f'the view needs a finite {key}')
+        values[key] = float(value)
+    return {
+        'azimuth': values['azimuth'] % 360.0,
+        'elevation': min(max(values['elevation'], ELEVATION_LIMITS[0]), ELEVATION_LIMITS[1]),
+        'distance': min(max(values['distance'], DISTANCE_LIMITS[0]), DISTANCE_LIMITS[1]),
+    }
+
+
+class ViewControl:
+    """Helm's side of the overview: a page's view requests (view_request) sent to the renderer on a loopback endpoint
+    `helm --sim` chose (`simulation['live']['view']`). Each request keeps the overview drawn for OVERVIEW_TTL_S."""
+
+    def __init__(self, endpoint):
+        import zmq
+
+        port(endpoint)
+        self._lock = threading.Lock()
+        self._context = zmq.Context()
+        self._socket = self._context.socket(zmq.PUB)
+        self._socket.setsockopt(zmq.LINGER, 0)
+        self._socket.setsockopt(zmq.SNDHWM, 2)
+        self._socket.bind(endpoint)
+
+    def send(self, payload):
+        """Send a page's view, as view_request holds it; returns it. Never blocks."""
+        import zmq
+
+        view = view_request(payload)
+        with self._lock:
+            try:
+                self._socket.send(json.dumps(view).encode(), zmq.NOBLOCK)
+            except zmq.Again:
+                pass  # The renderer is not reading: it will take the next.
+        return view
+
+    def close(self):
+        with self._lock:
+            self._socket.close(0)
+            self._context.term()
+
+
+class OverviewCamera:
+    """The renderer's side of the overview: a free camera over the whole scene, drawn at OVERVIEW_SIZE while a page
+    asked for it in the last OVERVIEW_TTL_S, aimed where its latest request (ViewControl) points it. It looks at the
+    middle of the robot and the cube's start, and draws what the scene's cameras draw (its visual groups and
+    flags). A malformed request is ignored."""
+
+    def __init__(self, scene, endpoint, *, clock=time.monotonic):
+        import zmq
+
+        port(endpoint)
+        self.scene, self.clock = scene, clock
+        self._context = zmq.Context()
+        self._socket = self._context.socket(zmq.SUB)
+        self._socket.setsockopt(zmq.LINGER, 0)
+        self._socket.setsockopt(zmq.CONFLATE, 1)  # Only the newest view matters.
+        self._socket.setsockopt(zmq.SUBSCRIBE, b'')
+        self._socket.connect(endpoint)
+        self.view, self.asked = dict(DEFAULT_VIEW), None
+        mj = scene.mj
+        self.camera = mj.MjvCamera()
+        self.camera.type = mj.mjtCamera.mjCAMERA_FREE
+        cube = scene.data.xpos[scene.cube_id]
+        self.camera.lookat[:] = (cube[0] / 2, cube[1] / 2, cube[2] / 2)  # Between the robot's base and the cube.
+        self._renderer = None
+
+    def wanted(self):
+        """Whether a page asked for the overview in the last OVERVIEW_TTL_S, taking its newest request."""
+        import zmq
+
+        while True:
+            try:
+                message = self._socket.recv(zmq.NOBLOCK)
+            except zmq.Again:
+                break
+            try:
+                self.view, self.asked = view_request(json.loads(message)), self.clock()
+            except (ValueError, TypeError):
+                pass
+        return self.asked is not None and self.clock() - self.asked <= OVERVIEW_TTL_S
+
+    def render(self):
+        """The overview now (HxWx3 uint8), at the scene's current state."""
+        from .task_scene import RENDER_FLAGS
+
+        mj, scene = self.scene.mj, self.scene
+        if self._renderer is None:
+            self._renderer = mj.Renderer(scene.model, height=OVERVIEW_SIZE[1], width=OVERVIEW_SIZE[0])
+        self.camera.azimuth, self.camera.elevation = self.view['azimuth'], self.view['elevation']
+        self.camera.distance = self.view['distance']
+        options = mj.MjvOption()
+        options.geomgroup[:] = scene.visual_groups
+        self._renderer.update_scene(scene.data, camera=self.camera, scene_option=options)
+        for flag, value in RENDER_FLAGS.items():
+            self._renderer.scene.flags[getattr(mj.mjtRndFlag, flag)] = value
+        return self._renderer.render().copy()
+
+    def close(self):
+        if self._renderer is not None:
+            self._renderer.close()
+        self._socket.close(0)
+        self._context.term()
 
 
 class LivePublisher:

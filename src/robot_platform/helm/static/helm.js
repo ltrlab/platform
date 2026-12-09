@@ -8,6 +8,7 @@ import { upsView } from './ups.js';
 import { bridgeView, headsetLinks, networkView } from './network.js';
 import { headView } from './head.js';
 import { HeadsetMirror } from './headset_mirror.js';
+import { SimOverview } from './sim_overview.js';
 import { headSetupView } from './head_setup.js';
 import {
   captureBlock,
@@ -665,6 +666,13 @@ const headsetMirror = new HeadsetMirror({
   picture: $('headset-picture'),
   strip: $('headset-strip'),
   panel: $('headset-panel'),
+});
+// helm --sim: the whole task scene while it runs, drawn by the simulation and orbited here (sim_overview.js).
+const simOverview = new SimOverview({
+  canvas: $('sim-overview'),
+  status: $('sim-overview-status'),
+  reset: $('sim-overview-reset'),
+  post: (view) => request('/api/helm/sim/view', view),
 });
 function renderHeadset(state) {
   const view = headView(state.teleop, state.xr, location.host),
@@ -1385,7 +1393,8 @@ function renderTaskViewer(state, cameras = false) {
   }
   $('model-view').hidden = paused;
   $('task-window-note').hidden = !taskWindow;
-  $('model-heading').textContent = paused ? 'LIVE TELEMETRY' : 'MODEL & TELEMETRY';
+  simOverview.update(state, taskWindow); // Streamed and asked for only while the task scene runs in simulation.
+  $('model-heading').textContent = taskWindow ? 'TASK SCENE' : paused ? 'LIVE TELEMETRY' : 'MODEL & TELEMETRY';
 }
 
 function renderTask(state) {

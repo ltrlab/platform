@@ -70,25 +70,36 @@ def test_receiver_rows_and_two_real_rendered_cameras_form_one_episode_and_worker
         simulation={'viewer': False, 'directory': str(tmp_path / 'receiver')},
     )
     core = TeleopCore(bundle, open_leaders=lambda _: leaders, clock=clock)
-    view = video = None
+    view = video = control = None
+    asking = [False]  # The page asks for the overview: only once recording, the case that first opens its renderer.
     paired = {}
-    seen = set()  # The simulated cameras the live relay delivered fresh.
+    seen = set()  # The simulated cameras (and the overview) the live relay delivered fresh.
     endpoints = None
     if live:
         from robot_platform.helm.camera_video import CameraVideo, local_relay
-        from robot_platform.simulation.live_cameras import CAMERA_ROLES, free_endpoints, relay_roles
+        from robot_platform.simulation.live_cameras import (
+            CAMERA_ROLES,
+            DEFAULT_VIEW,
+            OVERVIEW,
+            ViewControl,
+            free_endpoints,
+            relay_roles,
+        )
 
-        endpoints = free_endpoints((*CAMERA_ROLES, 'head_pose'))
+        endpoints = free_endpoints((*CAMERA_ROLES, OVERVIEW, 'head_pose', 'view'))  # As helm.cli picks them.
         roles = relay_roles(endpoints)
         video = CameraVideo(
             None, address=lambda: None, open_relay=local_relay(roles, endpoints['head_pose']), roles=roles
         )
+        control = ViewControl(endpoints['view'])
 
     def tick(key=None):
         core.tick(key, clock())
         clock.now += core.period_s
         assert core.fault is None, core.fault
         if video is not None:
+            if asking[0]:
+                control.send(DEFAULT_VIEW)
             seen.update(video.snapshot()[1])
 
     def wait(predicate, timeout=20.0, *, moving=True):
@@ -160,7 +171,13 @@ def test_receiver_rows_and_two_real_rendered_cameras_form_one_episode_and_worker
             video.subscribe()  # A viewer watches from before the recording to after it.
         wait(lambda: view.health()['capture_ready'])
         core.task_action('start_record')
-        wait(lambda: (view.snapshot().get('recording') or {}).get('frames', 0) >= 6)
+        asking[0] = True
+        wait(
+            lambda: (
+                (view.snapshot().get('recording') or {}).get('frames', 0) >= 6
+                and (video is None or OVERVIEW in seen)  # The overview arrives while recording.
+            )
+        )
         core.task_action('stop_record')
         wait(lambda: (view.snapshot().get('recording') or {}).get('complete', False))
         path = Path(view.snapshot()['recording']['path'])
@@ -195,8 +212,9 @@ def test_receiver_rows_and_two_real_rendered_cameras_form_one_episode_and_worker
             assert metadata['clock_playback'] == 'explicitly stepped non-real-time contract'
             assert metadata['head'].startswith('fixed at the neck')
         if video is not None:
-            # Every simulated camera reached the relay, the left wrist too, which this episode does not record.
-            assert seen == set(CAMERA_ROLES), seen
+            # Every simulated camera reached the relay, the left wrist too, which this episode does not record, and
+            # the overview the page asked for.
+            assert seen == {*CAMERA_ROLES, OVERVIEW}, seen
         # A fresh recording whose worker dies may leave a partial file, never a
         # second completed episode; normal control health must expose the failure.
         core.task_action('start_record')
@@ -254,3 +272,4 @@ def test_receiver_rows_and_two_real_rendered_cameras_form_one_episode_and_worker
             view.close()
         if video is not None:
             video.close()
+            control.close()

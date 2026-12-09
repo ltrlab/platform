@@ -403,6 +403,77 @@ def test_simulation_streams_its_simulated_cameras_and_touches_no_physical_one(he
     asyncio.run(run())
 
 
+class OverviewVideo(VideoFixture):
+    """The simulated head camera and the overview (simulation.live_cameras)."""
+
+    def snapshot(self):
+        status, frames = super().snapshot()
+        stamp = time.time()
+        frames['overview'] = ({'role': 'overview', 'sequence': 1, 'age_s': 0.02, 'source_timestamp': stamp}, JPEG)
+        return status, frames
+
+
+def test_the_overview_goes_only_to_a_viewer_that_asks_for_it(helm):
+    from aiohttp.test_utils import TestClient, TestServer
+    from aiohttp import WSMsgType
+
+    async def roles_received(client, path):
+        ws = await client.ws_connect(path)
+        await ws.receive(timeout=1)
+        await ws.send_json({'type': 'heartbeat', 'sequence': 1})
+        roles, deadline = set(), time.monotonic() + 1.0
+        while time.monotonic() < deadline:
+            try:
+                message = await ws.receive(timeout=0.3)
+            except asyncio.TimeoutError:
+                break
+            if message.type == WSMsgType.BINARY:
+                count = struct.unpack('!I', message.data[:4])[0]
+                roles.add(json.loads(message.data[4 : 4 + count])['role'])
+        await ws.close()
+        return roles
+
+    async def run():
+        app = create_app(helm, SimulationLink(), camera_video=OverviewVideo(), simulation_only=True, token='secret')
+        async with TestClient(TestServer(app)) as client:
+            assert await roles_received(client, '/api/helm/cameras/live?token=secret') == {'head'}
+            assert await roles_received(client, '/api/helm/cameras/live?token=secret&roles=overview') == {'overview'}
+
+    asyncio.run(run())
+
+
+def test_the_page_aims_the_overview_in_simulation_only(helm):
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from robot_platform.simulation.live_cameras import view_request
+
+    sent = []
+
+    def sim_view(payload):
+        sent.append(view_request(payload))
+        return sent[-1]
+
+    headers = {'X-Helm-Token': 'secret'}
+
+    async def run():
+        app = create_app(helm, SimulationLink(), simulation_only=True, sim_view=sim_view, token='secret')
+        async with TestClient(TestServer(app)) as client:
+            reply = await client.post(
+                '/api/helm/sim/view', json={'azimuth': -30, 'elevation': -120, 'distance': 9}, headers=headers
+            )
+            assert reply.status == 200
+            assert (await reply.json())['view'] == {'azimuth': 330.0, 'elevation': -89.0, 'distance': 6.0} == sent[-1]
+            refused = await client.post('/api/helm/sim/view', json={'azimuth': 'east'}, headers=headers)
+            assert refused.status == 422 and len(sent) == 1
+        async with TestClient(TestServer(create_app(helm, SimulationLink(), token='secret'))) as client:
+            robot = await client.post(
+                '/api/helm/sim/view', json={'azimuth': 0, 'elevation': 0, 'distance': 1}, headers=headers
+            )
+            assert robot.status == 422 and 'only in simulation' in await robot.text()
+
+    asyncio.run(run())
+
+
 def test_slow_websocket_has_bounded_send_and_does_not_block_state(helm, monkeypatch):
     from aiohttp import web
     from aiohttp.test_utils import TestClient, TestServer

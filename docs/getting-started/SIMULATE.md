@@ -60,6 +60,16 @@ sessions, there is no scene, and the view waits for frames.
   the recorded frame's reply, and only while no recording request is waiting.
 - **What stays off.** Camera settings and stills are refused: there is no physical camera.
 
+**The overview.** While the task scene runs, the model pane shows the whole scene (robot, table, bucket and cube)
+from a free camera, in place of the 3D model. The simulation draws it at 640×480 and Helm streams it like a camera,
+so the browser draws no 3D itself and takes no GPU from the simulation.
+
+- **Moving it.** Drag to orbit, use the wheel to zoom, and press **Reset view** to return to the scene's own view.
+- **When it is drawn.** Only while the page asks for it: the pane asks every second, and the simulation stops
+  drawing it 3 s after the last request.
+- **Its cost.** On the development PC, 30 s recordings with all three cameras and the overview watched recorded at
+  14.5–15.1 Hz with at most 110 ms between frames, against 16.2 Hz without the overview.
+
 ### What it does
 
 Helm derives the receiver for the simulation exactly as it does for the real arms: limits, gains, feed-forward and

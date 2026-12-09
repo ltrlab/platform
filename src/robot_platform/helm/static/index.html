@@ -130,9 +130,12 @@
         </div>
         <iframe id="model-view" src="viewer?embed=1" title="Live robot model"></iframe>
         <div id="task-window-note" class="task-window-note" role="status" hidden>
-          <h2>The task scene is running</h2>
-          <p>Its wrist and head cameras are in the camera view; the Minerva simulation window on this PC shows the whole scene.</p>
-          <p>Live joint telemetry and session controls remain available in Teleop.</p>
+          <canvas id="sim-overview" class="sim-overview" width="640" height="480" aria-label="Simulated task scene overview"></canvas>
+          <div class="sim-overview-bar">
+            <span id="sim-overview-status" class="muted"></span>
+            <button id="sim-overview-reset" type="button">Reset view</button>
+          </div>
+          <p class="muted">The simulation draws this view; the wrist and head cameras are in the camera view.</p>
         </div>
         <section id="replay-stage" class="replay-stage" aria-label="Episode replay" hidden>
           <div class="replay-head">

@@ -62,6 +62,12 @@ robot's 5563-5565 or 5596.
 - **Failure.** Encoding and sending happen in the publisher's own thread and never block. A port that cannot be bound
   or a failed send stops the live pictures, never the renderer.
 - **Not data.** The live pictures are for viewing; episodes take their frames from the shared-memory buffer as before.
+- **The overview.** With an `overview` endpoint and a `view` endpoint in `live`, the renderer also publishes the whole
+  scene from a free camera (`OverviewCamera`, 640×480, identity `sim_overview`). Helm's page aims it
+  (`POST /api/helm/sim/view`, simulation only, clamped by `view_request`); Helm forwards each request on the `view`
+  endpoint (`ViewControl`). It is drawn only within 3 s of the last request, and Helm sends it only to a viewer that
+  asks for it by name. Its GL context and meshes are made before the renderer reports ready: made later, the first
+  overview took longer than the capture deadline between two recorded frames.
 
 `robot_platform.data.task_capture.TaskEpisodeWriter` is shared by simulation and real collectors. `append` is keyword-only: `q`, `qcmd`, `source_time`, `scene_time`, `images`, `camera_times`, `task_state`, optional `authority`, `torques`, `velocities` and `head` (time, neck angles, camera pose). A real collector passes `scene_time=None`, declared publisher timestamps and explicit camera/clock provenance. A publisher timestamp may describe exposure or host read-complete; that stage and exposure-time uncertainty must be explicit. A collector receive timestamp must not silently replace it. This is not exposure synchronization certification. The initial operator profile explicitly records `right_wrist` and `head`, while both arms, both grippers and the neck provide all 16 named axes. The writer validates the exact declared `camera_roles` roster and never fabricates a left-wrist image. An explicitly selected three-camera roster is also supported. Missing torque or velocity is NaN plus an explicit validity mask; a missing head sample is NaN with `timestamps/head_valid` false. Missing required coordinates, stale timestamps, dropped queue entries, or capture errors abort the episode.
 
@@ -130,6 +136,7 @@ failed.
 | --- | --- | --- | --- | --- |
 | 30 s recording | 487 | 16.2 Hz | 100 ms | none |
 | The same, with Helm's camera relay watching all three cameras (`--watch`) | 488 | 16.2 Hz | 90 ms | none |
+| The same, with the overview asked for too (three runs) | 436–453 | 14.5–15.1 Hz | 100–110 ms | none |
 
 In the watched run the relay delivered 6 frames a second per camera. These are local timing records under this
 machine's load, not a real-time qualification. Contact-heavy moves (a grasp at the table) still take the audit's

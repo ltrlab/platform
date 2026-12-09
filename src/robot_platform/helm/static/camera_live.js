@@ -35,7 +35,8 @@ export function parseCameraPacket(packet) {
     throw new Error('Invalid camera header size');
   const metadata = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array(packet, 4, length)));
   if (
-    !(Object.hasOwn(ROLES, metadata.role) || metadata.role === 'head_depth') ||
+    // The headset's 3D picture (head_depth) and a simulation's overview (sim_overview.js) are roles a viewer asks for.
+    !(Object.hasOwn(ROLES, metadata.role) || metadata.role === 'head_depth' || metadata.role === 'overview') ||
     !Number.isSafeInteger(metadata.sequence) ||
     metadata.sequence < 0 ||
     !Number.isFinite(metadata.age_s) ||

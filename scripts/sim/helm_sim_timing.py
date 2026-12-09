@@ -129,17 +129,26 @@ def main(argv=None):
         'workcell': str(workcell) if workcell.is_file() else 'synthetic',
         'actuators': str(actuators_path(calibration, device['asset_id'])),
     }
-    video = None
+    video = control = None
     if args.watch:
-        # As helm.cli does for --sim: the scene publishes its cameras on loopback, Helm's relay runs here.
+        # As helm.cli does for --sim: the scene publishes its cameras and overview on loopback, Helm's relay runs here,
+        # and the page keeps asking for the overview.
         from robot_platform.helm.camera_video import CameraVideo, local_relay
-        from robot_platform.simulation.live_cameras import CAMERA_ROLES, free_endpoints, relay_roles
+        from robot_platform.simulation.live_cameras import (
+            CAMERA_ROLES,
+            DEFAULT_VIEW,
+            OVERVIEW,
+            ViewControl,
+            free_endpoints,
+            relay_roles,
+        )
 
-        simulation['live'] = free_endpoints((*CAMERA_ROLES, 'head_pose'))
+        simulation['live'] = free_endpoints((*CAMERA_ROLES, OVERVIEW, 'head_pose', 'view'))
         roles = relay_roles(simulation['live'])
         video = CameraVideo(
             None, address=lambda: None, open_relay=local_relay(roles, simulation['live']['head_pose']), roles=roles
         )
+        control = ViewControl(simulation['live']['view'])
     # Helm's loop clock (helm.teleop.TeleopSession): on Windows time.monotonic moves in ~15.6 ms steps, which alone
     # can age a command past the direct profile's 30 ms freshness.
     clock = time.perf_counter
@@ -240,6 +249,7 @@ def main(argv=None):
                 if scene_time is not None:
                     scene_times.append((now, scene_time))
                 if video is not None:  # The relay's frame count per camera (its sequence), as a viewer sees them.
+                    control.send(DEFAULT_VIEW)
                     cameras = video.snapshot()[0]['cameras']
                     live.append((now, {role: cameras[role]['sequence'] for role in cameras}))
             if until is not None and core.session.lifecycle.state == until:
@@ -304,6 +314,7 @@ def main(argv=None):
         core.close()
         if video is not None:
             video.close()
+            control.close()
     path = (report.get('recording_status') or {}).get('path')
     if path:  # Read after the session: reading 50 MB between ticks would stall the loop the report measures.
         report['episode'] = _episode(Path(path))
