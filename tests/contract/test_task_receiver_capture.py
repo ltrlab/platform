@@ -130,7 +130,7 @@ def test_receiver_rows_and_two_real_rendered_cameras_form_one_episode_and_worker
             viewer=False,
             width=160,
             height=120,
-            live=None if endpoints is None else {role: endpoints[role] for role in CAMERA_ROLES},
+            live=endpoints,  # All of them, as helm.cli gives them for --sim: the head pose's too.
             metadata={
                 'collection_mode': 'scripted_fixture',
                 'receiver_identity': core.derived['config']['identity'],

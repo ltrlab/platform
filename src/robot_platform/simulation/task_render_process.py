@@ -297,9 +297,11 @@ def _worker():
                 window.user_scn.flags[getattr(scene.mj.mjtRndFlag, flag)] = value
             window.sync()
         if live:
-            from .live_cameras import LivePublisher
+            from .live_cameras import CAMERA_ROLES, LivePublisher
 
-            publisher = LivePublisher(live)  # A port it cannot bind leaves it failed, never the renderer.
+            # `live` is all of helm --sim's endpoints (its head pose's too); the cameras' are the publisher's. A port it
+            # cannot bind leaves it failed, never the renderer.
+            publisher = LivePublisher({role: live[role] for role in CAMERA_ROLES if role in live})
         _write(sys.stdout.buffer, {'ready': True})
         while True:
             packet = packets.get()
