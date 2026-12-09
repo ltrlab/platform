@@ -67,8 +67,9 @@ so the browser draws no 3D itself and takes no GPU from the simulation.
 - **Moving it.** Drag to orbit, use the wheel to zoom, and press **Reset view** to return to the scene's own view.
 - **When it is drawn.** Only while the page asks for it: the pane asks every second, and the simulation stops
   drawing it 3 s after the last request.
-- **Its cost.** On the development PC, 30 s recordings with all three cameras and the overview watched recorded at
-  14.5–15.1 Hz with at most 110 ms between frames, against 16.2 Hz without the overview.
+- **Its cost.** On the development PC, 30 s recordings of the robot's three cameras at 15 Hz kept 15 Hz with at most
+  113 ms between frames, with nothing watching, with every camera and the overview watched, and with a headset's
+  depth asked for ([timing records](../simulation/MINERVA_TASK_SCENE.md#keeping-real-time-again-2026-12-08)).
 
 ### The headset with the simulation
 
@@ -154,7 +155,9 @@ that where the file applies. The arm joints hold at the gains and on the day the
 
 `--runs` (default `calibration_runs`, git-ignored) holds Helm's state. A simulated session records every tick
 (`samples.f32`) and its events under `<runs>/minerva-production-01-sim/sim-<UTC>/`, the way a live session records.
-What a task scene records is described in [MINERVA_TASK_SCENE.md](../simulation/MINERVA_TASK_SCENE.md).
+A task scene's episodes record what the robot's capture records: its three cameras at 15 Hz (the capture profile's
+roles and rate, `--capture-profile` or the robot's own), the 16 axes and, with the neck, the head. More in
+[MINERVA_TASK_SCENE.md](../simulation/MINERVA_TASK_SCENE.md).
 
 ## Other ways to look at Minerva
 

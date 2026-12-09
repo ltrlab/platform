@@ -182,4 +182,19 @@ The relay delivered 6.2–6.4 frames a second per camera, and every frame record
 run faulted before recording: the probe pressed Enable 91 ms after Idle, the guarded controller refused it
 (`invalid_state`) and the receiver stopped itself. It did not recur in six other runs and is not investigated here.
 
+**Recording what the robot's capture records** (2026-12-09, the same machine). `helm --sim` now records the capture
+profile's camera roles at its rate (`TeleopSession._simulated_capture`: `--capture-profile`, else
+`config/devices/minerva-task-capture.json`, three cameras at 15 Hz), as the robot's capture and the generator do;
+before, it recorded the right wrist and the head at 20 Hz. `TaskSceneView` keeps its own defaults for other callers.
+
+| Run (30 s, three cameras at 15 Hz, the neck on) | Frames | Achieved | Largest frame gap | Faults |
+| --- | --- | --- | --- | --- |
+| Nothing watching | 449 | 14.98 Hz | 110 ms | none |
+| Helm's camera relay watching every camera and the overview (`--watch`) | 449 | 14.97 Hz | 110 ms | none |
+| As a headset (`--watch --headset`): depth asked for, the head looking around | 450 | 14.98 Hz | 113 ms | none |
+
+Frames come on the scene's iterations, so the gaps alternate around the 67 ms period (median 60–70 ms). The relay
+delivered 6.0–6.2 frames a second per camera, and every frame recorded a head sample. A recorded frame now holds all
+three cameras, so the live pictures and a policy's observation during a recording come from one frame.
+
 That diagnostic episode is labelled `scripted_fixture`, moves all 14 arm axes (the neck stays at zero), has 236 valid nonterminal actions and a masked terminal row, and remains ineligible for demonstration ingestion or sim-to-real promotion. It does not execute the pickup/handoff task. The separate frozen contact trajectory proves the object-contact outcome; neither test substitutes for a complete leader-operated task demonstration.

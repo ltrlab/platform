@@ -338,6 +338,7 @@ def open_simulation(
     workcell=None,
     live=None,
     neck=None,
+    capture=None,
 ):
     """A SimulatedReceiver for a derived receiver (guarded_config.derive_receiver), resting at its initial pose.
 
@@ -376,6 +377,8 @@ def open_simulation(
             workcell=workcell,
             live=live,
             neck=neck,
+            # What to record ({'camera_roles', 'hz'}: the capture profile's, from helm --sim), else the scene's own.
+            **({'camera_roles': tuple(capture['camera_roles']), 'record_hz': float(capture['hz'])} if capture else {}),
         )
     else:
         view = ModelView(scene, derived['joint_map'], names) if viewer else None

@@ -585,6 +585,7 @@ class TeleopCore:
             workcell=self.simulation.get('workcell'),
             live=self.simulation.get('live'),  # Where Helm's camera relay finds the cameras (helm.cli, --sim).
             neck=self._simulated_neck(),
+            capture=self.simulation.get('capture'),
         )
         self.scheduling['receiver'] = prefer_responsive(receiver.harness.process.pid)
         return receiver
@@ -2916,7 +2917,11 @@ class TeleopSession:
             'servo': self._servo(),
             **({'task_capture': deepcopy(self.task_capture_config)} if self.task_capture_config is not None else {}),
             **(
-                {'simulation': dict(self.simulation, directory=str(self.sim_directory))}
+                {
+                    'simulation': dict(
+                        self.simulation, directory=str(self.sim_directory), capture=self._simulated_capture()
+                    )
+                }
                 if self.simulation is not None and self.receiver['mode'] == 'virtual'
                 else {}
             ),
@@ -2925,6 +2930,16 @@ class TeleopSession:
             'grip_feedback': dict(self.grip_settings),
             'head': self._head_bundle(),
         }
+
+    def _simulated_capture(self):
+        """What the simulation records: the capture profile's camera roles and rate (--capture-profile, else the
+        robot's own: three cameras at 15 Hz), as the robot's capture and the generator record."""
+        from robot_platform.ops.release import ROOT
+        from .task_capture import validate_config
+
+        profile = Path(self.capture_profile or ROOT / 'config/devices/minerva-task-capture.json')
+        config = validate_config(json.loads(profile.read_text(encoding='utf-8')))
+        return {'camera_roles': list(config['camera_roles']), 'hz': config['hz']}
 
     def _policy_cameras(self, local):
         """The cameras a policy session reads (teleop.policy_worker.CaptureCameras), or None: on the robot the camera

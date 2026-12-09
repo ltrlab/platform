@@ -88,6 +88,8 @@ def test_the_headset_turns_the_simulated_head_camera_and_episodes_record_the_hea
             pose, valid = file['observations/head_camera_pose'][:], file['timestamps/head_valid'][:]
             head_time, source_time = file['timestamps/head'][:], file['timestamps/telem'][:]
             metadata = json.loads(file.attrs['metadata_json'])
+            roles, hz = set(file['observations/images']), float(file.attrs['hz'])
+        assert roles == {'left_wrist', 'right_wrist', 'head'} and hz == 15.0  # As the robot's capture records.
         assert metadata['head'] == SIMULATED_NECK
         assert valid.all() and np.isfinite(pose).all() and (head_time <= source_time).all()  # Paired causally.
         assert np.array_equal(q[:, 14:], qcmd[:, 14:])  # The head's harness follows its commands exactly.

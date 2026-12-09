@@ -145,6 +145,9 @@ def main(argv=None):
     }
     profile = json.loads(args.teleop.read_text(encoding='utf-8'))
     workcell = workcell_path(calibration, device['asset_id'])
+    from robot_platform.helm.task_capture import validate_config
+
+    capture = validate_config(json.loads((DEVICES / 'minerva-task-capture.json').read_text(encoding='utf-8')))
     simulation = {
         'viewer': not args.no_viewer,
         'directory': str(args.out / 'receiver'),
@@ -152,6 +155,8 @@ def main(argv=None):
         'visual_mode': args.visual_mode,
         'workcell': str(workcell) if workcell.is_file() else 'synthetic',
         'actuators': str(actuators_path(calibration, device['asset_id'])),
+        # What helm --sim records (helm.teleop.TeleopSession._simulated_capture): the capture profile's cameras and rate.
+        'capture': {'camera_roles': list(capture['camera_roles']), 'hz': capture['hz']},
     }
     video = control = None
     if args.watch:

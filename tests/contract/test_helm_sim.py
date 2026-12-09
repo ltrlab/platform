@@ -95,6 +95,8 @@ def test_the_simulated_minerva_runs_on_this_pc_only(helm, tmp_path):
     assert session._bundle()['simulation'] == {
         'viewer': False,
         'directory': str(tmp_path / 'runs' / f'{helm.asset_id}-sim'),
+        # It records what the robot's capture records (config/devices/minerva-task-capture.json).
+        'capture': {'camera_roles': ['left_wrist', 'right_wrist', 'head'], 'hz': 15.0},
     }
     session.receiver = {'mode': 'live', 'arm': 'left'}
     assert 'simulation' not in session._bundle()  # Only the virtual receiver is simulated.
