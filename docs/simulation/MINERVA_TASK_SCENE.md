@@ -38,7 +38,7 @@ A pickup requires force-bearing contacts on both opposing fingers of one gripper
 
 `TaskSceneView(scene, joint_map, names, directory=..., metadata=..., viewer=True, camera_roles=("right_wrist", "head"), visual_mode="collision_proxy")` owns physics and capture commands in a separate subprocess. A second owned subprocess owns the visible MuJoCo window and renders one exact MuJoCo state at a time, returning pixels through a fixed shared-memory buffer. The controller sends only the latest paired motor sample; its callback never renders, serializes JSON or writes a pipe. A bounded sender thread and status reader handle IPC. The renderer cannot hold the controller or physics interpreter lock. Its interface is:
 
-- `show(q, qcmd=None, source_time=None, authority="human", command_valid=True)`: nonblocking latest paired receiver-snapshot mailbox. Coordinates use the supplied 14-axis arm motor order (the receiver’s) and joint map; the episode appends the neck's two axes at its zero, since the simulation has no neck. The adapter must pass q, qcmd and time from the same receiver row and explicitly declare whether that receiver is armed and emitting valid commands. Loss of command validity during a recording aborts it, including a transient loss that might otherwise be overwritten in the latest-sample mailbox.
+- `show(q, qcmd=None, source_time=None, authority="human", command_valid=True, head=None)`: nonblocking latest paired receiver-snapshot mailbox. Coordinates use the supplied 14-axis arm motor order (the receiver’s) and joint map. Without a neck (below) the episode appends the neck's two axes at its zero; with one, `head` is the virtual head's latest reading (`HeadTeleop.sample()`) and the episode records it. The adapter must pass q, qcmd and time from the same receiver row and explicitly declare whether that receiver is armed and emitting valid commands. Loss of command validity during a recording aborts it, including a transient loss that might otherwise be overwritten in the latest-sample mailbox.
 - `command("reset" | "start_record" | "stop_record", payload=None)`: bounded asynchronous request with an ID. `snapshot()["last_command"]` reports pending, complete or failed.
 - `health()`: small callback status containing readiness, availability and recording errors; no geometry/events are copied.
 - `snapshot()`: cached task outcome, a bounded recent event tail (the complete history remains in the episode), capability manifest, capture readiness, camera timestamps, recording state and sticky failure information.
@@ -68,6 +68,25 @@ robot's 5563-5565 or 5596.
   endpoint (`ViewControl`). It is drawn only within 3 s of the last request, and Helm sends it only to a viewer that
   asks for it by name. Its GL context and meshes are made before the renderer reports ready: made later, the first
   overview took longer than the capture deadline between two recorded frames.
+
+`TaskSceneView(..., neck=neck_spec(head_profile))` (`simulation/neck.py`) adds the head's neck to the scene, and
+`helm --sim` turns it on when the session has a head. Without it the scene is as before: generation, its head-camera
+layout checks and the evaluation results keep the workcell's fixed head camera.
+
+- **Bodies.** The head-v1 model's (`urdf/minerva/onshape-to-robot-head-v1`) pan and tilt links, `part_6` and
+  `awg_rgb_camera_5`, as mocap bodies with their visual meshes. They are drawn only: no contacts, not in
+  `collision_geometries`, never audited for penetration. They are in their own geom group, which the head camera does
+  not draw.
+- **Head camera.** On a mocap body at the head profile's CAD mount (`config/devices/minerva-head.json`), posed by
+  `neck.head_pose.CameraPose`, the same pose the headset's view uses. It keeps the workcell's head-camera pixels. At
+  the neck's zero it sits about 1.27 m up, on the head, not at the workcell's fixed mount.
+- **Following the head.** Every sample's `head` sets the neck's angles before the scene steps
+  (`MinervaTaskScene.set_head`). The virtual head is only read: its commands come from Helm as on the robot.
+- **Recording.** The head's columns are its raw servo positions (radians around π, as the robot records them), each
+  also its command because the virtual head follows its commands exactly. Each frame's head sample is the reading's
+  time, the neck's CAD angles and the camera's pose (`head_camera_pose`); a reading newer than the arms' paired
+  sample goes as no sample, so pairing stays causal. Head effort and velocity are NaN and masked.
+  `metadata.head` says so.
 
 `robot_platform.data.task_capture.TaskEpisodeWriter` is shared by simulation and real collectors. `append` is keyword-only: `q`, `qcmd`, `source_time`, `scene_time`, `images`, `camera_times`, `task_state`, optional `authority`, `torques`, `velocities` and `head` (time, neck angles, camera pose). A real collector passes `scene_time=None`, declared publisher timestamps and explicit camera/clock provenance. A publisher timestamp may describe exposure or host read-complete; that stage and exposure-time uncertainty must be explicit. A collector receive timestamp must not silently replace it. This is not exposure synchronization certification. The initial operator profile explicitly records `right_wrist` and `head`, while both arms, both grippers and the neck provide all 16 named axes. The writer validates the exact declared `camera_roles` roster and never fabricates a left-wrist image. An explicitly selected three-camera roster is also supported. Missing torque or velocity is NaN plus an explicit validity mask; a missing head sample is NaN with `timestamps/head_valid` false. Missing required coordinates, stale timestamps, dropped queue entries, or capture errors abort the episode.
 

@@ -142,7 +142,7 @@ class HeadTeleop:
                 self.rest[self.tilt] = low if self.clearance.down < 0 else high
             self.rest.update(self.bundle.get('rest_pose') or {})
             receiver = self.open_harness(config, [self.rest[name] for name in joints])
-            epoch = self.clock()
+            epoch = self._epoch = self.clock()
 
             def exchange(request):
                 now_ms = max(receiver.now_ms, int((self.clock() - epoch) * 1000))
@@ -241,6 +241,28 @@ class HeadTeleop:
             self.feed.publish(last, time.time())
         except Exception:
             self.feed = None
+
+    def sample(self):
+        """The virtual head as a simulation draws and records it (simulation.task_scene): its latest reading on this
+        loop's clock (`time`, s), each motor's raw position and velocity ({motor: rad, rad/s}) and the neck's CAD
+        angles through its axes ({neck_z, neck_y}). None for the live head, whose pose feed carries it, and before its
+        first reading. It reads the harness's last reply only: it never steps or commands the head."""
+        if self.live or getattr(self, 'receiver', None) is None:
+            return None
+        last = getattr(self.receiver, 'last', None) or {}
+        status, feedback = last.get('status') or {}, last.get('feedback') or []
+        names = status.get('joint_names') or list(self.names)
+        if type(status.get('now_ms')) not in (int, float) or len(feedback) != len(names):
+            return None
+        position = {name: float(row['position']) for name, row in zip(names, feedback)}
+        velocity = {name: float(row['velocity']) for name, row in zip(names, feedback)}
+        angles = {joint: position[motor] * scale + offset for motor, (joint, scale, offset) in self.axes.items()}
+        return {
+            'time': self._epoch + status['now_ms'] / 1000,
+            'position': position,
+            'velocity': velocity,
+            'angles': angles,
+        }
 
     # -- the headset -------------------------------------------------------------------------
 

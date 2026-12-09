@@ -547,6 +547,24 @@ class TeleopCore:
         harness.timeout_s = 0.035
         return harness
 
+    def _simulated_neck(self):
+        """The task scene's neck (simulation.neck.neck_spec) from the head's profile, when the session has a head and
+        the simulation does not turn it off (`neck`: False); None draws the head camera fixed, as before."""
+        head = self.bundle.get('head') or {}
+        if (
+            not self.simulation.get('task_scene')
+            or not head.get('teleop_profile')
+            or not self.simulation.get('neck', True)
+        ):
+            return None
+        from robot_platform.simulation.neck import neck_spec
+
+        try:
+            return neck_spec(head['teleop_profile'])
+        except (OSError, ValueError, KeyError) as exc:
+            self._event('simulation_neck', drawn=False, reason=str(exc))
+            return None
+
     def _open_simulation(self, derived, model, reference):
         from robot_platform.simulation.minerva_sim import open_simulation
 
@@ -566,6 +584,7 @@ class TeleopCore:
             visual_mode=self.simulation.get('visual_mode', 'collision_proxy'),
             workcell=self.simulation.get('workcell'),
             live=self.simulation.get('live'),  # Where Helm's camera relay finds the cameras (helm.cli, --sim).
+            neck=self._simulated_neck(),
         )
         self.scheduling['receiver'] = prefer_responsive(receiver.harness.process.pid)
         return receiver
@@ -959,6 +978,10 @@ class TeleopCore:
                 # The arms run on without the head; its card shows why it did not start.
                 self.head.fault = f'The head did not start: {exc}'
                 self._event('head_fault', reason=self.head.fault)
+            else:
+                # A simulation's neck follows the virtual head (simulation.task_scene): its readings go with the arms'.
+                if hasattr(getattr(self, 'harness', None), 'head_sample') and hasattr(self.head, 'sample'):
+                    self.harness.head_sample = self.head.sample
         # Full garbage-collector passes over the CAD/collision object graphs took
         # 30+ ms, longer than a cycle's budget. Freeze everything long-lived so
         # later passes only walk new objects; reference counting still frees.

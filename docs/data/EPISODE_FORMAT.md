@@ -71,7 +71,10 @@ motor's sign, scale and offset onto its URDF joint. `head_pan` drives `neck_z` a
 - **Simulation.** Generated episodes carry the arms' effort from the simulated receiver (masks true for columns 0-13).
   The head has no effort, velocity or pose sample: those are NaN with their masks false, and the neck's `qpos`/`qcmd`
   columns are 0 (`metadata.head` says so). Because the head columns are masked, the exporter leaves out all three
-  format 9 extras for a dataset made of them.
+  format 9 extras for a dataset made of them. Helm `--sim` episodes with the simulated neck
+  ([MINERVA_TASK_SCENE.md](../simulation/MINERVA_TASK_SCENE.md)) record the virtual head instead: its raw servo
+  positions as `qpos` and `qcmd`, and a head sample (time, `neck_angles`, `head_camera_pose`) on every frame whose
+  reading is not newer than the arms'. Its effort and velocity stay NaN and masked.
 
 ### The head sample
 

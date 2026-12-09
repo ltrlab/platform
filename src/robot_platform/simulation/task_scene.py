@@ -43,6 +43,8 @@ MAX_SOURCE_GAP_S = 0.25
 # the next check waits this many audits. A speed setting only: the audit's verdicts are the same at any values.
 CLEAR_GROWTH_M = 0.01
 CLEAR_RETRY_AUDITS = 20
+# The simulated neck's geoms (simulation.neck): drawn in every view but the head camera's own, which sits inside them.
+NECK_GROUP = 4
 # The simulated robot has no neck: its head camera is fixed where the real one looks with the neck at zero. Episodes
 # (format 9) still record the head's two axes, at that zero, with no head pose sample or effort (NaN, masked).
 SIMULATED_HEAD = "fixed at the neck's zero: the simulation has no neck; no head pose sample or effort is recorded"
@@ -57,6 +59,37 @@ def with_fixed_head(frame):
     result = dict(frame, q=tuple(frame['q']) + zero, qcmd=tuple(frame['qcmd']) + zero)
     if frame.get('torques') is not None:
         result['torques'] = tuple(frame['torques']) + (float('nan'),) * len(HEAD_AXES)
+    return result
+
+
+SIMULATED_NECK = (
+    "the simulated neck (simulation.neck): the virtual head's raw servo positions, which its harness follows "
+    "exactly, so each is also its command; the head camera's pose from the neck's angles at the head profile's CAD "
+    'mount; no head effort'
+)
+
+
+def with_neck_head(frame):
+    """A rendered frame with the virtual head's reading (`head`: helm.head_teleop.HeadTeleop.sample) and the head
+    camera's pose for it (`head_pose`), for the 16-axis episode writer: the arms' 14 axes, then the head's raw servo
+    positions as the robot records its own (each also the command: the head's harness follows its commands exactly),
+    and its sample: the reading's time, the neck's two CAD angles and the camera's pose. A reading newer than the arms'
+    paired sample, which the writer refuses, goes as no head sample. Head efforts are NaN (masked); the simulation
+    records no velocities, the arms' or the head's."""
+    from robot_platform.data.roster import HEAD_AXES, HEAD_JOINTS
+
+    reading = frame['head']
+    head = tuple(float(reading['position'][motor]) for motor in HEAD_AXES)
+    result = {key: value for key, value in frame.items() if key not in ('head', 'head_pose')}
+    result.update(q=tuple(frame['q']) + head, qcmd=tuple(frame['qcmd']) + head)
+    if frame.get('torques') is not None:
+        result['torques'] = tuple(frame['torques']) + (float('nan'),) * len(HEAD_AXES)
+    if reading['time'] <= frame['source_time']:
+        result['head'] = {
+            'time': float(reading['time']),
+            'angles': [float(reading['angles'][joint]) for joint in HEAD_JOINTS],
+            'camera_pose': [float(v) for v in frame['head_pose']],
+        }
     return result
 
 
@@ -367,8 +400,9 @@ def _finger_pieces(vertices, faces):
     return _FINGER_PIECES[key]
 
 
-def _scene_xml(source, fk_model, fk_data, visual_mode='cad', workcell=SYNTHETIC, drives=None):
-    """Flatten CAD bodies into mocap bodies, preserving local visual/collision geometry.
+def _scene_xml(source, fk_model, fk_data, visual_mode='cad', workcell=SYNTHETIC, drives=None, neck=None):
+    """Flatten CAD bodies into mocap bodies, preserving local visual/collision geometry. With `neck`
+    (simulation.neck.Neck), the neck's links are drawn and the head camera rides on it; without, the XML is as before.
 
     The source's placeholder inertias and joints are deliberately not copied. All
     CAD collision geoms collide with the cube. Robot/environment penetration is
@@ -569,9 +603,35 @@ def _scene_xml(source, fk_model, fk_data, visual_mode='cad', workcell=SYNTHETIC,
                 ET.SubElement(
                     flat, 'camera', name=f'{side}_wrist', pos='0 .035 .035', xyaxes='1 0 0 0 .606 .795', fovy='85'
                 )
-    # Head overview is fixed to the unactuated torso, aimed at the workspace; the workcell places it.
     head = workcell.head_camera
-    camera = ET.SubElement(world, 'camera', name='head', pos=_numbers(head['pos']), xyaxes=_numbers(head['xyaxes']))
+    if neck is None:
+        # Head overview is fixed to the unactuated torso, aimed at the workspace; the workcell places it.
+        camera = ET.SubElement(world, 'camera', name='head', pos=_numbers(head['pos']), xyaxes=_numbers(head['xyaxes']))
+    else:
+        # The simulated neck (simulation.neck): its links drawn only (no contact), and the head camera riding on it,
+        # posed from the neck's angles (MinervaTaskScene.set_head). The camera's pixels are the workcell's camera's.
+        for link, visuals in neck.visuals.items():
+            body = ET.SubElement(world, 'body', name=f'neck/{link}', mocap='true')
+            for index, (mesh, scale, local) in enumerate(visuals):
+                name = f'neck/{link}/{index}'
+                ET.SubElement(asset, 'mesh', name=name, file=Path(mesh).as_posix(), scale=_numbers(scale))
+                quat = np.empty(4)
+                mujoco.mju_mat2Quat(quat, local[:3, :3].reshape(-1))
+                ET.SubElement(
+                    body,
+                    'geom',
+                    name=f'{name}/visual',
+                    type='mesh',
+                    mesh=name,
+                    pos=_numbers(local[:3, 3]),
+                    quat=_numbers(quat),
+                    group=str(NECK_GROUP),
+                    contype='0',
+                    conaffinity='0',
+                    material=ROBOT_MATERIAL,
+                )
+        mount = ET.SubElement(world, 'body', name='neck/head_camera', mocap='true')
+        camera = ET.SubElement(mount, 'camera', name='head', pos='0 0 0', quat='1 0 0 0')
     if head.get('intrinsics'):
         # The real camera's pixel intrinsics, for the image as published; its fovy follows from them. MuJoCo takes
         # pixel intrinsics only with a sensor size, of which only the ratio to the focal length matters: 1 um pixels.
@@ -644,10 +704,14 @@ class MinervaTaskScene:
         visual_mode='collision_proxy',
         workcell=None,
         grippers=None,
+        neck=None,
     ):
         """`grippers` ({left_gripper: {inertia, friction, viscous, max_effort, source}, right_gripper: ...}) makes
         the grippers driven: their jaws move under the drive's MIT law (step_driven) and stall on what they hold.
-        Without it every robot body, the jaws included, is posed kinematically (update)."""
+        Without it every robot body, the jaws included, is posed kinematically (update).
+
+        `neck` (simulation.neck.neck_spec) draws the neck and puts the head camera on it, posed by set_head from the
+        neck's angles; without it the head camera is the workcell's, fixed, and the scene is as before."""
         import mujoco
 
         if tuple(int(x) for x in mujoco.__version__.split('.')[:2]) < (3, 15):
@@ -669,8 +733,13 @@ class MinervaTaskScene:
         self.pose = ModelPose(self.fk_model, joint_map, self.names)
         self.driven = grippers is not None
         drives = self._drive_parameters(joint_map, grippers) if self.driven else None
+        from .neck import Neck
+
+        self.neck_spec = None if neck is None else dict(neck)
+        self.neck = None if neck is None else Neck(neck)
+        self._head_angles = {}  # The neck's CAD angles now (set_head); its zero until the head says.
         xml, bodies, collision_names, environment = _scene_xml(
-            scene, self.fk_model, self.fk_data, visual_mode, self.workcell, drives
+            scene, self.fk_model, self.fk_data, visual_mode, self.workcell, drives, self.neck
         )
         self.model = mujoco.MjModel.from_xml_string(xml)
         tone = np.asarray(scene_look(self.workcell)['room_tone'], dtype=float)
@@ -704,6 +773,10 @@ class MinervaTaskScene:
         ]
         self._fk_ids = np.array([p[0] for p in self._body_pairs])
         self._mocap_ids = np.array([p[1] for p in self._body_pairs])
+        self._neck_mocap = {}
+        if self.neck is not None:
+            for link in (*self.neck.links, 'head_camera'):
+                self._neck_mocap[link] = int(self.model.body_mocapid[self._id('body', f'neck/{link}')])
         self.cube_id = self._id('body', 'task/cube')
         self.cube_geom = self._id('geom', 'task/cube/geom')
         self.cube_qadr = int(self.model.jnt_qposadr[self._id('joint', 'task/cube/free')])
@@ -812,6 +885,19 @@ class MinervaTaskScene:
             else False,
             'gripper_drives': gripper_drives or None,
             'robot_self_collision': False,
+            **(
+                {
+                    'neck': {
+                        'model_profile': self.neck.spec['model_profile'],
+                        'links': list(self.neck.links),
+                        'drawn_only': True,
+                        'head_camera': f"on the neck's {self.neck.spec['camera']['link']} at the head profile's CAD mount "
+                        f"{self.neck.spec['camera']['origin_m']} m, with the workcell camera's pixels",
+                    }
+                }
+                if self.neck is not None
+                else {}
+            ),
             'robot_environment_response': False,
             'robot_environment_penetration_audit': True,
             'robot_robot_penetration_audit': True,
@@ -945,6 +1031,29 @@ class MinervaTaskScene:
         self.data.mocap_pos[self._mocap_ids] = self.fk_data.xpos[self._fk_ids]
         self.data.mocap_quat[self._mocap_ids] = self.fk_data.xquat[self._fk_ids]
 
+    def set_head(self, angles):
+        """Pose the simulated neck and the head camera on it at the neck's CAD angles ({neck_z, neck_y}: rad). It only
+        moves what is drawn: the neck has no contact, and the arms and the cube take the same steps with it."""
+        if self.neck is None:
+            raise RuntimeError('this scene has no neck (MinervaTaskScene(neck=...))')
+        self._head_angles = {joint: float(angles[joint]) for joint in self.neck.camera.joints}
+        self._place_neck()
+
+    def _place_neck(self):
+        if self.neck is None:
+            return
+        frames = dict(self.neck.link_poses(self._head_angles), head_camera=self.neck.camera_frame(self._head_angles))
+        quat = np.empty(4)
+        for link, mocap in self._neck_mocap.items():
+            frame = frames[link]
+            self.mj.mju_mat2Quat(quat, np.ascontiguousarray(frame[:3, :3]).reshape(-1))
+            self.data.mocap_pos[mocap], self.data.mocap_quat[mocap] = frame[:3, 3], quat
+
+    def head_camera_pose(self):
+        """The head camera's optical pose [x, y, z, qx, qy, qz, qw] in the robot frame now (the neck's), as the robot's
+        head pose feed gives it; None without a neck."""
+        return None if self.neck is None else self.neck.camera_pose7(self._head_angles)
+
     def _place_drives(self, q):
         """Set each driven gripper to its motor coordinate in `q` at rest, its jaws where the transmission puts them."""
         for drive in self._drives.values():
@@ -1006,6 +1115,7 @@ class MinervaTaskScene:
         q = self._q if self._q is not None else np.zeros(len(self.names))
         self._pose(q)
         self._place_drives(q)
+        self._place_neck()  # Resetting the data put the neck's bodies back at their XML places.
         self.mj.mj_forward(self.model, self.data)
         self._emit('reset')
         return self.snapshot()
@@ -1477,7 +1587,10 @@ class MinervaTaskScene:
 
     @property
     def visual_groups(self):
-        return [1, 0, 0, 1, 0, 0] if self.visual_mode == 'collision_proxy' else [1, 0, 1, 0, 0, 0]
+        groups = [1, 0, 0, 1, 0, 0] if self.visual_mode == 'collision_proxy' else [1, 0, 1, 0, 0, 0]
+        if self.neck is not None:
+            groups[NECK_GROUP] = 1
+        return groups
 
     def render(self, camera_roles=CAMERAS, *, data=None):
         if (
@@ -1494,6 +1607,8 @@ class MinervaTaskScene:
         options = self.mj.MjvOption()
         options.geomgroup[:] = self.visual_groups
         for name in camera_roles:
+            # The head camera sits inside the neck's camera housing: it sees past it, as the real one does.
+            options.geomgroup[NECK_GROUP] = int(self.neck is not None and name != 'head')
             self._renderer.update_scene(data, camera=name, scene_option=options)
             for flag, value in RENDER_FLAGS.items():
                 self._renderer.scene.flags[getattr(self.mj.mjtRndFlag, flag)] = value
@@ -1624,9 +1739,11 @@ class _ThreadTaskSceneView:
         visual_mode='collision_proxy',
         workcell=None,
         live=None,
+        neck=None,
     ):
         """`live`: {role: loopback endpoint} where the renderer publishes the cameras' live pictures while someone
-        watches (simulation.live_cameras), or None for none."""
+        watches (simulation.live_cameras), or None for none. `neck` (simulation.neck.neck_spec): the scene draws the
+        neck, posed from each sample's head reading, and the episodes record the head as the robot's do."""
         if rate_hz <= 0 or record_hz <= 0 or record_hz > rate_hz:
             raise ValueError('rates must satisfy 0 < record_hz <= rate_hz')
         if (
@@ -1640,7 +1757,7 @@ class _ThreadTaskSceneView:
         self.live = dict(live) if live else None
         self._args = (joint_map, tuple(names))
         self._kwargs = dict(
-            scene=scene, seed=seed, width=width, height=height, visual_mode=visual_mode, workcell=workcell
+            scene=scene, seed=seed, width=width, height=height, visual_mode=visual_mode, workcell=workcell, neck=neck
         )
         self.directory = Path(directory)
         self.metadata = copy.deepcopy(metadata or {})
@@ -1665,8 +1782,15 @@ class _ThreadTaskSceneView:
         self._thread = threading.Thread(target=self._run, daemon=True, name='minerva-task-scene')
         self._thread.start()
 
-    def show(self, q, qcmd=None, source_time=None, authority='human', command_valid=True):
-        sample = (tuple(q), None if qcmd is None else tuple(qcmd), source_time, str(authority), command_valid is True)
+    def show(self, q, qcmd=None, source_time=None, authority='human', command_valid=True, head=None):
+        sample = (
+            tuple(q),
+            None if qcmd is None else tuple(qcmd),
+            source_time,
+            str(authority),
+            command_valid is True,
+            head,  # The virtual head's reading (helm.head_teleop.HeadTeleop.sample) with this sample, or None.
+        )
         with self._lock:
             if self._latest is None or source_time != self._latest[2]:
                 self._source_changed_wall = time.monotonic()
@@ -1749,7 +1873,7 @@ class _ThreadTaskSceneView:
                 if rendered is not None and not rendered.get('preview'):
                     if writer is None:
                         raise RuntimeError('rendered frame lost its recording owner')
-                    writer.append(**with_fixed_head(rendered))
+                    writer.append(**(with_neck_head(rendered) if rendered.get('head') else with_fixed_head(rendered)))
                     render_pending = False
                     self._publish(
                         recording=writer.status(),
@@ -1799,7 +1923,9 @@ class _ThreadTaskSceneView:
                             )
                             from robot_platform.data.roster import HEAD_AXES
 
-                            metadata['head'] = SIMULATED_HEAD
+                            metadata['head'] = (
+                                SIMULATED_NECK if getattr(scene, 'neck', None) is not None else SIMULATED_HEAD
+                            )
                             writer = TaskEpisodeWriter(
                                 self.directory, self._args[1] + HEAD_AXES, metadata, hz=self.record_hz
                             )
@@ -1820,6 +1946,8 @@ class _ThreadTaskSceneView:
                     result['state'] = 'complete' if result['ok'] else 'failed'
                     self._publish(last_command=result)
                 if sample is not None:
+                    if getattr(scene, 'neck', None) is not None and sample[5]:
+                        scene.set_head(sample[5]['angles'])  # The neck as the head's latest reading has it.
                     age = time.monotonic() - self._source_changed_wall
                     ready = sample[1] is not None and sample[2] is not None and sample[4] and age <= MAX_SOURCE_GAP_S
                     self._publish(capture_ready=ready)
@@ -1860,6 +1988,11 @@ class _ThreadTaskSceneView:
                                     scene_time=float(scene.data.time),
                                     task_state=dict(scene.snapshot(), timing=timing, command_valid=sample[4]),
                                     authority=sample[3],
+                                    **(
+                                        {'head': sample[5], 'head_pose': scene.head_camera_pose()}
+                                        if getattr(scene, 'neck', None) is not None and sample[5]
+                                        else {}
+                                    ),
                                 )
                             )
                             render_pending = True

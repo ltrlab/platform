@@ -270,6 +270,9 @@ class SimulatedReceiver(PlantReceiver):
         self.view, self.nominal = view, dict(nominal or {})
         self.task_view = view if hasattr(view, 'command') else None
         self.actuators = actuators  # What the actuator file gave (calibrated_actuators), when one was named.
+        # The virtual head's latest reading (helm.head_teleop.HeadTeleop.sample), for a task scene with a neck: set by
+        # the session once its head is built; None draws and records the head at its zero, as before.
+        self.head_sample = None
         if self.task_view is not None:
             view.show(plant.q, command_valid=False)
         elif view is not None:
@@ -289,6 +292,7 @@ class SimulatedReceiver(PlantReceiver):
                         self.last.get('hardware_enabled') is True
                         and (self.last.get('status') or {}).get('state') in ('holding', 'executing')
                     ),
+                    **({'head': self.head_sample()} if self.head_sample is not None else {}),
                 )
         elif self.view is not None:
             self.view.show(self.plant.q)
@@ -325,6 +329,7 @@ def open_simulation(
     visual_mode='collision_proxy',
     workcell=None,
     live=None,
+    neck=None,
 ):
     """A SimulatedReceiver for a derived receiver (guarded_config.derive_receiver), resting at its initial pose.
 
@@ -333,7 +338,8 @@ def open_simulation(
     the simulator's actuator file (actuators_path), if any: the motors it matches take its fitted values.
     `workcell` (simulation.workcell) lays out the task scene's table, bucket and cube; None is the synthetic one.
     `live`: the task scene's live camera endpoints (simulation.live_cameras), where Helm's relay finds its
-    pictures."""
+    pictures. `neck` (simulation.neck.neck_spec): the task scene draws the neck and puts the head camera on it, posed
+    from the head's readings (SimulatedReceiver.head_sample)."""
     config = derived['config']
     names = [joint['name'] for joint in config['joints']]
     terms = gravity_model(model, directions, [m for m in motors if m['name'] in names], (servo or {}).get('gravity'))
@@ -361,6 +367,7 @@ def open_simulation(
             visual_mode=visual_mode,
             workcell=workcell,
             live=live,
+            neck=neck,
         )
     else:
         view = ModelView(scene, derived['joint_map'], names) if viewer else None

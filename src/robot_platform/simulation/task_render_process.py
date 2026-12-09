@@ -99,6 +99,7 @@ class SceneRenderer:
             height=scene.height,
             visual_mode=scene.visual_mode,
             workcell=scene.workcell.describe(),
+            neck=getattr(scene, 'neck_spec', None),  # The same scene: its hash is checked below.
             camera_roles=list(camera_roles),
             memory=self._memory.name,
             scene_sha256=scene.capabilities['scene_sha256'],

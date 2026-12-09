@@ -74,7 +74,8 @@ so the browser draws no 3D itself and takes no GPU from the simulation.
 
 A Quest drives the simulated arms the way it drives the robot's ([Head and headset](../operator/HELM_MANUAL.md#head-and-headset)):
 start a session from the headset's page, and grab and drag the arms with the controllers. Its wrist pictures and
-mirror are the simulated cameras. The simulation has no neck yet, so turning the headset moves no camera. The remote
+mirror are the simulated cameras. Turning the headset turns the simulated neck, and the head camera on it with it
+(the virtual head follows the headset as the real one does). The remote
 video link (WebRTC) stays off in simulation. The headset's page (`/xr`) needs a secure page, which the Quest gets one
 of two ways:
 
