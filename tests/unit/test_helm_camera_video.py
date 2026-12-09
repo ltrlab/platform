@@ -377,19 +377,28 @@ def test_websocket_auth_origin_echo_and_shutdown(helm):
     assert video.closed
 
 
-def test_simulation_cannot_subscribe(helm):
+def test_simulation_streams_its_simulated_cameras_and_touches_no_physical_one(helm):
+    """In simulation `camera_video` is the simulated cameras' relay (helm.cli: camera_video.local_relay); the live
+    stream serves it as it serves the robot's. A still or a camera setting would reach a physical camera: refused."""
     from aiohttp.test_utils import TestClient, TestServer
-    from aiohttp import WSServerHandshakeError
+    from aiohttp import WSMsgType
 
     video = VideoFixture()
 
     async def run():
-        async with TestClient(
-            TestServer(create_app(helm, SimulationLink(), camera_video=video, simulation_only=True, token='secret'))
-        ) as client:
-            with pytest.raises(WSServerHandshakeError) as error:
-                await client.ws_connect('/api/helm/cameras/live?token=secret')
-            assert error.value.status == 422 and not video.viewers
+        app = create_app(helm, SimulationLink(), camera_video=video, simulation_only=True, token='secret')
+        async with TestClient(TestServer(app)) as client:
+            ws = await client.ws_connect('/api/helm/cameras/live?token=secret')
+            message = await ws.receive(timeout=1)
+            assert message.type == WSMsgType.TEXT and video.viewers
+            await ws.send_json({'type': 'heartbeat', 'sequence': 1})
+            while (message := await ws.receive(timeout=1)).type != WSMsgType.BINARY:
+                pass
+            count = struct.unpack('!I', message.data[:4])[0]
+            assert message.data[4 + count :] == JPEG
+            await ws.close()
+            frame = await client.get('/api/helm/cameras/head/frame')
+            assert frame.status == 422 and 'Simulation mode cannot access physical cameras' in await frame.text()
 
     asyncio.run(run())
 

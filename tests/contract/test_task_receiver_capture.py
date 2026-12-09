@@ -32,7 +32,11 @@ _spec.loader.exec_module(fixtures)
 
 
 @pytest.mark.serial  # Real rendering on a wall-clock wait: the gate runs it alone (scripts/dev.py run_tests).
-def test_receiver_rows_and_two_real_rendered_cameras_form_one_episode_and_worker_death_fails_closed(tmp_path):
+@pytest.mark.parametrize('live', [False, True], ids=['recording', 'recording-watched-live'])
+def test_receiver_rows_and_two_real_rendered_cameras_form_one_episode_and_worker_death_fails_closed(tmp_path, live):
+    """`live`: Helm's camera relay watches the scene's live pictures throughout (simulation.live_cameras, as
+    `helm --sim` runs it). The episode must be the same contract either way: a live picture never delays, drops or
+    changes a recorded frame."""
     assert default_binary().is_file(), 'Required contract: build the actual native control_harness first'
     plan, _, device, reference, _, _, bindings = load_plan(DEVICES / 'minerva-joint-calibration.json')
     # Explicit signed test calibration, matching the current documented directions. The
@@ -66,13 +70,26 @@ def test_receiver_rows_and_two_real_rendered_cameras_form_one_episode_and_worker
         simulation={'viewer': False, 'directory': str(tmp_path / 'receiver')},
     )
     core = TeleopCore(bundle, open_leaders=lambda _: leaders, clock=clock)
-    view = None
+    view = video = None
     paired = {}
+    seen = set()  # The simulated cameras the live relay delivered fresh.
+    endpoints = None
+    if live:
+        from robot_platform.helm.camera_video import CameraVideo, local_relay
+        from robot_platform.simulation.live_cameras import CAMERA_ROLES, free_endpoints, relay_roles
+
+        endpoints = free_endpoints((*CAMERA_ROLES, 'head_pose'))
+        roles = relay_roles(endpoints)
+        video = CameraVideo(
+            None, address=lambda: None, open_relay=local_relay(roles, endpoints['head_pose']), roles=roles
+        )
 
     def tick(key=None):
         core.tick(key, clock())
         clock.now += core.period_s
         assert core.fault is None, core.fault
+        if video is not None:
+            seen.update(video.snapshot()[1])
 
     def wait(predicate, timeout=20.0, *, moving=True):
         deadline = time.monotonic() + timeout
@@ -113,6 +130,7 @@ def test_receiver_rows_and_two_real_rendered_cameras_form_one_episode_and_worker
             viewer=False,
             width=160,
             height=120,
+            live=None if endpoints is None else {role: endpoints[role] for role in CAMERA_ROLES},
             metadata={
                 'collection_mode': 'scripted_fixture',
                 'receiver_identity': core.derived['config']['identity'],
@@ -138,6 +156,8 @@ def test_receiver_rows_and_two_real_rendered_cameras_form_one_episode_and_worker
         core.harness.view = core.harness.task_view = PairedView()
         core.task_capture = view
         started = clock()
+        if video is not None:
+            video.subscribe()  # A viewer watches from before the recording to after it.
         wait(lambda: view.health()['capture_ready'])
         core.task_action('start_record')
         wait(lambda: (view.snapshot().get('recording') or {}).get('frames', 0) >= 6)
@@ -174,6 +194,9 @@ def test_receiver_rows_and_two_real_rendered_cameras_form_one_episode_and_worker
             assert metadata['scene']['attachment_assistance'] is False
             assert metadata['clock_playback'] == 'explicitly stepped non-real-time contract'
             assert metadata['head'].startswith('fixed at the neck')
+        if video is not None:
+            # Every simulated camera reached the relay, the left wrist too, which this episode does not record.
+            assert seen == set(CAMERA_ROLES), seen
         # A fresh recording whose worker dies may leave a partial file, never a
         # second completed episode; normal control health must expose the failure.
         core.task_action('start_record')
@@ -229,3 +252,5 @@ def test_receiver_rows_and_two_real_rendered_cameras_form_one_episode_and_worker
         core.close()
         if view is not None:
             view.close()
+        if video is not None:
+            video.close()

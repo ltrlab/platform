@@ -287,5 +287,34 @@ def run(roles=None, *, heartbeat_timeout=3.0, head_pose=HEAD_POSE):
         context.term()
 
 
+def _arguments(argv):
+    """run()'s keywords from `--roles <json {role: [port, identity]}>` and `--head-pose <endpoint>`, given when a
+    simulation runs this relay locally (helm.camera_video.local_relay). The robot's launch (`python3 -u -c`) gives
+    none, so it runs on ROLES and HEAD_POSE as always."""
+    options, k = {}, 0
+    while k < len(argv):
+        name, value = argv[k], argv[k + 1] if k + 1 < len(argv) else None
+        if name == '--roles' and value is not None:
+            roles = json.loads(value)
+            if not isinstance(roles, dict) or not roles:
+                raise ValueError('--roles is a JSON object {role: [port, identity]}')
+            options['roles'] = {}
+            for role, (port, identity) in roles.items():
+                if (
+                    role not in ROLES
+                    or type(port) is not int
+                    or not 1 <= port <= 65535
+                    or not isinstance(identity, str)
+                ):
+                    raise ValueError(f'Invalid relay role {role!r}')
+                options['roles'][role] = (port, identity)
+        elif name == '--head-pose' and isinstance(value, str) and value.startswith('tcp://127.0.0.1:'):
+            options['head_pose'] = value
+        else:
+            raise ValueError(f'Unknown relay argument {name!r}')
+        k += 2
+    return options
+
+
 if __name__ == '__main__':
-    run()
+    run(**_arguments(sys.argv[1:]))

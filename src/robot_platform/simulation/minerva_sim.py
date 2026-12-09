@@ -306,13 +306,16 @@ def open_simulation(
     task_scene=False,
     visual_mode='collision_proxy',
     workcell=None,
+    live=None,
 ):
     """A SimulatedReceiver for a derived receiver (guarded_config.derive_receiver), resting at its initial pose.
 
     `model` is the URDF model the receiver was derived against, `directions` Helm's confirmed mapping and
     `motors` the reference roster, for the gravity each joint's sweep fitted (control.gravity). `actuators` names
     the simulator's actuator file (actuators_path), if any: the motors it matches take its fitted values.
-    `workcell` (simulation.workcell) lays out the task scene's table, bucket and cube; None is the synthetic one."""
+    `workcell` (simulation.workcell) lays out the task scene's table, bucket and cube; None is the synthetic one.
+    `live`: the task scene's live camera endpoints (simulation.live_cameras), where Helm's relay finds its
+    pictures."""
     config = derived['config']
     names = [joint['name'] for joint in config['joints']]
     terms = gravity_model(model, directions, [m for m in motors if m['name'] in names], (servo or {}).get('gravity'))
@@ -339,6 +342,7 @@ def open_simulation(
             viewer=viewer,
             visual_mode=visual_mode,
             workcell=workcell,
+            live=live,
         )
     else:
         view = ModelView(scene, derived['joint_map'], names) if viewer else None

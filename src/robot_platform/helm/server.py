@@ -580,8 +580,8 @@ def create_app(
         return web.Response(body=jpeg, content_type='image/jpeg', headers={'Cache-Control': 'no-store'})
 
     async def camera_live(request):
-        if simulation_only:
-            raise ValueError('Simulation mode cannot access physical cameras')
+        # In simulation `camera_video` relays the simulated cameras (helm.cli: camera_video.local_relay on the task
+        # scene's loopback endpoints); it is never a physical camera.
         if camera_video is None:
             raise ValueError('Live camera video is not configured')
         # WebSocket handshakes are GET: the ordinary POST origin guard does not apply.

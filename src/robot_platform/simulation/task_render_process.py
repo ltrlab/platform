@@ -79,7 +79,8 @@ class _WindowsChildJob:
 
 
 class SceneRenderer:
-    def __init__(self, scene, camera_roles, *, directory, viewer=False):
+    def __init__(self, scene, camera_roles, *, directory, viewer=False, live=None):
+        """`live`: {role: loopback endpoint} for the cameras' live pictures (simulation.live_cameras), or None."""
         self.scene, self.camera_roles = scene, tuple(camera_roles)
         self._requests = queue.Queue(maxsize=1)
         self._results = queue.Queue(maxsize=1)
@@ -102,6 +103,7 @@ class SceneRenderer:
             memory=self._memory.name,
             scene_sha256=scene.capabilities['scene_sha256'],
             viewer=bool(viewer),
+            live=dict(live) if live else None,
             parent_pid=os.getpid(),
         )
         flags = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
@@ -227,10 +229,26 @@ class SceneRenderer:
             pass
 
 
+def _publish_live(scene, publisher, images, packets, window):
+    """After a request's response: the live pictures the publisher wants now, taken from the recorded frame where it
+    drew them and drawn here only while no request waits, so a live picture never delays a recorded one."""
+    roles = publisher.due()
+    if not roles:
+        return
+    pictures = {role: images[role] for role in roles if images is not None and role in images}
+    missing = tuple(role for role in roles if role not in pictures)
+    if missing and packets.empty():
+        with window.lock() if window is not None else nullcontext():
+            drawn, _ = scene.render(missing)
+        pictures.update(drawn)
+    if pictures:
+        publisher.offer(pictures)
+
+
 def _worker():
     from .task_scene import MinervaTaskScene
 
-    scene, memory, window = None, None, None
+    scene, memory, window, publisher = None, None, None, None
     packets = queue.Queue(maxsize=1)
     finished = threading.Event()
 
@@ -262,6 +280,7 @@ def _worker():
         memory = shared_memory.SharedMemory(name=config.pop('memory'))
         expected = config.pop('scene_sha256')
         visible = config.pop('viewer', False)
+        live = config.pop('live', None)
         scene = MinervaTaskScene(**config)
         if scene.capabilities['scene_sha256'] != expected:
             raise ValueError('renderer and physics scene models differ')
@@ -277,6 +296,10 @@ def _worker():
             for flag, value in RENDER_FLAGS.items():
                 window.user_scn.flags[getattr(scene.mj.mjtRndFlag, flag)] = value
             window.sync()
+        if live:
+            from .live_cameras import LivePublisher
+
+            publisher = LivePublisher(live)  # A port it cannot bind leaves it failed, never the renderer.
         _write(sys.stdout.buffer, {'ready': True})
         while True:
             packet = packets.get()
@@ -292,7 +315,7 @@ def _worker():
             with window.lock() if window is not None else nullcontext():
                 scene.mj.mj_setState(scene.model, scene.data, state, spec)
                 scene.mj.mj_forward(scene.model, scene.data)
-                stamps = None
+                images = stamps = None
                 if packet['capture']:
                     images, stamps = scene.render(roles)
                     for i, name in enumerate(roles):
@@ -300,6 +323,8 @@ def _worker():
             if window is not None:
                 window.sync()
             _write(sys.stdout.buffer, {'camera_times': stamps})
+            if publisher is not None:
+                _publish_live(scene, publisher, images, packets, window)
     except EOFError:
         pass
     except Exception as exc:
@@ -309,6 +334,8 @@ def _worker():
             pass
     finally:
         finished.set()
+        if publisher is not None:
+            publisher.close()
         if window is not None:
             window.close()
         if scene is not None:

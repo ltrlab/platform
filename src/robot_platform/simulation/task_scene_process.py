@@ -28,6 +28,7 @@ class TaskSceneView(ProcessCapture):
         camera_roles=('right_wrist', 'head'),
         visual_mode='collision_proxy',
         workcell=None,
+        live=None,
     ):
         if rate_hz <= 0 or record_hz <= 0 or record_hz > rate_hz:
             raise ValueError('rates must satisfy 0 < record_hz <= rate_hz')
@@ -60,6 +61,7 @@ class TaskSceneView(ProcessCapture):
             camera_roles=list(camera_roles),
             visual_mode=visual_mode,
             workcell=resolve_workcell(workcell).describe(),
+            live=dict(live) if live else None,  # The cameras' live picture endpoints (simulation.live_cameras).
         )
         self.camera_roles = tuple(camera_roles)
         self._record_intent = False

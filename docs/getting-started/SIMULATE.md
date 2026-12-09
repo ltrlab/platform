@@ -29,7 +29,8 @@ episodes. `--sim` needs `--teleop` and cannot be combined with `--on-robot`. For
   leaders the pages still open and the 3D view works, but no session starts. The tests drive the same path with
   scripted leaders; there is no operator-facing switch for that.
 - **A window: yes.** The first session start opens a MuJoCo window beside Helm that draws the arms. It draws at 30 Hz
-  in its own thread and never steps the physics, so closing or covering it does not slow the loop.
+  in its own thread and never steps the physics, so closing or covering it does not slow the loop. With the task set
+  up, the task scene's three cameras also show in Helm's camera view ([Seeing it in Helm](#seeing-it-in-helm)).
 - **No robot files.** The profile names a device and SSH identity, but a simulation does not read them.
 
 Close any other Helm first: two would share the runs folder's lock and the leaders' USB ports.
@@ -42,6 +43,22 @@ in `--sim` builds the simulated task scene (a table, bucket and cube from a work
 `--sim-workcell` picks the workcell file or `synthetic`, and `--sim-visual-mode` chooses the cameras' appearance
 (`collision_proxy`, the default, or full `cad`). See [SIM_WORKCELL.md](../simulation/SIM_WORKCELL.md) and
 [MINERVA_TASK_SCENE.md](../simulation/MINERVA_TASK_SCENE.md).
+
+### Seeing it in Helm
+
+With the task set up and a session running, Helm's camera view shows the simulated left wrist, right wrist and head
+cameras the way it shows the robot's, and so does the headset's mirror. Before the task is set up, or between
+sessions, there is no scene, and the view waits for frames.
+
+- **Where the pictures come from.** The task scene's renderer publishes them on loopback ports `helm --sim` picks at
+  start-up, never the robot's camera ports. Helm runs the robot's own camera relay (`helm/camera_video_worker.py`) as a
+  child process to carry them, so the browser and the headset read them exactly as they read the robot's. No SSH is
+  opened.
+- **When they are drawn.** Only while a viewer watches, at most 15 a second. The relay forwards at most 10 a second per
+  camera, as on the robot.
+- **Recording comes first.** A recorded frame's pictures are reused for the view. Any other picture is drawn only after
+  the recorded frame's reply, and only while no recording request is waiting.
+- **What stays off.** Camera settings and stills are refused: there is no physical camera.
 
 ### What it does
 
@@ -72,7 +89,8 @@ that where the file applies. The arm joints hold at the gains and on the day the
   bucket and a cube with contact, but contact does not load the arms or change a motor's response, the joints do not
   load each other beyond their measured gravity, and the grippers' values are nominal (calibrating them needs objects
   to grasp).
-- There is no CAN, no motor faults from real hardware, no cameras from the Jetson, and no UPS.
+- There is no CAN, no motor faults from real hardware, and no UPS. The cameras are the task scene's rendered ones, not
+  the Jetson's.
 - Timing differs: the loop runs on this PC, where Windows' 15.6 ms clock and scheduling can move the cycle. Helm's loop
   process sets its own scheduling, which a run without it showed to matter (two of three runs expired a command).
 - The Teleop tab's Live receiver choices are hidden.

@@ -201,7 +201,7 @@ def main(argv=None):
                     session.profile_path.parent,
                 ),
             )
-        teleop = leaders = tune = bridge = None
+        teleop = leaders = tune = bridge = live = None
         if args.on_robot:
             # The leader arms stay on the operator PC: its GELLO bridge joins Helm here (helm.bridge).
             from .bridge import BridgeHub
@@ -222,6 +222,7 @@ def main(argv=None):
             if args.sim:
                 # The simulator's actuator file, beside the servo calibration: the motors it matches take the values
                 # sim2real fitted on real teleop.
+                from robot_platform.simulation.live_cameras import CAMERA_ROLES, free_endpoints
                 from robot_platform.simulation.minerva_sim import actuators_path
                 from robot_platform.simulation.workcell import resolve, workcell_path
 
@@ -231,10 +232,14 @@ def main(argv=None):
                     measured = workcell_path(session.profile_path, session.asset_id)
                     workcell = str(measured) if measured.is_file() else 'synthetic'
                 resolve(workcell)  # A bad workcell file stops Helm here, not at Start session.
+                # This Helm's own loopback ports for the simulated cameras and head pose, never the robot's: the task
+                # scene publishes on them and the camera relay below reads them.
+                live = free_endpoints((*CAMERA_ROLES, 'head_pose'))
                 simulation = {
                     'actuators': str(actuators_path(session.profile_path, session.asset_id)),
                     'visual_mode': args.sim_visual_mode or 'collision_proxy',
                     'workcell': workcell,
+                    'live': live,
                 }
             teleop = TeleopSession(
                 session,
@@ -252,6 +257,16 @@ def main(argv=None):
 
                 tune = TuneSession(session, tune_profile(args.teleop), target=args.loop)
         check = cameras = camera_video = None
+        if live is not None:
+            # The simulated cameras through the robot's own relay, run here as a child process (local_relay): the
+            # browser and the headset show them as they show the robot's. No SSH, no camera settings.
+            from robot_platform.simulation.live_cameras import relay_roles
+            from .camera_video import CameraVideo, local_relay
+
+            roles = relay_roles(live)
+            camera_video = CameraVideo(
+                None, address=lambda: None, open_relay=local_relay(roles, live['head_pose']), roles=roles
+            )
         if not args.sim:
             from robot_platform.ops.check import DEFAULT_TELEOP
             from .check import CheckWorkspace

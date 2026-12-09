@@ -157,14 +157,18 @@ export class LiveCameraView {
     if (changed) this.stop('Disconnected');
     this.sync();
   }
+  streams() {
+    // The robot's cameras, or in simulation the task scene's simulated cameras through the same relay.
+    return this.robotMode === 'robot' || this.robotMode === 'simulation';
+  }
   stackedLayout() {
-    return this.scope === 'teleop' && this.robotMode === 'robot' && !!this.wide?.matches;
+    return this.scope === 'teleop' && this.streams() && !!this.wide?.matches;
   }
   wanted() {
     return (
       !!this.scope &&
       (this.mode === 'cameras' || this.stacked) &&
-      this.robotMode === 'robot' &&
+      this.streams() &&
       !!this.token &&
       !this.paused &&
       !document.hidden &&
@@ -172,21 +176,21 @@ export class LiveCameraView {
     );
   }
   sync() {
-    const physical = this.robotMode === 'robot';
+    const streams = this.streams();
     this.stacked = this.stackedLayout();
     if (this.stacked) this.paused = false; // Stacked, the cameras are part of Teleop's view: nothing to pause.
-    this.showing = !!this.scope && physical && (this.mode === 'cameras' || this.stacked);
+    this.showing = !!this.scope && streams && (this.mode === 'cameras' || this.stacked);
     $('preview-view-choice').hidden = !this.scope;
     $('camera-live-view').hidden = !this.showing;
     document.body.dataset.cameraView = this.stacked ? 'stacked' : this.showing ? 'cameras' : 'model';
     for (const button of document.querySelectorAll('[data-preview-view]')) {
       button.hidden = this.stacked; // Both show at once.
-      button.disabled = button.dataset.previewView === 'cameras' && !physical;
+      button.disabled = button.dataset.previewView === 'cameras' && !streams;
       button.setAttribute('aria-pressed', String(button.dataset.previewView === (this.showing ? 'cameras' : 'model')));
     }
     $('camera-live-note').textContent =
       this.robotMode === 'simulation'
-        ? 'Physical camera feeds are unavailable in simulation. Use the simulation scene window.'
+        ? 'Simulated cameras, drawn by the task scene while a session runs with the task set up. No physical camera.'
         : 'Live physical cameras appear in the camera pane. Preview freshness is separate from recording readiness.';
     $('camera-pause').textContent = this.paused ? 'Resume preview' : 'Pause preview';
     $('camera-pause').hidden = !this.showing || this.stacked;

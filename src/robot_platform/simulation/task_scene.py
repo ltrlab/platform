@@ -1456,7 +1456,10 @@ class _ThreadTaskSceneView:
         camera_roles=('right_wrist', 'head'),
         visual_mode='collision_proxy',
         workcell=None,
+        live=None,
     ):
+        """`live`: {role: loopback endpoint} where the renderer publishes the cameras' live pictures while someone
+        watches (simulation.live_cameras), or None for none."""
         if rate_hz <= 0 or record_hz <= 0 or record_hz > rate_hz:
             raise ValueError('rates must satisfy 0 < record_hz <= rate_hz')
         if (
@@ -1467,6 +1470,7 @@ class _ThreadTaskSceneView:
         ):
             raise ValueError('capture camera roles must be a distinct supported nonempty subset')
         self.camera_roles = tuple(camera_roles)
+        self.live = dict(live) if live else None
         self._args = (joint_map, tuple(names))
         self._kwargs = dict(
             scene=scene, seed=seed, width=width, height=height, visual_mode=visual_mode, workcell=workcell
@@ -1556,7 +1560,9 @@ class _ThreadTaskSceneView:
 
             scene = MinervaTaskScene(*self._args, **self._kwargs)
             # Compile/upload render assets before advertising readiness or admitting a recording.
-            renderer = _SceneRenderer(scene, self.camera_roles, directory=self.directory, viewer=self.viewer)
+            renderer = _SceneRenderer(
+                scene, self.camera_roles, directory=self.directory, viewer=self.viewer, live=self.live
+            )
             if not renderer.ready.wait(30):
                 raise RuntimeError('camera renderer initialization timed out')
             if renderer.error:
@@ -1702,8 +1708,10 @@ class _ThreadTaskSceneView:
                     self._publish(recording=writer.status(), last_command=dict(pending_stop, ok=True, state='complete'))
                     writer = self._writer = pending_stop = None
                 self._publish(task=scene.snapshot())
-                if self.viewer and writer is None and not render_pending:
-                    renderer.submit(None)  # Bounded exact-state preview; no episode row or pixels copied.
+                if (self.viewer or self.live) and writer is None and not render_pending:
+                    # Bounded exact-state preview for the window and the live pictures; no episode row or pixels
+                    # copied. While recording, the recorded frames serve both.
+                    renderer.submit(None)
                     render_pending = True
                 self._stop.wait(max(0.0, dt - (time.monotonic() - started)))
         except Exception as exc:

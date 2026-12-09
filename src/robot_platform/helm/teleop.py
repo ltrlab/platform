@@ -565,6 +565,7 @@ class TeleopCore:
             task_scene=self.simulation.get('task_scene', False),
             visual_mode=self.simulation.get('visual_mode', 'collision_proxy'),
             workcell=self.simulation.get('workcell'),
+            live=self.simulation.get('live'),  # Where Helm's camera relay finds the cameras (helm.cli, --sim).
         )
         self.scheduling['receiver'] = prefer_responsive(receiver.harness.process.pid)
         return receiver
