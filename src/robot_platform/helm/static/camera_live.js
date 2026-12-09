@@ -189,6 +189,9 @@ export class LiveCameraView {
       button.disabled = button.dataset.previewView === 'cameras' && !streams;
       button.setAttribute('aria-pressed', String(button.dataset.previewView === (this.showing ? 'cameras' : 'model')));
     }
+    const simulated = this.robotMode === 'simulation';
+    $('camera-live-title').textContent = simulated ? 'SIMULATED CAMERAS' : 'PHYSICAL CAMERAS';
+    $('camera-live-view').setAttribute('aria-label', simulated ? 'Live simulated cameras' : 'Live physical cameras');
     $('camera-live-note').textContent =
       this.robotMode === 'simulation'
         ? 'Simulated cameras, drawn by the task scene while a session runs with the task set up. No physical camera.'
@@ -304,7 +307,9 @@ export class LiveCameraView {
     if (state.type !== 'status' || state.stale_after_s !== STALE_S || !state.cameras) throw new Error('Invalid status');
     $('camera-stream-status').textContent =
       state.error ||
-      (state.link === 'slow' ? 'Slow link · fewer frames per camera' : 'Physical preview · up to 10 fps per camera');
+      (state.link === 'slow'
+        ? 'Slow link · fewer frames per camera'
+        : `${this.robotMode === 'simulation' ? 'Simulated' : 'Physical'} preview · up to 10 fps per camera`);
     const transit = this.transitBound(state.viewer_heartbeat);
     for (const [name, role] of this.roles) {
       const camera = state.cameras[name];
