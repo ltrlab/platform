@@ -23,7 +23,7 @@ import numpy as np
 from . import room
 from .fiducials import cell_center, grid, white_runs
 from .minerva_sim import ModelPose, SCENE
-from .workcell import APPEARANCE, LEG_HALF, SYNTHETIC, bucket_frame, resolve as resolve_workcell
+from .workcell import APPEARANCE, LEG_HALF, SYNTHETIC, resolve as resolve_workcell
 
 CAMERAS = ('left_wrist', 'right_wrist', 'head')
 JAW_BODIES = {'right': ('carriage_lwl7b', 'carriage_lwl7b_2'), 'left': ('carriage_lwl7b_3', 'carriage_lwl7b_4')}
@@ -38,6 +38,11 @@ BUCKET_HALF = SYNTHETIC.bucket_inner[0] / 2
 BUCKET_HEIGHT = SYNTHETIC.bucket_height
 PHYSICS_DT = 0.0005
 MAX_SOURCE_GAP_S = 0.25
+# The penetration audit's shortcut (MinervaTaskScene._clear_of_everything): bounds found clear of the table, bucket and
+# other arm with this much room on every side stay clear while the bodies stay inside them; after bounds that are not,
+# the next check waits this many audits. A speed setting only: the audit's verdicts are the same at any values.
+CLEAR_GROWTH_M = 0.01
+CLEAR_RETRY_AUDITS = 20
 # The simulated robot has no neck: its head camera is fixed where the real one looks with the neck at zero. Episodes
 # (format 9) still record the head's two axes, at that zero, with no head pose sample or effort (NaN, masked).
 SIMULATED_HEAD = "fixed at the neck's zero: the simulation has no neck; no head pose sample or effort is recorded"
@@ -980,8 +985,24 @@ class MinervaTaskScene:
         self._drop_time = 0.0
         self._invalid_contacts = {}
         self._audited_poses = None
+        self._clear_bounds, self._clear_wait = None, 0  # _clear_of_everything
+        self._environment_kept = None  # _environment_bounds
+        self._ahead = getattr(self, '_ahead', None)  # _posed_steps_ahead's own data, kept across resets
         self._contacts = {'left': [], 'right': []}
-        self._contact_names = []
+        self._touched = set()  # The geoms on the cube bearing force (snapshot() names them).
+        w = self.workcell
+        # What _track_contacts compares every physics step, by the expressions it compared before, taken once.
+        self._task_bounds = {
+            'raised_z': w.table_top + w.cube_half + 0.025,
+            'bucket_x': w.bucket_center[0],
+            'bucket_y': w.bucket_center[1],
+            'bucket_cos': math.cos(w.bucket_yaw),
+            'bucket_sin': math.sin(w.bucket_yaw),
+            'inside_x': w.bucket_inner[0] / 2 - min(w.block) / 2,
+            'inside_y': w.bucket_inner[1] / 2 - min(w.block) / 2,
+            'table_top': w.table_top,
+            'inside_top': w.table_top + w.bucket_bottom + max(w.block) / 2 + 0.008,
+        }
         q = self._q if self._q is not None else np.zeros(len(self.names))
         self._pose(q)
         self._place_drives(q)
@@ -1007,6 +1028,19 @@ class MinervaTaskScene:
             self.mj.mj_kinematics(self.model, self.data)
         start = self._q if self._q is not None else q
         warning = int(self.data.warning.number.sum())
+        if self._drives:
+            self._posed_steps(start, q, count)
+        else:
+            self._posed_steps_ahead(start, q, count)
+        self._q = q.copy()
+        self.mj.mj_forward(self.model, self.data)
+        if not np.all(np.isfinite(self.data.qpos)) or int(self.data.warning.number.sum()) > warning:
+            raise RuntimeError('MuJoCo numerical warning; episode must be quarantined')
+        self._audit_penetration()
+        return self.snapshot()
+
+    def _posed_steps(self, start, q, count):
+        """update()'s `count` physics steps, the robot posed from `start` to `q` and moved one step at a time."""
         for step in range(count):
             previous = self._geom_poses()
             here = start + (q - start) * ((step + 1) / count)
@@ -1019,12 +1053,84 @@ class MinervaTaskScene:
             if step == 0 or np.any(q != start):
                 self._audit_penetration()
             self._track_contacts()
-        self._q = q.copy()
-        self.mj.mj_forward(self.model, self.data)
-        if not np.all(np.isfinite(self.data.qpos)) or int(self.data.warning.number.sum()) > warning:
-            raise RuntimeError('MuJoCo numerical warning; episode must be quarantined')
-        self._audit_penetration()
-        return self.snapshot()
+
+    def _posed_steps_ahead(self, start, q, count):
+        """_posed_steps for a robot that is posed throughout (no driven gripper), with the same values at every step,
+        worked out ahead. Where a posed robot's geoms are at each step does not depend on the physics, so before the
+        steps are taken: every step's pose (as _pose), where that puts the geoms (kinematics on a data of its own), the
+        geoms' surface velocities, all at once (as _surface_velocity, step by step), and every body's bounds over the
+        steps the audit would check. Each physics step then gets the posed robot and surface velocities it got one
+        step at a time. The steps' audits are taken only when those bounds are not clear of everything: bounds inside
+        bounds found clear (_clear_of_everything) would find no pair at any of them. scripts/sim/scene_step_cost.py
+        checks every physics step's inputs and results against _posed_steps, bit for bit."""
+        mj, ids, mocap = self.mj, self._collision_ids, self._mocap_ids
+        if self._ahead is None:
+            self._ahead = mj.MjData(self.model)
+        ahead = self._ahead
+        moving = bool(np.any(q != start))
+        poses = {
+            'mocap_pos': np.empty((count, len(mocap), 3)),
+            'mocap_quat': np.empty((count, len(mocap), 4)),
+            # The geoms before each step (and after the last), as _geom_poses reads them.
+            'geom_pos': np.empty((count + 1, len(ids), 3)),
+            'geom_rot': np.empty((count + 1, len(ids), 9)),
+            'body_pos': np.empty((count, len(self._bodies), 3)),
+            'body_rot': np.empty((count, len(self._bodies), 9)),
+        }
+        poses['geom_pos'][0], poses['geom_rot'][0] = self.data.geom_xpos[ids], self.data.geom_xmat[ids]
+        for step in range(count):
+            here = start + (q - start) * ((step + 1) / count)
+            self.pose.apply(self.fk_data, here)
+            poses['mocap_pos'][step], poses['mocap_quat'][step] = (
+                self.fk_data.xpos[self._fk_ids],
+                self.fk_data.xquat[self._fk_ids],
+            )
+            ahead.mocap_pos[mocap], ahead.mocap_quat[mocap] = poses['mocap_pos'][step], poses['mocap_quat'][step]
+            mj.mj_kinematics(self.model, ahead)
+            poses['geom_pos'][step + 1], poses['geom_rot'][step + 1] = ahead.geom_xpos[ids], ahead.geom_xmat[ids]
+            poses['body_pos'][step], poses['body_rot'][step] = ahead.xpos[self._bodies], ahead.xmat[self._bodies]
+        surface = self._surface_velocities(poses['geom_pos'], poses['geom_rot'])
+        audited = count if moving else 1  # The steps whose audits _posed_steps takes: all while moving, else the first.
+        clear = self._clear_of_everything(*self._envelope(poses['body_pos'][:audited], poses['body_rot'][:audited]))
+        for step in range(count):
+            self.data.mocap_pos[mocap], self.data.mocap_quat[mocap] = (
+                poses['mocap_pos'][step],
+                poses['mocap_quat'][step],
+            )
+            self.model.geom_surfacevel[ids] = surface[step]
+            mj.mj_step(self.model, self.data)
+            if not clear and step < audited:
+                self._audit_penetration()
+            self._track_contacts()
+        if clear:  # The audits' poses, as the last of them would have kept them.
+            self._audited_poses = np.concatenate((poses['geom_pos'][audited], poses['geom_rot'][audited]), axis=1)
+
+    def _surface_velocities(self, position, rotation):
+        """Every step's surface velocities (steps, geoms, 6) for the geoms' poses before each step and after the last
+        ((steps + 1, geoms, 3), (steps + 1, geoms, 9)): _surface_velocity's arithmetic, element for element, over all
+        the steps at once."""
+        steps, count = len(position) - 1, len(self._collision_ids)
+        now = rotation[1:].reshape(-1, 3, 3)
+        linear = (position[1:] - position[:-1]).reshape(-1, 3) / PHYSICS_DT
+        delta = now @ rotation[:-1].reshape(-1, 3, 3).transpose(0, 2, 1)
+        angular = np.stack(
+            (delta[:, 2, 1] - delta[:, 1, 2], delta[:, 0, 2] - delta[:, 2, 0], delta[:, 1, 0] - delta[:, 0, 1]), axis=1
+        ) / (2 * PHYSICS_DT)
+        surface = np.empty((steps, count, 6))
+        surface[:, :, :3] = np.einsum('nji,nj->ni', now, linear).reshape(steps, count, 3)
+        surface[:, :, 3:] = np.einsum('nji,nj->ni', now, angular).reshape(steps, count, 3)
+        return surface
+
+    def _envelope(self, position, rotation):
+        """The bounds (low, high) holding every collision body's world bounds (_body_world_bounds) at each of the
+        steps whose bodies' poses are given ((steps, bodies, 3), (steps, bodies, 9))."""
+        steps = len(position)
+        turn = rotation.reshape(-1, 3, 3)
+        center, half = (np.tile(value, (steps, 1)) for value in self._body_bounds)
+        center = position.reshape(-1, 3) + np.einsum('nij,nj->ni', turn, center)
+        half = np.einsum('nij,nj->ni', np.abs(turn), half) + 1e-9
+        low, high = (center - half).reshape(steps, -1, 3), (center + half).reshape(steps, -1, 3)
+        return low.min(axis=0), high.max(axis=0)
 
     def step_driven(self, start, end, commands, dt):
         """Advance `dt` with the arms posed from `start` to `end` (receiver motor coordinates) and each driven
@@ -1128,7 +1234,7 @@ class MinervaTaskScene:
         address, dim = contact.efc_address[rows], contact.dim[rows]
         edges = np.where(dim > 1, 2 * (dim - 1), 1) if self._pyramidal else np.ones_like(dim)
         force, efc, active = np.zeros(len(rows)), self.data.efc_force, address >= 0
-        for count in np.unique(edges[active]):
+        for count in set(edges[active].tolist()):  # Each group writes only its own rows: any order gives the same.
             take = active & (edges == count)
             rows_of, total = efc[address[take, None] + np.arange(count)], np.zeros(int(take.sum()))
             for k in range(count):
@@ -1145,16 +1251,16 @@ class MinervaTaskScene:
         rows = rows[self._normal_forces(contact, rows) > 0.001]
         others = np.where(first[rows] == self.cube_geom, second[rows], first[rows])
         jaws = {'left': set(), 'right': set()}
-        for code in np.unique(self._geom_jaw[others]):
-            if code >= 0:
-                side, jaw = self._jaws[code]
-                jaws[side].add(jaw)
+        codes = self._geom_jaw[others]
+        for code in set(codes[codes >= 0].tolist()):
+            side, jaw = self._jaws[code]
+            jaws[side].add(jaw)
         touched = set(others.tolist())
         self._contacts = {side: sorted(value) for side, value in jaws.items()}
-        self._contact_names = sorted({self._geom_names[g] for g in touched})
+        self._touched = touched  # Named for snapshot() only when it is read.
         xyz = self.data.xpos[self.cube_id]
-        w = self.workcell
-        raised = xyz[2] > w.table_top + w.cube_half + 0.025
+        bounds = self._task_bounds
+        raised = xyz[2] > bounds['raised_z']
         grasped = set()
         for side, value in jaws.items():
             self._grasp_time[side] = self._grasp_time[side] + PHYSICS_DT if len(value) == 2 and raised else 0.0
@@ -1176,13 +1282,16 @@ class MinervaTaskScene:
             self.dropped = True
             self._overlap = False
             self._emit('dropped_outside_bucket')
-        along_x, along_y = bucket_frame(w, xyz[0], xyz[1])
+        # bucket_frame, term for term, with the bucket's place and turn taken once (_task_bounds).
+        dx, dy = xyz[0] - bounds['bucket_x'], xyz[1] - bounds['bucket_y']
+        c, s = bounds['bucket_cos'], bounds['bucket_sin']
+        along_x, along_y = c * dx + s * dy, -s * dx + c * dy
         # A block may come to rest on any face: its centre within the inside by its shortest half edge, and no
         # higher than its longest half edge above the bottom (a cube: its half edge either way).
         inside = (
-            abs(along_x) < w.bucket_inner[0] / 2 - min(w.block) / 2
-            and abs(along_y) < w.bucket_inner[1] / 2 - min(w.block) / 2
-            and w.table_top < xyz[2] < w.table_top + w.bucket_bottom + max(w.block) / 2 + 0.008
+            abs(along_x) < bounds['inside_x']
+            and abs(along_y) < bounds['inside_y']
+            and bounds['table_top'] < xyz[2] < bounds['inside_top']
         )
         settled = (
             inside
@@ -1196,36 +1305,63 @@ class MinervaTaskScene:
             self.success = bool(self.first_gripper and self.handoff and not self.dropped and not self._invalid_contacts)
             self._emit('bucket_settled', task_success=self.success)
 
-    def _overlapping(self, margin, moved=None):
-        """[(robot geom, other geom, event kind)] for each pair whose world bounds come within `margin` of each
-        other: every robot collision geom against the table and bucket, and one arm's against the other's. With
-        `moved` (a flag per collision geom), only the pairs with a geom that moved.
-
-        Bounds cull body against body first. A body's bounds hold all of its geoms', so a pair of geoms within
-        `margin` always has its bodies' bounds within it too: the pairs are the same as geom against geom alone."""
-        ids, environment, body = self._collision_ids, self._environment_ids, self._row_body
-        # Each body's world bounds: its own frame's bounds turned by its pose, with room for rounding.
+    def _body_world_bounds(self):
+        """Each collision body's world bounds (low, high): its own frame's bounds turned by its pose, with room for
+        rounding."""
         rotation = self.data.xmat[self._bodies].reshape(-1, 3, 3)
         center, half = self._body_bounds
         center = self.data.xpos[self._bodies] + np.einsum('nij,nj->ni', rotation, center)
         half = np.einsum('nij,nj->ni', np.abs(rotation), half) + 1e-9
-        low, high = center - half, center + half
-        fixed, fixed_halves = _world_aabbs(self.model, self.data, environment)
+        return center - half, center + half
+
+    def _environment_bounds(self):
+        """The table's and bucket's geoms' world bounds (centres, half sizes), as _world_aabbs gives them. They never
+        move, so they are kept, and computed again whenever their poses or their own bounds differ from those they
+        were computed from; bounds found clear of the old ones (_clear_of_everything) are then dropped."""
+        ids = self._environment_ids
+        inputs = (self.data.geom_xpos[ids], self.data.geom_xmat[ids], self.model.geom_aabb[ids])
+        kept = self._environment_kept
+        if kept is None or not all(np.array_equal(old, new) for old, new in zip(kept[0], inputs)):
+            kept = self._environment_kept = (
+                tuple(value.copy() for value in inputs),
+                _world_aabbs(self.model, self.data, ids),
+            )
+            self._clear_bounds = None
+        return kept[1]
+
+    def _near_bodies(self, low, high, margin):
+        """Per collision body, from its world bounds (low, high): whether they come within `margin` of a table or
+        bucket geom's (near), and of a body of the other arm (hit). The arms are posed, so MuJoCo makes no contact
+        between them either."""
+        fixed, fixed_halves = self._environment_bounds()
         near = np.all(
             (low[:, None] <= (fixed + fixed_halves)[None] + margin)
             & ((fixed - fixed_halves)[None] <= high[:, None] + margin),
             axis=2,
         ).any(axis=1)
-        rows = np.flatnonzero(near[body] if moved is None else near[body] & moved)
-        # One arm into the other: the arms are posed, so MuJoCo makes no contact between them either.
         left, right = self._arm_bodies['left'], self._arm_bodies['right']
-        near = np.all(
+        close = np.all(
             (low[left][:, None] <= high[right][None] + margin) & (low[right][None] <= high[left][:, None] + margin),
             axis=2,
         )
         hit = np.zeros(len(self._bodies), dtype=bool)
-        hit[left[near.any(axis=1)]] = True
-        hit[right[near.any(axis=0)]] = True
+        hit[left[close.any(axis=1)]] = True
+        hit[right[close.any(axis=0)]] = True
+        return near, hit
+
+    def _overlapping(self, margin, moved=None, bounds=None):
+        """[(robot geom, other geom, event kind)] for each pair whose world bounds come within `margin` of each
+        other: every robot collision geom against the table and bucket, and one arm's against the other's. With
+        `moved` (a flag per collision geom), only the pairs with a geom that moved. `bounds`: the bodies' world
+        bounds now (_body_world_bounds), when the caller has them.
+
+        Bounds cull body against body first. A body's bounds hold all of its geoms', so a pair of geoms within
+        `margin` always has its bodies' bounds within it too: the pairs are the same as geom against geom alone."""
+        ids, environment, body = self._collision_ids, self._environment_ids, self._row_body
+        low, high = self._body_world_bounds() if bounds is None else bounds
+        fixed, fixed_halves = self._environment_bounds()
+        near, hit = self._near_bodies(low, high, margin)
+        rows = np.flatnonzero(near[body] if moved is None else near[body] & moved)
         left, right = self._arm_rows['left'], self._arm_rows['right']
         left, right = left[hit[body[left]]], right[hit[body[right]]]
         # Geom bounds only for the geoms of bodies that came near something.
@@ -1254,12 +1390,43 @@ class MinervaTaskScene:
             ]
         return pairs
 
+    def _clear_of_everything(self, low, high):
+        """Whether the bounds cull (_overlapping) would find no pair now, shown without running it: every collision
+        body's world bounds (low, high) lie inside the grown bounds (CLEAR_GROWTH_M more on every side) that the last
+        check found clear of the table, the bucket and the other arm, by the cull's own comparisons. Bounds inside
+        bounds that are clear are clear too: each comparison the cull makes keeps its answer.
+
+        When a body leaves its grown bounds, grown bounds around where the bodies are now are checked. A check that
+        is not clear waits CLEAR_RETRY_AUDITS audits before the next; the cull runs meanwhile."""
+        self._environment_bounds()  # Drops the clear bounds if the table's or bucket's bounds changed.
+        clear = self._clear_bounds
+        if clear is not None:
+            if np.all(low >= clear[0]) and np.all(high <= clear[1]):
+                return True
+            self._clear_bounds = None
+        if self._clear_wait > 0:
+            self._clear_wait -= 1
+            return False
+        grown = (low - CLEAR_GROWTH_M, high + CLEAR_GROWTH_M)
+        near, hit = self._near_bodies(*grown, 1e-12)
+        if near.any() or hit.any():
+            self._clear_wait = CLEAR_RETRY_AUDITS
+            return False
+        self._clear_bounds = grown
+        return True
+
     def _audit_penetration(self):
         # MuJoCo does not resolve mocap-vs-world contacts, nor contacts between the posed arms. Bounds cull
         # separated pairs (_overlapping); every overlapping pair with a geom whose pose changed since the last audit
-        # still gets the same exact signed-distance query and verdict. Unchanged poses were audited already.
+        # still gets the same exact signed-distance query and verdict. Unchanged poses were audited already. While
+        # every body stays inside bounds already found clear of everything, the cull would find nothing, and is
+        # not run (_clear_of_everything).
         ids = self._collision_ids
         poses = np.concatenate((self.data.geom_xpos[ids], self.data.geom_xmat[ids]), axis=1)
+        bounds = self._body_world_bounds()
+        if self._clear_of_everything(*bounds):
+            self._audited_poses = poses
+            return
         changed = (
             np.ones(len(poses), dtype=bool)
             if self._audited_poses is None
@@ -1268,7 +1435,7 @@ class MinervaTaskScene:
         self._audited_poses = poses
         if not changed.any():
             return
-        for robot, other, kind in self._overlapping(1e-12, changed):
+        for robot, other, kind in self._overlapping(1e-12, changed, bounds):
             key = (robot, other)
             if key in self._invalid_contacts:
                 continue
@@ -1287,7 +1454,7 @@ class MinervaTaskScene:
             'cube_position': self.data.xpos[self.cube_id].tolist(),
             'cube_quaternion': self.data.xquat[self.cube_id].tolist(),
             'jaw_contacts': self._contacts,
-            'cube_contacts': self._contact_names,
+            'cube_contacts': sorted({self._geom_names[g] for g in self._touched}),
             'first_gripper': self.first_gripper,
             'handoff': self.handoff,
             'bucket_settled': self.bucket_settled,

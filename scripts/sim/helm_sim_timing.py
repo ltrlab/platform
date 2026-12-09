@@ -88,6 +88,11 @@ def main(argv=None):
     parser.add_argument('--no-viewer', action='store_true', help='leave the MuJoCo window closed')
     parser.add_argument('--visual-mode', default='collision_proxy', choices=('collision_proxy', 'cad'))
     parser.add_argument('--amplitude', type=float, default=0.05, help='leader waveform amplitude, rad (default 0.05)')
+    parser.add_argument(
+        '--watch',
+        action='store_true',
+        help="watch the simulated cameras throughout through Helm's local camera relay, as Helm's camera view does",
+    )
     args = parser.parse_args(argv)
     if args.out.exists():
         parser.error(f'{args.out} exists; give a new folder')
@@ -124,6 +129,17 @@ def main(argv=None):
         'workcell': str(workcell) if workcell.is_file() else 'synthetic',
         'actuators': str(actuators_path(calibration, device['asset_id'])),
     }
+    video = None
+    if args.watch:
+        # As helm.cli does for --sim: the scene publishes its cameras on loopback, Helm's relay runs here.
+        from robot_platform.helm.camera_video import CameraVideo, local_relay
+        from robot_platform.simulation.live_cameras import CAMERA_ROLES, free_endpoints, relay_roles
+
+        simulation['live'] = free_endpoints((*CAMERA_ROLES, 'head_pose'))
+        roles = relay_roles(simulation['live'])
+        video = CameraVideo(
+            None, address=lambda: None, open_relay=local_relay(roles, simulation['live']['head_pose']), roles=roles
+        )
     # Helm's loop clock (helm.teleop.TeleopSession): on Windows time.monotonic moves in ~15.6 ms steps, which alone
     # can age a command past the direct profile's 30 ms freshness.
     clock = time.perf_counter
@@ -172,6 +188,7 @@ def main(argv=None):
     report['scheduling'] = str(prefer_responsive())
     ticks, gaps, iterations, scene_times, faults, states = [], [], [], [], [], []
     scene_log = []  # (s, scene error, recording state, recording error) as they change during the recording.
+    live = []  # (wall, {role: relay sequence}) while recording, with --watch.
     period = None
     last_tick = [None]
 
@@ -222,6 +239,9 @@ def main(argv=None):
                 scene_time = (state.get('task') or {}).get('scene_time')
                 if scene_time is not None:
                     scene_times.append((now, scene_time))
+                if video is not None:  # The relay's frame count per camera (its sequence), as a viewer sees them.
+                    cameras = video.snapshot()[0]['cameras']
+                    live.append((now, {role: cameras[role]['sequence'] for role in cameras}))
             if until is not None and core.session.lifecycle.state == until:
                 return
             next_tick += period
@@ -238,6 +258,8 @@ def main(argv=None):
         if view is None:
             raise RuntimeError('the simulation built no task scene')
         report['build_s'] = time.perf_counter() - built
+        if video is not None:
+            video.subscribe()  # A viewer with the camera view open from before the session to after it.
         warm = time.perf_counter()
         started = clock()
         # Render warm-up with the arms DISABLED (production order); keep ticking so the scene sees a fresh source.
@@ -268,8 +290,6 @@ def main(argv=None):
             paced(0.1, moving=True)
         status = view.snapshot().get('recording') or {}
         report['recording_status'] = {key: status.get(key) for key in ('state', 'complete', 'error', 'frames', 'path')}
-        if status.get('path'):
-            report['episode'] = _episode(Path(status['path']))
         for side in fixtures.CENTERS:
             leaders.offsets[side] = [fixtures.HANG] * 7
         paced(1.0)
@@ -282,6 +302,14 @@ def main(argv=None):
             pass
     finally:
         core.close()
+        if video is not None:
+            video.close()
+    path = (report.get('recording_status') or {}).get('path')
+    if path:  # Read after the session: reading 50 MB between ticks would stall the loop the report measures.
+        report['episode'] = _episode(Path(path))
+    if len(live) > 1:
+        (w0, first), (w1, last) = live[0], live[-1]
+        report['live_frames_per_s'] = {role: (last[role] - first[role]) / (w1 - w0) for role in first}
     report['loop_tick_s'] = _quantiles(ticks)
     report['loop_gap_s'] = _quantiles([gap for gap, _ in gaps])  # Tick start to tick start, whole run.
     report['lifecycle'] = states
@@ -296,7 +324,12 @@ def main(argv=None):
         report['scene_time_per_wall_s'] = (s1 - s0) / (w1 - w0) if w1 > w0 else None
     report['faults'] = faults
     (args.out / 'report.json').write_text(json.dumps(report, indent=2, default=str), encoding='utf-8')
-    print(json.dumps({key: report.get(key) for key in ('error', 'episode', 'scene_iteration_hz_median')}, indent=2))
+    print(
+        json.dumps(
+            {key: report.get(key) for key in ('error', 'episode', 'scene_iteration_hz_median', 'live_frames_per_s')},
+            indent=2,
+        )
+    )
     print(f'report: {args.out / "report.json"}')
     return 1 if 'error' in report else 0
 

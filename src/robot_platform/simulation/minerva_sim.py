@@ -195,10 +195,28 @@ class ModelPose:
             for e in range(model.neq)
             if model.eq_type[e] == mujoco.mjtEq.mjEQ_JOINT
         ]
+        # The rows by array: each qpos is offset + scale * q, the same two roundings as one row at a time. Only when no
+        # two rows write one address (array assignment does not promise which of two would win).
+        addresses = [row[0] for row in self.rows]
+        self._arrays = None
+        if self.rows and len(set(addresses)) == len(addresses):
+            import numpy as np
+
+            self._np = np
+            self._arrays = (
+                np.array(addresses, dtype=int),
+                np.array([row[1] for row in self.rows], dtype=int),
+                np.array([row[2] for row in self.rows], dtype=float),
+                np.array([row[3] for row in self.rows], dtype=float),
+            )
 
     def apply(self, data, q):
-        for address, i, scale, offset in self.rows:
-            data.qpos[address] = offset + scale * q[i]
+        if self._arrays is not None:
+            addresses, index, scale, offset = self._arrays
+            data.qpos[addresses] = offset + scale * self._np.asarray(q, dtype=float)[index]
+        else:
+            for address, i, scale, offset in self.rows:
+                data.qpos[address] = offset + scale * q[i]
         for follower, source, a0, a1 in self.mimic:
             data.qpos[follower] = a0 + a1 * data.qpos[source]
         self._mujoco.mj_kinematics(self.model, data)

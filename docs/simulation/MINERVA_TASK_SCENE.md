@@ -44,7 +44,7 @@ A pickup requires force-bearing contacts on both opposing fingers of one gripper
 - `snapshot()`: cached task outcome, a bounded recent event tail (the complete history remains in the episode), capability manifest, capture readiness, camera timestamps, recording state and sticky failure information.
 - `close()`: ends the scene. An unfinished recording is aborted, never published as complete.
 
-The scene uses 0.5 ms contact steps and interpolates the latest robot pose over its measured source-time interval, preserving substep rounding remainder. Source gaps over 250 ms abort the scene/capture; readiness expires after 250 ms without source progress. These are provisional capture-quality bounds, not validated robot timing limits. Every interpolated moving substep is checked for forbidden penetration of the table or bucket, and of one arm into the other. Rotated world AABBs conservatively remove separated geometry pairs before the unchanged signed-distance test. They are compared body against body first, since a body's bounds hold all of its geoms', then geom against geom. A pair whose two geometry poses are exactly unchanged reuses the previous result; reset clears this cache. This is a sampled visual/object simulation, not a replay of every 400 Hz receiver tick. Capture stores both source receiver time and scene time. Each camera job freezes the exact MuJoCo state, paired receiver coordinates, source/scene timestamps and task state together. Physics continues while that job renders. Only one job may be pending; its 250 ms deadline is checked independently of worker heartbeat. Stop drains it before finalizing, and a newly forbidden contact or dropped cube aborts active capture even if rendering still holds an earlier valid snapshot; reset is refused while an episode owns a pending frame. Camera frames are rendered from that frozen state, with explicit synthetic camera timestamps. The configured record rate is a target: achieved rate comes from stored timestamps and may be lower. Camera/physics source gaps still enforce the 250 ms bound; no backlog is compressed into shorter simulated time. Worker EOF, timeout or death fails capture closed, and native worker stderr is retained in the run directory. Head and wrist camera views are synthetic viewpoints rather than calibrated physical camera extrinsics.
+The scene uses 0.5 ms contact steps and interpolates the latest robot pose over its measured source-time interval, preserving substep rounding remainder. Source gaps over 250 ms abort the scene/capture; readiness expires after 250 ms without source progress. These are provisional capture-quality bounds, not validated robot timing limits. Every interpolated moving substep is checked for forbidden penetration of the table or bucket, and of one arm into the other. Rotated world AABBs conservatively remove separated geometry pairs before the unchanged signed-distance test. They are compared body against body first, since a body's bounds hold all of its geoms', then geom against geom. A pair whose two geometry poses are exactly unchanged reuses the previous result; reset clears this cache. While every robot body stays inside bounds 1 cm larger than its own that the same comparisons found clear of the table, the bucket and the other arm, the cull would find nothing and is not run; with posed grippers an update's steps are worked out ahead ([Keeping real time again](#keeping-real-time-again-2026-12-08)). Neither changes a value any step takes. This is a sampled visual/object simulation, not a replay of every 400 Hz receiver tick. Capture stores both source receiver time and scene time. Each camera job freezes the exact MuJoCo state, paired receiver coordinates, source/scene timestamps and task state together. Physics continues while that job renders. Only one job may be pending; its 250 ms deadline is checked independently of worker heartbeat. Stop drains it before finalizing, and a newly forbidden contact or dropped cube aborts active capture even if rendering still holds an earlier valid snapshot; reset is refused while an episode owns a pending frame. Camera frames are rendered from that frozen state, with explicit synthetic camera timestamps. The configured record rate is a target: achieved rate comes from stored timestamps and may be lower. Camera/physics source gaps still enforce the 250 ms bound; no backlog is compressed into shorter simulated time. Worker EOF, timeout or death fails capture closed, and native worker stderr is retained in the run directory. Head and wrist camera views are synthetic viewpoints rather than calibrated physical camera extrinsics.
 
 `TaskSceneView(..., live={role: endpoint})` also publishes the cameras' live pictures for Helm's camera view
 (`simulation/live_cameras.py`). `helm --sim` gives the endpoints: loopback ports it picks at start-up, never the
@@ -92,5 +92,47 @@ The required `tests/contract/test_task_receiver_capture.py` also runs the actual
 
 
 A Windows developer-workstation probe (2026-10-16) used the production startup order (DISABLED render warmup, then initialize/enable/teleop), continuous `perf_counter`, the existing responsive scheduling hints, the actual native receiver, current verified calibration bindings, and small scripted waveforms on all 14 leader channels. With an unrelated full-CAD browser renderer stopped, the default visible `collision_proxy` scene completed 30.26 seconds of recording: 237 head/right-wrist frames at 320×240, 29.92 seconds of source coverage, 7.89 Hz achieved, and 210 ms maximum frame gap. Across 4,201 controller cycles, the maximum callback duration was 15.78 ms and p95 was 4.85 ms; no receiver or capture fault occurred. The unchanged command and source-gap limits were enforced. This is a local timing result, not a 20 Hz claim or hardware/leader-USB qualification. Earlier runs with the additional browser CAD renderer active exceeded the source-gap bound and correctly left only partial episodes. These observations are consistent with GPU contention; they do not establish performance under arbitrary workstation load.
+
+### Keeping real time again (2026-12-08)
+
+The scene changes of 2026-10-17 made each physics step cost more than it simulates. They brought the measured
+workcell, driven grippers, the fingers' paddle slices and the arm-to-arm audit, and no wall-clock run was recorded
+after them. Those changes stopped `helm --sim` from recording.
+
+**On `455b501`:** `scripts/sim/helm_sim_timing.py` (this probe, committed; the measured workcell, direct profile,
+30 s) ran on a Ryzen 5 3600X with Windows 11. The scene iterated at about 4 Hz, each iteration integrating 0.24 s.
+About 5 s into the recording it stopped on `source interval 0.360000s outside (0, 0.25]s`, and the recording
+failed.
+
+`scripts/sim/scene_step_cost.py` isolates the scene: the frozen contact path, or small moves from hanging through
+`helm --sim`'s own joint map (`--motion hang`). It found:
+
+- **The cost.** In free space each 0.5 ms step took 434 µs. Every one of its 20,033 audits found nothing, at
+  about 120 µs each.
+- **The fix.** Two changes, with every other step trimmed of work whose result was already known (table and bucket
+  bounds, workcell constants, contact names built only for a snapshot):
+  - **The audit's shortcut.** While every robot body stays inside bounds 1 cm larger than its own that the cull's
+    own comparisons found clear of the table, the bucket and the other arm, the cull would find nothing, and it
+    is not run (`CLEAR_GROWTH_M`, `_clear_of_everything`).
+  - **Posed steps worked out ahead.** With posed grippers (`helm --sim`), where the robot's geoms are at each step
+    does not depend on the physics, so an update works every step's pose, surface velocities and the audit's
+    bounds out first, as arrays (`_posed_steps_ahead`). Driven grippers keep the step-at-a-time loop.
+- **The proof.** Every physics step's inputs (the posed robot and every geom's surface velocity) and results
+  (qpos, qvel) match `455b501` bit for bit on all three runs (69,033 steps, `scene_step_cost.py record
+  --substeps`, then `compare`), with the same events and invalid contacts.
+- **The result.** The free-space step costs 178 µs, 2.8 times faster than real time against 1.15 before; the
+  contact path costs about 680 µs against about 900.
+
+**Through `helm --sim` on the same machine** (`helm_sim_timing.py`), the scene iterated at a median 25 Hz with at most
+50 ms integrated per iteration:
+
+| Run | Frames | Achieved | Largest frame gap | Faults |
+| --- | --- | --- | --- | --- |
+| 30 s recording | 487 | 16.2 Hz | 100 ms | none |
+| The same, with Helm's camera relay watching all three cameras (`--watch`) | 488 | 16.2 Hz | 90 ms | none |
+
+In the watched run the relay delivered 6 frames a second per camera. These are local timing records under this
+machine's load, not a real-time qualification. Contact-heavy moves (a grasp at the table) still take the audit's
+full cull, and are slower than the free-space figure.
 
 That diagnostic episode is labelled `scripted_fixture`, moves all 14 arm axes (the neck stays at zero), has 236 valid nonterminal actions and a masked terminal row, and remains ineligible for demonstration ingestion or sim-to-real promotion. It does not execute the pickup/handoff task. The separate frozen contact trajectory proves the object-contact outcome; neither test substitutes for a complete leader-operated task demonstration.
