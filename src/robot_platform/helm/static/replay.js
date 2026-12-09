@@ -198,15 +198,23 @@ export function formatSeconds(seconds) {
   return `${minutes}:${(seconds - minutes * 60).toFixed(1).padStart(4, '0')}`;
 }
 
-// 'live-20261021T004507Z' -> a Date, or null.
+// A session's time from its name: the robot's 'live-20261021T004507Z', the simulation's 'sim-…' or a bare
+// '20261021T004507Z' -> a Date; a generated run's own folder name -> null.
 export function sessionDate(session) {
-  const match = /^live-(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/.exec(session || '');
+  const match = /^(?:live-|sim-)?(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/.exec(session || '');
   if (!match) return null;
   const [, y, mo, d, h, mi, s] = match.map(Number);
   return new Date(Date.UTC(y, mo - 1, d, h, mi, s));
 }
 
-// Episodes grouped by session, newest session first; within one, numbered in recording order.
+// Where an episode came from (helm.episode_worker's data_source and collection_mode): '' for the robot's.
+export function episodeOrigin(episode) {
+  if (episode?.data_source !== 'simulation') return '';
+  return episode.collection_mode ? 'Generated' : 'Simulated in Helm';
+}
+
+// Episodes grouped by session, newest session first (by the time its name gives, else its newest episode's), the
+// robot's, the simulation's and generated runs together; within one, numbered in recording order.
 export function groupEpisodes(episodes) {
   const sessions = new Map();
   for (const episode of episodes || []) {
@@ -214,13 +222,16 @@ export function groupEpisodes(episodes) {
     sessions.get(episode.session).push(episode);
   }
   return [...sessions.entries()]
-    .sort(([a], [b]) => (a < b ? 1 : a > b ? -1 : 0))
     .map(([session, list]) => {
       const ordered = [...list]
         .sort((a, b) => a.modified - b.modified)
         .map((episode, i) => ({ ...episode, number: i + 1 }));
-      return { session, date: sessionDate(session), episodes: ordered.reverse() };
-    });
+      const date = sessionDate(session);
+      const when = date ? date.getTime() / 1000 : Math.max(...list.map((episode) => episode.modified ?? 0));
+      return { session, date, origin: episodeOrigin(ordered[0]), when, episodes: ordered.reverse() };
+    })
+    .sort((a, b) => b.when - a.when || (a.session < b.session ? 1 : a.session > b.session ? -1 : 0))
+    .map(({ when, ...group }) => group);
 }
 
 // An episode's training verdict: 'keep', 'discard', or null (not reviewed, or cleared).
@@ -606,7 +617,11 @@ export class ReplayView {
     e.liveReceiver.textContent = receiverLabel(this.teleop, this.mode);
     e.liveReceiver.dataset.live = String(live);
     e.liveStart.disabled = !!reason;
-    e.liveStart.textContent = live ? 'Replay LIVE on Minerva' : 'Replay on Minerva';
+    e.liveStart.textContent = live
+      ? 'Replay LIVE on Minerva'
+      : this.mode === 'simulation'
+        ? 'Replay on simulated Minerva'
+        : 'Replay on Minerva';
     e.liveStatus.textContent = reason;
   }
 
@@ -656,9 +671,10 @@ export class ReplayView {
       if (!shown.length) continue;
       const heading = this.doc.createElement('div');
       heading.className = 'replay-session';
-      heading.textContent = group.date
+      const when = group.date
         ? group.date.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })
         : group.session;
+      heading.textContent = group.origin ? `${group.origin} · ${when}` : when;
       this.e.list.append(heading);
       for (const episode of shown) {
         const button = this.doc.createElement('button');

@@ -88,8 +88,10 @@ def main(argv=None):
     parser.add_argument(
         '--episodes',
         type=Path,
-        help="Replay episodes from this local directory (live-*/episodes/*.hdf5) instead of Minerva's "
-        'Jetson; a live replay with the loop on this PC reads them here too',
+        action='append',
+        help="Replay episodes from this local directory instead of Minerva's Jetson (its live-*/episodes/*.hdf5, or "
+        "a generated run's folder); give it again for more. A live replay with the loop on this PC reads them here "
+        "too. With --sim, Replay also lists the simulation's own recordings",
     )
     parser.add_argument(
         '--on-robot',
@@ -202,6 +204,8 @@ def main(argv=None):
                 ),
             )
         teleop = leaders = tune = bridge = live = None
+        # Replay's folders on this PC: the simulation's own recordings (TeleopSession.sim_directory), then --episodes.
+        episode_roots = [*([Path(args.runs) / (session.asset_id + '-sim')] if args.sim else []), *(args.episodes or [])]
         if args.on_robot:
             # The leader arms stay on the operator PC: its GELLO bridge joins Helm here (helm.bridge).
             from .bridge import BridgeHub
@@ -250,7 +254,7 @@ def main(argv=None):
                 target='pc' if args.sim else 'jetson' if args.on_robot else args.loop,
                 simulation=simulation,
                 capture_profile=args.capture_profile,
-                episodes=args.episodes,
+                episodes=episode_roots,
                 bridge=bridge,
             )
             if not args.sim:
@@ -341,10 +345,8 @@ def main(argv=None):
         from .episodes import EpisodeLibrary, local_transport, robot_transport
 
         episodes = (
-            EpisodeLibrary(local_transport(args.episodes))
-            if args.episodes
-            else None
-            if args.sim
+            EpisodeLibrary(local_transport(episode_roots))
+            if episode_roots
             else EpisodeLibrary(robot_transport(session.profile_path, lambda: session.address))
         )
         # Minerva's UPS: the battery pill and banner, and Helm's part in a low-battery shutdown (helm.ups).

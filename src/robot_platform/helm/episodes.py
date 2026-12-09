@@ -99,12 +99,14 @@ class _Connection:
             pass
 
 
-def local_transport(root, *, python=sys.executable):
-    """A worker on this computer, reading `root`; it keeps this computer's CPU affinity and priority."""
+def local_transport(roots, *, python=sys.executable):
+    """A worker on this computer, reading `roots` (a folder or several: helm.episode_worker.sessions); it keeps this
+    computer's CPU affinity and priority."""
+    roots = [roots] if isinstance(roots, (str, Path)) else list(roots)
 
     def open_connection():
         process = subprocess.Popen(
-            [python, '-u', str(WORKER), '--root', str(root), '--no-background'],
+            [python, '-u', str(WORKER), *(arg for root in roots for arg in ('--root', str(root))), '--no-background'],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,

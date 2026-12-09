@@ -90,6 +90,23 @@ of two ways:
 The gate's tests cover logging in, taking control and the headset dragging the simulated arms. Neither way has been
 tried on a Quest against the simulation.
 
+### Replaying simulated and generated runs
+
+Helm's **Replay** tab lists the simulation's own recordings (`<runs>/minerva-production-01-sim/sim-<UTC>/`) and any
+folder given with `--episodes` (repeat it for more): a folder of sessions such as a copy of the robot's `live-<UTC>`
+folders, or a generated run's own folder (`python -m robot_platform.evaluation generate --out <folder>`). Each
+session's heading says where it came from: **Simulated in Helm**, **Generated**, or nothing for the robot's. Keep and
+Discard write their line beside the episode, as on the robot.
+
+```powershell
+.venv-dev/Scripts/python.exe -m robot_platform helm --profile config/devices/minerva-joint-calibration.json --teleop config/devices/minerva-teleop-direct.json --sim --episodes build/generated/bench-v1
+```
+
+**Replay on simulated Minerva** drives the simulated arms with the chosen episode, as [Replay on the
+arms](../operator/LIVE_REPLAY.md) drives the robot's. Two folders of one name (two generated runs both called
+`bench-v1`, say) are refused, because an episode's name would not say which it is: rename one. A replay opens no task
+scene, so the camera views stay empty while it runs.
+
 ### What it does
 
 Helm derives the receiver for the simulation exactly as it does for the real arms: limits, gains, feed-forward and

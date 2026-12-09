@@ -39,11 +39,11 @@ class Clock:
         return self.now
 
 
-def write_episode(root, names, home, *, seconds=1.5, hz=15.0):
+def write_episode(root, names, home, *, seconds=1.5, hz=15.0, session=SESSION):
     """Each moving joint sways out from its reference and back over the episode; the others, and the neck, hold."""
     roster = (*names, 'head_pan', 'head_tilt')  # An episode records the whole robot; a replay drives the arms by name.
     writer = TaskEpisodeWriter(
-        root / SESSION / 'episodes', roster, {'data_source': 'real', 'camera_roles': ['head']}, hz=hz, max_pending=64
+        root / session / 'episodes', roster, {'data_source': 'real', 'camera_roles': ['head']}, hz=hz, max_pending=64
     )
     for i in range(int(seconds * hz) + 1):
         t = i / hz
@@ -59,7 +59,7 @@ def write_episode(root, names, home, *, seconds=1.5, hz=15.0):
             authority='human',
         )
     path = Path(writer.finish())
-    return f'{SESSION}/{path.name[: -len(".hdf5")]}'
+    return f'{session}/{path.name[: -len(".hdf5")]}'
 
 
 # The guarded profile, and the direct profile with Motor tuning that Minerva's terminal runs (its lifecycle takes
@@ -174,3 +174,16 @@ def test_engage_after_the_end_replays_from_the_start_and_a_replay_is_never_recor
     finally:
         core.task_capture = None
     run(core, clock, 'X', until=lambda c: state(c) == 'DISABLED')  # Return lowers the arms as in teleop.
+
+
+def test_a_replay_reads_its_episode_from_whichever_of_helms_folders_holds_it(replay, tmp_path):
+    """helm --sim gives the loop several folders (the simulation's own recordings, then --episodes): the episode is
+    read from the one holding it, here a generated run's own folder."""
+    episode = write_episode(tmp_path, replay.names, replay.home, seconds=1.0, session='bench-3')
+    before = replay.core.source_spec
+    try:
+        replay.core.source_spec = dict(before, root=[str(tmp_path / 'sim'), str(tmp_path / 'bench-3')], episode=episode)
+        source = replay.core._open_source(replay.names)
+        assert source.duration == pytest.approx(1.0) and len(source.times) == 16
+    finally:
+        replay.core.source_spec = before

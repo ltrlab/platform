@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {
   ReplayModel,
+  episodeOrigin,
   formatSeconds,
   groupEpisodes,
   replayTelemetry,
@@ -92,6 +93,23 @@ assert.equal(formatSeconds(64.45), '1:04.5');
 assert.equal(formatSeconds(NaN), '—');
 assert.equal(sessionDate('live-20261021T004507Z').toISOString(), '2026-10-21T00:45:07.000Z');
 assert.equal(sessionDate('tune-20261021T004507Z'), null);
+// Helm's simulation (sim-<UTC>), a bare UTC folder, and a generated run's own folder name.
+assert.equal(sessionDate('sim-20261208T201500Z').toISOString(), '2026-12-08T20:15:00.000Z');
+assert.equal(sessionDate('20261208T201500Z').toISOString(), '2026-12-08T20:15:00.000Z');
+assert.equal(sessionDate('bench-120'), null);
+assert.equal(episodeOrigin({ data_source: 'real' }), '');
+assert.equal(episodeOrigin({ data_source: 'simulation' }), 'Simulated in Helm');
+assert.equal(episodeOrigin({ data_source: 'simulation', collection_mode: 'scripted_demonstrator' }), 'Generated');
+assert.deepEqual(
+  groupEpisodes([
+    { id: 'bench-120/a', session: 'bench-120', modified: 1, data_source: 'simulation', collection_mode: 'x' },
+    { id: 'sim-20261208T201500Z/b', session: 'sim-20261208T201500Z', modified: 2, data_source: 'simulation' },
+  ]).map((group) => [group.session, group.origin]),
+  [
+    ['sim-20261208T201500Z', 'Simulated in Helm'],
+    ['bench-120', 'Generated'],
+  ],
+);
 
 // Sessions newest first; episodes numbered in recording order, listed newest first.
 const groups = groupEpisodes([

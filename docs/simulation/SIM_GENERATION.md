@@ -1,10 +1,15 @@
 # Generated demonstrations
 
-`python -m robot_platform.evaluation generate` records the episodes a demonstrator completes in simulation. They use the same format, joints, cameras and clocks as a real capture (format 9, [EPISODE_FORMAT.md](../data/EPISODE_FORMAT.md)), for sim + real co-training. The simulation has no neck: the head's two axes are recorded at the neck's zero (`task_scene.SIMULATED_HEAD`, `with_fixed_head`), with no head effort, velocity or pose sample (NaN, masked); the arms' 14 axes carry the simulated receiver's measurements and efforts. **Status: working; the generated sets are pipeline proofs, not robot data.**
+`python -m robot_platform.evaluation generate` records the episodes a demonstrator completes in simulation. They use the same format, joints, cameras and clocks as a real capture (format 9, [EPISODE_FORMAT.md](../data/EPISODE_FORMAT.md)), for sim + real co-training. Generation runs without the simulated neck (Helm `--sim` has one): the head's two axes are recorded at the neck's zero (`task_scene.SIMULATED_HEAD`, `with_fixed_head`), with no head effort, velocity or pose sample (NaN, masked); the arms' 14 axes carry the simulated receiver's measurements and efforts. **Status: working; the generated sets are pipeline proofs, not robot data.**
 
 ```powershell
 .venv-dev/Scripts/python.exe -m robot_platform.evaluation generate --episodes 50 --workcell config/devices/simulation/minerva-production-01-workcell.json --out build/generated/bench-v1
 ```
+
+To watch a run's episodes, with their cameras and joints, open its folder in Helm's Replay (`helm --sim --episodes
+build/generated/bench-v1`, [SIMULATE.md](../getting-started/SIMULATE.md#replaying-simulated-and-generated-runs)). Give
+`--workcell` as above: without it, the demonstrator could not plan the default layout's first reach on 2026-12-08 (on
+`main` too), and every attempt ended `source_gap_or_abort`.
 
 ## What it does
 

@@ -1091,8 +1091,8 @@ class TeleopCore:
         from robot_platform.teleop.episode_source import EpisodeSource
 
         spec = self.source_spec
-        root = Path(spec.get('root') or Path.home() / 'minerva' / 'evidence').expanduser().resolve()
-        path = resolve_episode(root, spec['episode'])
+        roots = spec.get('root') or Path.home() / 'minerva' / 'evidence'  # One folder or several.
+        path = resolve_episode(roots, spec['episode'])
         source = EpisodeSource.load(path, names, speed=spec['speed'], episode=spec['episode'])
         self._event(
             'replay', episode=spec['episode'], speed=spec['speed'], duration_s=source.duration, frames=len(source.times)
@@ -2800,9 +2800,10 @@ class TeleopSession:
         self.helm, self.leaders = helm, leaders  # leaders: the Leaders workspace holding saved ranges.
         # Helm on Minerva (helm.bridge.BridgeHub): the operator PC's GELLO bridge serves each session's leader link.
         self.bridge = bridge
-        # Helm's --episodes: a local copy of the recordings, where a replay on this PC reads its episode. A loop on
-        # the robot reads the robot's own.
-        self.episodes_root = Path(episodes).resolve() if episodes is not None else None
+        # Helm's --episodes (and with --sim the simulation's own recordings): local folders of recordings, where a
+        # replay on this PC reads its episode (helm.episode_worker.sessions). A loop on the robot reads the robot's.
+        episodes = [episodes] if isinstance(episodes, (str, Path)) else list(episodes or [])
+        self.episodes_roots = [Path(root).resolve() for root in episodes] or None
         self.profile_path = Path(profile_path).resolve()
         self.profile = load_profile(self.profile_path)
         self.routes_path = routes_path(runs, helm.asset_id)
@@ -3183,7 +3184,7 @@ class TeleopSession:
                 source is not None
                 and source['kind'] == 'episode'
                 and self.target == 'pc'
-                and self.episodes_root is None
+                and self.episodes_roots is None
             ):
                 raise ValueError(
                     'A replay on this PC reads its episode from a local copy (start Helm with '
@@ -3203,7 +3204,9 @@ class TeleopSession:
                 bundle.pop('task_capture', None)  # Nothing is recorded: the arms are not in the session.
             if source is not None and source['kind'] == 'episode':
                 # The episode on this PC from Helm's --episodes; on the robot from its own recordings.
-                bundle['source'] = dict(source, root=str(self.episodes_root) if local and self.episodes_root else None)
+                bundle['source'] = dict(
+                    source, root=[str(root) for root in self.episodes_roots] if local and self.episodes_roots else None
+                )
                 bundle.pop('task_capture', None)  # A replay is never recorded: no capture process.
             elif source is not None:
                 bundle['source'] = dict(source)

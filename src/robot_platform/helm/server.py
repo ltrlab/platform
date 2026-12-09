@@ -312,7 +312,9 @@ def create_app(
                 '/api/helm/control/release',
                 '/api/helm/logout',
             }
-            if request.path not in allowed:
+            # Replay's Keep or Discard: a line beside the episode on this PC (helm.episode_worker), no robot in it.
+            review = request.path.startswith('/api/helm/episodes/') and request.path.endswith('/review')
+            if request.path not in allowed and not review:
                 raise ValueError('Simulation mode cannot operate or calibrate the physical robot')
             if request.path.endswith('/teleop/target') and payload.get('target') != 'pc':
                 raise ValueError('Simulation mode runs on this PC only')
