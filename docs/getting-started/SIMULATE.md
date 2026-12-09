@@ -70,6 +70,24 @@ so the browser draws no 3D itself and takes no GPU from the simulation.
 - **Its cost.** On the development PC, 30 s recordings with all three cameras and the overview watched recorded at
   14.5–15.1 Hz with at most 110 ms between frames, against 16.2 Hz without the overview.
 
+### The headset with the simulation
+
+A Quest drives the simulated arms the way it drives the robot's ([Head and headset](../operator/HELM_MANUAL.md#head-and-headset)):
+start a session from the headset's page, and grab and drag the arms with the controllers. Its wrist pictures and
+mirror are the simulated cameras. The simulation has no neck yet, so turning the headset moves no camera. The remote
+video link (WebRTC) stays off in simulation. The headset's page (`/xr`) needs a secure page, which the Quest gets one
+of two ways:
+
+- **USB cable (recommended).** Helm stays on this PC's loopback, and nobody else can reach it. On the PC run
+  `adb reverse tcp:8760 tcp:8760`, then open `http://localhost:8760/xr` in the Quest's browser. A page on `localhost`
+  counts as secure.
+- **Wi-Fi.** Start Helm with `--host <this PC's LAN address> --access <access file> --tls-cert <cert> --tls-key <key>`
+  and open `https://<that address>:8760/xr`, then log in and take control, as on the robot. The certificate can be a
+  self-signed one (`python/web/cert.py`); the Quest asks once to trust it.
+
+The gate's tests cover logging in, taking control and the headset dragging the simulated arms. Neither way has been
+tried on a Quest against the simulation.
+
 ### What it does
 
 Helm derives the receiver for the simulation exactly as it does for the real arms: limits, gains, feed-forward and

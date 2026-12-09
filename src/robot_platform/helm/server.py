@@ -307,6 +307,10 @@ def create_app(
                 '/api/helm/xr/zero',
                 '/api/helm/xr/preview',
                 '/api/helm/sim/view',
+                # Who holds Helm (with --access, a headset or a tablet logs in and takes control): no robot in it.
+                '/api/helm/control/claim',
+                '/api/helm/control/release',
+                '/api/helm/logout',
             }
             if request.path not in allowed:
                 raise ValueError('Simulation mode cannot operate or calibrate the physical robot')
