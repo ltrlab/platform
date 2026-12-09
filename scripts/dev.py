@@ -160,6 +160,7 @@ CORE = [
     'tests/unit/test_task_scene_speed.py',
     'tests/unit/test_sim_neck.py',
     'tests/contract/test_helm_sim_neck.py',
+    'tests/contract/test_helm_sim_policy.py',
     'tests/unit/test_sim_live_cameras.py',
     'tests/unit/test_workcell.py',
     'tests/unit/test_task_scene_grippers.py',

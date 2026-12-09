@@ -861,6 +861,9 @@ class TeleopCore:
             harness = self.open_simulation(derived, model, reference)
             self._closers.append(harness.close)
             self.task_capture = getattr(harness, 'task_view', None)
+            if hasattr(harness, 'capture_label'):
+                # The scene records who drives each frame and the lifecycle state, as the robot's capture does.
+                harness.capture_label = self._capture_label
             self._start_recording(harness, derived['config'])
             actuators = getattr(harness, 'actuators', None)
             self._event('simulation', nominal=harness.nominal, **({'actuators': actuators} if actuators else {}))
@@ -1449,6 +1452,9 @@ class TeleopCore:
     def task_action(self, action):
         if action == 'start_record' and self._source_kind == 'episode':
             raise ValueError('A replay is not recorded: a replayed episode is not a human demonstration')
+        if action == 'start_record' and self._source_kind == 'headset':
+            # As on the robot, which opens no capture for one (TeleopSession.start); the simulation's scene would.
+            raise ValueError('A headset session is not recorded yet')
         if (
             action == 'start_record'
             and self._source_kind == 'policy'
@@ -2920,6 +2926,24 @@ class TeleopSession:
             'head': self._head_bundle(),
         }
 
+    def _policy_cameras(self, local):
+        """The cameras a policy session reads (teleop.policy_worker.CaptureCameras), or None: on the robot the camera
+        nodes of the capture profile (--capture-profile); in simulation the simulated cameras, read the robot's way: the
+        capture profile's rate, bounds, roles and size (the robot's own profile without --capture-profile) on the
+        simulation's endpoints. They draw once the task is set up, which opens the scene."""
+        from .task_capture import validate_config
+
+        if not local and self.capture_profile is not None:
+            return validate_config(json.loads(self.capture_profile.read_text(encoding='utf-8')))
+        live = (self.simulation or {}).get('live')
+        if not live:
+            return None
+        from robot_platform.ops.release import ROOT
+        from robot_platform.simulation.live_cameras import capture_profile
+
+        profile = Path(self.capture_profile or ROOT / 'config/devices/minerva-task-capture.json')
+        return validate_config(capture_profile(json.loads(profile.read_text(encoding='utf-8')), live))
+
     def _head_bundle(self):
         """The head's files for this session (helm.head_teleop), or None: a virtual session always has a head (its
         nominal reference and limits until it is set up); a live one only once it is set up, its shoulder clearance
@@ -3211,15 +3235,13 @@ class TeleopSession:
             elif source is not None:
                 bundle['source'] = dict(source)
                 if source['kind'] == 'headset' or self.receiver != {'mode': 'live', 'arm': 'both'}:
-                    # A rollout is recorded on both live arms only, its frames labelled policy or correction; the
-                    # cameras feed the policy beside the capture. A headset session is not recorded yet.
+                    # On the robot a rollout is recorded on both live arms only, its frames labelled policy or
+                    # correction; the cameras feed the policy beside the capture. In simulation the scene records it,
+                    # labelled the same way. A headset session is not recorded yet.
                     bundle.pop('task_capture', None)
-                if source['kind'] == 'policy' and not local and self.capture_profile is not None:
-                    from .task_capture import validate_config
-
-                    bundle['policy_cameras'] = validate_config(
-                        json.loads(self.capture_profile.read_text(encoding='utf-8'))
-                    )
+                cameras = self._policy_cameras(local) if source['kind'] == 'policy' else None
+                if cameras is not None:
+                    bundle['policy_cameras'] = cameras
             if local:
                 context = multiprocessing.get_context('spawn')
                 # One-way pipes: commands to the loop, state back from it.

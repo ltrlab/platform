@@ -11,6 +11,8 @@ from robot_platform.data.capture_process import ProcessCapture, _read, _write
 class TaskSceneView(ProcessCapture):
     """Scene-specific constructor over the shared bounded capture process mailbox."""
 
+    labels = True  # Its frames record who drove them, as _ThreadTaskSceneView's do.
+
     def __init__(
         self,
         scene,
@@ -79,8 +81,9 @@ class TaskSceneView(ProcessCapture):
                 self._record_intent = False
             raise
 
-    def show(self, q, qcmd=None, source_time=None, authority='human', command_valid=True, head=None):
-        """`head`: the virtual head's reading paired with this sample (helm.head_teleop.HeadTeleop.sample), or None."""
+    def show(self, q, qcmd=None, source_time=None, authority='human', command_valid=True, head=None, lifecycle=None):
+        """`head`: the virtual head's reading paired with this sample (helm.head_teleop.HeadTeleop.sample), or None;
+        `authority` and `lifecycle`: who drives it and the lifecycle state, recorded with its frames."""
         with self._lock:
             command = self._state.get('last_command') or {}
             if (command.get('action') == 'stop_record' and command.get('state') == 'complete') or (
@@ -92,7 +95,15 @@ class TaskSceneView(ProcessCapture):
             self.abort('receiver lost valid armed commands during recording')
             return
         self.submit(
-            (tuple(q), None if qcmd is None else tuple(qcmd), source_time, str(authority), command_valid is True, head),
+            (
+                tuple(q),
+                None if qcmd is None else tuple(qcmd),
+                source_time,
+                str(authority),
+                command_valid is True,
+                head,
+                lifecycle,
+            ),
             source_time=source_time,
         )
 

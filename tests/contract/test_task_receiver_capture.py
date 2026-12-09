@@ -157,9 +157,9 @@ def test_receiver_rows_and_two_real_rendered_cameras_form_one_episode_and_worker
             time.sleep(0.02)
 
         class PairedView:
-            def show(self, q, qcmd=None, source_time=None, authority='human', command_valid=True):
+            def show(self, q, qcmd=None, source_time=None, authority='human', command_valid=True, **more):
                 paired[source_time] = (np.asarray(q, np.float32), np.asarray(qcmd, np.float32))
-                view.show(q, qcmd, source_time, authority, command_valid)
+                view.show(q, qcmd, source_time, authority, command_valid, **more)  # The head and the labels too.
 
             def close(self):
                 view.close()

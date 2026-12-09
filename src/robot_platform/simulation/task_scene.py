@@ -1759,6 +1759,10 @@ class SourceTimeline:
 class _ThreadTaskSceneView:
     """Latest-sample mailbox; all scene, renderer and episode work runs off control thread."""
 
+    # Its frames record who drove them (show's authority and lifecycle), as the robot's capture labels its own
+    # (helm.teleop.TeleopCore.task_action): a policy rollout may be recorded.
+    labels = True
+
     def __init__(
         self,
         scene,
@@ -1820,7 +1824,7 @@ class _ThreadTaskSceneView:
         self._thread = threading.Thread(target=self._run, daemon=True, name='minerva-task-scene')
         self._thread.start()
 
-    def show(self, q, qcmd=None, source_time=None, authority='human', command_valid=True, head=None):
+    def show(self, q, qcmd=None, source_time=None, authority='human', command_valid=True, head=None, lifecycle=None):
         sample = (
             tuple(q),
             None if qcmd is None else tuple(qcmd),
@@ -1828,6 +1832,7 @@ class _ThreadTaskSceneView:
             str(authority),
             command_valid is True,
             head,  # The virtual head's reading (helm.head_teleop.HeadTeleop.sample) with this sample, or None.
+            lifecycle,  # The lifecycle state (helm.teleop._capture_label), recorded in its frames' task state.
         )
         with self._lock:
             if self._latest is None or source_time != self._latest[2]:
@@ -2024,7 +2029,12 @@ class _ThreadTaskSceneView:
                                     qcmd=sample[1],
                                     source_time=sample[2],
                                     scene_time=float(scene.data.time),
-                                    task_state=dict(scene.snapshot(), timing=timing, command_valid=sample[4]),
+                                    task_state=dict(
+                                        scene.snapshot(),
+                                        timing=timing,
+                                        command_valid=sample[4],
+                                        **({'lifecycle': sample[6]} if sample[6] is not None else {}),
+                                    ),
                                     authority=sample[3],
                                     **(
                                         {'head': sample[5], 'head_pose': scene.head_camera_pose()}

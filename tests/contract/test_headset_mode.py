@@ -280,3 +280,6 @@ def test_the_headset_drags_the_simulated_arms_as_it_drags_the_robots(simulated_h
     run(core, clock, seconds=1.5, hands=lambda t: {'left': hand(raised(min(1.0, (t - t0) / 0.5)))})
     # The gripped hand moved 6 cm up and 6 cm ahead: so did the simulated tool, within its tracking.
     np.testing.assert_allclose(tool(core, worker, 'left') - start, (0.0, -0.06, 0.06), atol=0.01)
+    # As on the robot, a headset session is not recorded, though a simulation's scene could record it.
+    with pytest.raises(ValueError, match='headset session is not recorded'):
+        core.task_action('start_record')

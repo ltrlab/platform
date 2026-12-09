@@ -273,6 +273,9 @@ class SimulatedReceiver(PlantReceiver):
         # The virtual head's latest reading (helm.head_teleop.HeadTeleop.sample), for a task scene with a neck: set by
         # the session once its head is built; None draws and records the head at its zero, as before.
         self.head_sample = None
+        # Who drives the frames now and the lifecycle state ({'authority', 'lifecycle'}: helm.teleop._capture_label),
+        # recorded with each, as the robot's capture records them; set by the session. None records them as human.
+        self.capture_label = None
         if self.task_view is not None:
             view.show(plant.q, command_valid=False)
         elif view is not None:
@@ -293,10 +296,15 @@ class SimulatedReceiver(PlantReceiver):
                         and (self.last.get('status') or {}).get('state') in ('holding', 'executing')
                     ),
                     **({'head': self.head_sample()} if self.head_sample is not None else {}),
+                    **(self._label() if self.capture_label is not None else {}),
                 )
         elif self.view is not None:
             self.view.show(self.plant.q)
         return reply
+
+    def _label(self):
+        label = self.capture_label()
+        return {'authority': label.get('authority', 'human'), 'lifecycle': label.get('lifecycle')}
 
     def close(self):
         try:

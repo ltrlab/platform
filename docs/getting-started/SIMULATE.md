@@ -107,6 +107,10 @@ arms](../operator/LIVE_REPLAY.md) drives the robot's. Two folders of one name (t
 `bench-v1`, say) are refused, because an episode's name would not say which it is: rename one. A replay opens no task
 scene, so the camera views stay empty while it runs.
 
+**Policy mode** runs against the simulation too: a policy reads the simulated cameras the robot's way, and its rollout
+records with each frame labelled `policy` or `correction` ([Policy mode, in
+simulation](../operator/POLICY_MODE.md#in-simulation)). A headset session is not recorded, as on the robot.
+
 ### What it does
 
 Helm derives the receiver for the simulation exactly as it does for the real arms: limits, gains, feed-forward and

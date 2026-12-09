@@ -50,6 +50,28 @@ SAME_CAMERA = {'rotation': [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], 
 RELAY_CAPTURE_LAG_S = 0.02
 
 
+def capture_profile(profile, live):
+    """The robot's task capture profile (helm.task_capture.validate_config: rate, age and skew bounds, camera roles,
+    recording size) with the simulation's endpoints (`live`: helm --sim's) in place of the camera nodes' and the head
+    pose feed's: what a policy reads in simulation (teleop.policy_worker.CaptureCameras), the robot's way."""
+    from copy import deepcopy
+
+    result = deepcopy(profile)
+    for role in result['camera_roles']:
+        camera = result['cameras'][role]
+        if camera.get('camera_id') != IDENTITIES.get(role):
+            raise ValueError(
+                f'{role}: the simulation publishes it as {IDENTITIES.get(role)!r}, not {camera.get("camera_id")!r}'
+            )
+        camera['endpoint'] = live[role]
+    result['head'] = dict(result['head'], endpoint=live['head_pose'])
+    result['notes'] = [
+        *result.get('notes', []),
+        "helm --sim: the simulated cameras' and head's loopback endpoints (simulation.live_cameras), this PC's clock",
+    ]
+    return result
+
+
 def free_endpoints(names):
     """{name: 'tcp://127.0.0.1:<port>'}, one loopback port the system has free now for each name, none of them the
     robot's. Another process may take a port before its publisher binds it; that publisher then fails loudly (its

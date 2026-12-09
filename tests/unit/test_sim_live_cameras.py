@@ -256,3 +256,24 @@ def test_the_head_picture_carries_its_depth_and_pose_as_the_robots_head_camera_d
         poses.close(0)
         context.term()
         publisher.close()
+
+
+def test_a_policy_in_simulation_reads_the_robots_capture_profile_on_the_simulations_endpoints():
+    """simulation.live_cameras.capture_profile: the robot's rate, bounds, roles and recording size, with the
+    simulation's endpoints in place of the camera nodes' and the head feed's; the robot's profile is left as it was."""
+    from robot_platform.helm.task_capture import validate_config
+
+    path = ROOT / 'config/devices/minerva-task-capture.json'
+    robot = json.loads(path.read_text(encoding='utf-8'))
+    live = free_endpoints(('left_wrist', 'right_wrist', 'head', 'head_pose'))
+    simulated = validate_config(live_cameras.capture_profile(robot, live))
+    assert robot == json.loads(path.read_text(encoding='utf-8'))
+    assert {role: camera['endpoint'] for role, camera in simulated['cameras'].items()} == {
+        role: live[role] for role in ('left_wrist', 'right_wrist', 'head')
+    }
+    assert simulated['head']['endpoint'] == live['head_pose']
+    for key in ('hz', 'max_camera_age_s', 'max_camera_skew_s', 'camera_roles', 'recording_image_size'):
+        assert simulated[key] == validate_config(robot)[key]
+    robot['cameras']['head']['camera_id'] = 'another_camera'
+    with pytest.raises(ValueError, match="publishes it as 'scene_cam'"):
+        live_cameras.capture_profile(robot, live)

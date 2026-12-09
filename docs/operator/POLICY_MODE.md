@@ -28,6 +28,18 @@ each frame is labelled with who drove it (`policy` or `correction`), and the LeR
 and alignments between them ([dataset pipeline](../data/DATASET_PIPELINE.md)). Training does not yet weight corrections above the
 policy's stretches.
 
+### In simulation
+
+In `helm --sim` a policy drives the simulated arms the same way. Set up the task first if the policy uses cameras:
+that opens the scene, and the policy then reads the simulated cameras as it reads the robot's, through the capture
+profile's rate, age and skew bounds, roles and recording size (`--capture-profile`, else
+`config/devices/minerva-task-capture.json`) on the simulation's endpoints (`simulation.live_cameras.capture_profile`).
+Pedal **A** records the rollout in the simulation's scene, each frame labelled `policy` or `correction` with the
+lifecycle state, as on the robot. The card lists the policies in `<runs>/policies/` on this PC, beside the
+simulation's recordings, and any of the evaluator's reference policies runs here, since no motors move. A trained
+checkpoint needs torch in Helm's Python, which the development environment leaves out; none has been run in the
+simulation yet.
+
 ## How it works
 
 - **The source** (`teleop/policy_source.py`): a chunk answers an observation taken at `obs_time`; row k is meant for
@@ -59,4 +71,5 @@ policy's stretches.
 1. `hold_still` on the Jetson's virtual receiver, then live, attended: Engage aligns to the reference pose and holds.
 2. ACT trained on new demonstrations, exported and copied to `~/minerva/policies/<name>`, run on the virtual receiver with the
    live cameras, then live.
-3. Corrections recorded live; simulated cameras for policy mode in `helm --sim`.
+3. Corrections recorded live. In `helm --sim` the policy's cameras and its recorded rollouts work
+   ([In simulation](#in-simulation)); a trained checkpoint has not been run there.
