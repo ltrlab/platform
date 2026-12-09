@@ -1054,6 +1054,25 @@ class MinervaTaskScene:
         head pose feed gives it; None without a neck."""
         return None if self.neck is None else self.neck.camera_pose7(self._head_angles)
 
+    def head_sample(self):
+        """The head now as the robot's head pose feed carries it (neck.head_pose.HeadPoseFeed): the neck's joints,
+        the head camera's pose at their zero, their angles and the camera's pose. None without a neck."""
+        if self.neck is None:
+            return None
+        from robot_platform.neck.head_pose import pose7
+
+        joints = list(self.neck.camera.joints)
+        return {
+            'joints': joints,
+            'zero': pose7(self.neck.camera.zero),
+            'angles': [self._head_angles.get(joint, 0.0) for joint in joints],
+            'pose': self.head_camera_pose(),
+        }
+
+    def head_angles(self):
+        """The neck's angles ({joint: rad}) the scene is posed at; empty at the neck's zero before any were set."""
+        return dict(self._head_angles)
+
     def _place_drives(self, q):
         """Set each driven gripper to its motor coordinate in `q` at rest, its jaws where the transmission puts them."""
         for drive in self._drives.values():
@@ -1600,20 +1619,39 @@ class MinervaTaskScene:
             or not set(camera_roles).issubset(CAMERAS)
         ):
             raise ValueError('render camera roles must be a distinct supported nonempty subset')
-        if self._renderer is None:
-            self._renderer = self.mj.Renderer(self.model, height=self.height, width=self.width)
         data = self.data if data is None else data
         images = {}
-        options = self.mj.MjvOption()
-        options.geomgroup[:] = self.visual_groups
         for name in camera_roles:
-            # The head camera sits inside the neck's camera housing: it sees past it, as the real one does.
-            options.geomgroup[NECK_GROUP] = int(self.neck is not None and name != 'head')
-            self._renderer.update_scene(data, camera=name, scene_option=options)
-            for flag, value in RENDER_FLAGS.items():
-                self._renderer.scene.flags[getattr(self.mj.mjtRndFlag, flag)] = value
+            self._view(name, data)
             images[name] = self._renderer.render().copy()
         return images, {name: float(data.time) for name in camera_roles}
+
+    def render_depth(self, name='head', *, data=None):
+        """What camera `name` sees as render() draws it, as depth: metres along its optical axis (HxW float32), 0
+        where it sees nothing nearer than the far plane (past the room)."""
+        if name not in CAMERAS:
+            raise ValueError(f'no camera {name!r}')
+        data = self.data if data is None else data
+        self._view(name, data)
+        self._renderer.enable_depth_rendering()
+        try:
+            depth = self._renderer.render().copy()
+        finally:
+            self._renderer.disable_depth_rendering()
+        depth[depth >= self.model.vis.map.zfar * self.model.stat.extent * 0.999] = 0.0
+        return depth
+
+    def _view(self, name, data):
+        """The renderer's scene from camera `name`: the scene's visual groups and render flags."""
+        if self._renderer is None:
+            self._renderer = self.mj.Renderer(self.model, height=self.height, width=self.width)
+        options = self.mj.MjvOption()
+        options.geomgroup[:] = self.visual_groups
+        # The head camera sits inside the neck's camera housing: it sees past it, as the real one does.
+        options.geomgroup[NECK_GROUP] = int(self.neck is not None and name != 'head')
+        self._renderer.update_scene(data, camera=name, scene_option=options)
+        for flag, value in RENDER_FLAGS.items():
+            self._renderer.scene.flags[getattr(self.mj.mjtRndFlag, flag)] = value
 
     def randomize_appearance(self, rng, *, light=0.3, color=0.1, camera_shift=0.01, camera_turn_deg=2.0, cameras=None):
         """Vary what the cameras see, not the physics: the lights' strength (x U[1-light, 1+light]), the workcell's

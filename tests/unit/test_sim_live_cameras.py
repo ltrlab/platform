@@ -200,3 +200,59 @@ def test_a_simulations_relay_runs_here_on_its_own_endpoints_and_never_opens_ssh(
         video.close()
         publisher.close()
     assert not opened
+
+
+def test_the_head_picture_carries_its_depth_and_pose_as_the_robots_head_camera_does():
+    """The simulated head camera's frame as the robot's camera node publishes it (a depth part with the colour
+    camera's registration) and the head's pose on the feed the relay joins to it (neck.head_pose.HeadPoseFeed): the
+    robot's relay reads both unchanged, the pose exactly the picture's (no skew)."""
+    from robot_platform.neck.head_pose import pose7
+    from robot_platform.simulation.neck import Neck, neck_spec
+
+    assert live_cameras.RELAY_CAPTURE_LAG_S == camera_video_worker.CAPTURE_LAG_S
+    neck = Neck(neck_spec(ROOT / 'config/devices/minerva-head.json'))
+    angles = {'neck_z': 0.3, 'neck_y': -0.2}
+    head = {
+        'joints': list(neck.camera.joints),
+        'zero': pose7(neck.camera.zero),
+        'angles': [angles[joint] for joint in neck.camera.joints],
+        'pose': neck.camera_pose7(angles),
+    }
+    intrinsics = {'fx': 50.0, 'fy': 50.0, 'cx': 31.5, 'cy': 23.5, 'width': 64, 'height': 48}
+    endpoints = free_endpoints(('head', 'head_pose'))
+    publisher = LivePublisher({'head': endpoints['head']}, head_pose=endpoints['head_pose'], head_intrinsics=intrinsics)
+    context = zmq.Context()
+    frames, poses = context.socket(zmq.SUB), context.socket(zmq.SUB)
+    try:
+        for socket, endpoint in ((frames, endpoints['head']), (poses, endpoints['head_pose'])):
+            socket.setsockopt(zmq.SUBSCRIBE, b'')
+            socket.setsockopt(zmq.LINGER, 0)
+            socket.connect(endpoint)
+        until(lambda: publisher.wanted() == ('head',))
+        depth = np.full((48, 64), 0.8, dtype=np.float32)
+        depth[:, :8] = 0.0  # Nothing seen there.
+        depth[0, 8] = 0.8004  # Rounded to the millimetre.
+
+        def received():
+            publisher.offer({'head': picture(90)}, depth={'head': depth}, head=head)
+            return frames.poll(50) and frames.recv_multipart()
+
+        parts = until(received)
+        message = until(lambda: poses.poll(50) and poses.recv())
+        header, _jpeg = camera_video_worker.camera_packet(parts, 'scene_cam', time.time())
+        meta, packed = camera_video_worker.head_depth(parts)
+        assert meta['scale'] == 0.001 and meta['to_color'] == live_cameras.SAME_CAMERA
+        assert meta['color_intrinsics'] == intrinsics
+        import zlib
+
+        half = np.frombuffer(zlib.decompress(packed), dtype='<u2').reshape(24, 32)
+        assert (half[:, :4] == 0).all() and (half[:, 4:] == 800).all()
+        feed = camera_video_worker.HeadPoses()
+        feed.add(message)
+        sample = feed.at(header['source_timestamp'] - camera_video_worker.CAPTURE_LAG_S)
+        assert sample == {'joints': angles, 'pose': head['pose'], 'zero': head['zero'], 'skew_ms': 0.0}
+    finally:
+        frames.close(0)
+        poses.close(0)
+        context.term()
+        publisher.close()

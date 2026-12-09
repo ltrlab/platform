@@ -1,6 +1,7 @@
-"""helm --sim with its neck: the virtual head, steered as a headset steers it, turns the task scene's head camera, and
-the episodes record the head as the robot's do (simulation.neck, simulation.task_scene.with_neck_head). Scripted
-leaders, a stepped clock and the real receivers, scene and renderer: a correctness contract, not a timing one."""
+"""helm --sim with its neck: the virtual head, steered as a headset steers it, turns the task scene's head camera, the
+episodes record the head as the robot's do (simulation.neck, simulation.task_scene.with_neck_head), and the robot's
+camera relay hands a headset the head's depth with the pose it was drawn at. Scripted leaders, a stepped clock and the
+real receivers, scene, renderer and relay: a correctness contract, not a timing one."""
 
 import importlib.util
 import json
@@ -11,7 +12,10 @@ import h5py
 import numpy as np
 import pytest
 
+from robot_platform.helm.camera_video import DEPTH_ROLE, CameraVideo, local_relay
 from robot_platform.helm.teleop import TeleopCore
+from robot_platform.simulation.live_cameras import CAMERA_ROLES, free_endpoints, relay_roles
+from robot_platform.simulation.neck import Neck
 from robot_platform.simulation.task_scene import SIMULATED_NECK
 
 _spec = importlib.util.spec_from_file_location('helm_sim_neck_fixtures', Path(__file__).with_name('test_helm_sim.py'))
@@ -22,13 +26,18 @@ helm, pytestmark = fixtures.helm, fixtures.pytestmark
 
 @pytest.mark.serial  # Real rendering on a wall-clock wait: the gate runs it alone.
 def test_the_headset_turns_the_simulated_head_camera_and_episodes_record_the_head(helm, tmp_path):
-    session = fixtures.sim_session(helm, tmp_path, 'minerva-teleop-direct.json', task_scene=True, workcell='synthetic')
+    live = free_endpoints((*CAMERA_ROLES, 'head_pose'))  # As helm --sim gives them.
+    session = fixtures.sim_session(
+        helm, tmp_path, 'minerva-teleop-direct.json', task_scene=True, workcell='synthetic', live=live
+    )
     bundle = session._bundle()
     assert bundle.get('head')  # A virtual session has a virtual head.
     clock = fixtures.Clock()
     leaders = fixtures.Leaders(clock)
     core = TeleopCore(bundle, open_leaders=lambda _profile: leaders, clock=clock)
     yaw, view = [0.0], None
+    roles = relay_roles(live)
+    video = CameraVideo(None, address=lambda: None, open_relay=local_relay(roles, live['head_pose']), roles=roles)
 
     def tick(key=None):
         core.head_pose(yaw[0], 0.0)  # The headset's latest pose, every cycle.
@@ -57,6 +66,7 @@ def test_the_headset_turns_the_simulated_head_camera_and_episodes_record_the_hea
             assert time.monotonic() < deadline, 'scene and renderer did not start'
             tick()
         neck = view.snapshot()['capabilities']['neck']
+        neck_spec = core._simulated_neck()
         assert neck['drawn_only'] and 'awg_rgb_camera_5' in neck['links']
         tick('I')
         for _ in range(10):
@@ -83,5 +93,23 @@ def test_the_headset_turns_the_simulated_head_camera_and_episodes_record_the_hea
         assert np.array_equal(q[:, 14:], qcmd[:, 14:])  # The head's harness follows its commands exactly.
         assert np.ptp(q[:, 14]) > 0.05  # The pan turned with the headset,
         assert np.ptp(pose[:, :3], axis=0).max() > 0.005  # and the head camera moved with it.
+
+        # A headset's 3D picture: the head's depth through the robot's relay, with the pose it was drawn at.
+        token = video.subscribe(depth=True)
+        frames = {}
+
+        def depth_frame():
+            nonlocal frames
+            _status, frames = video.snapshot()
+            return DEPTH_ROLE in frames and frames[DEPTH_ROLE][0]['depth'].get('head')
+
+        wait(depth_frame)
+        meta = frames[DEPTH_ROLE][0]['depth']
+        head = meta['head']
+        assert head['skew_ms'] == 0.0 and abs(head['joints']['neck_z']) > 0.05  # The turned head's, exactly.
+        assert head['pose'] == Neck(neck_spec).camera_pose7(head['joints'])
+        assert meta['to_color'] == {'rotation': np.eye(3).tolist(), 'translation': [0.0, 0.0, 0.0]}
+        video.unsubscribe(token)
     finally:
+        video.close()
         core.close()

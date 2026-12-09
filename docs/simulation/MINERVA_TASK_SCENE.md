@@ -62,6 +62,13 @@ robot's 5563-5565 or 5596.
 - **Failure.** Encoding and sending happen in the publisher's own thread and never block. A port that cannot be bound
   or a failed send stops the live pictures, never the renderer.
 - **Not data.** The live pictures are for viewing; episodes take their frames from the shared-memory buffer as before.
+- **The head's depth and pose.** Each live head picture goes with its depth, drawn from the same state
+  (`MinervaTaskScene.render_depth`), as the robot's D435 node sends it: a `uint16` part in millimetres, the pinhole the
+  scene renders with (`workcell.head_pinhole`), and the depth sensor at the colour camera. It is drawn only while no
+  request waits. With a neck and a `head_pose` endpoint in `live`, the head's pose at that picture goes out first, in
+  the robot's head pose feed format (`neck.head_pose.HeadPoseFeed`), stamped where the relay looks for it (20 ms before
+  the picture's time, the lag it allows a real camera). The relay joins the two exactly, as it does on the robot, and
+  compresses the depth only while a headset asks for it.
 - **The overview.** With an `overview` endpoint and a `view` endpoint in `live`, the renderer also publishes the whole
   scene from a free camera (`OverviewCamera`, 640×480, identity `sim_overview`). Helm's page aims it
   (`POST /api/helm/sim/view`, simulation only, clamped by `view_request`); Helm forwards each request on the `view`
@@ -160,5 +167,19 @@ failed.
 In the watched run the relay delivered 6 frames a second per camera. These are local timing records under this
 machine's load, not a real-time qualification. Contact-heavy moves (a grasp at the table) still take the audit's
 full cull, and are slower than the free-space figure.
+
+**With the neck and the head's depth** (the same machine, later the same day; the probe now gives its session the
+virtual head Helm gives every simulated session, so the neck is on and is posed every sample). Compare within this
+table only: the plain runs came out faster than the table above on unchanged physics, so the machine's load differed.
+
+| Run | Frames | Achieved | Largest frame gap | Faults |
+| --- | --- | --- | --- | --- |
+| 30 s recording, nothing watching (two runs) | 558–572 | 18.6–19.1 Hz | 90–100 ms | none |
+| Helm's camera relay watching every camera and the overview (`--watch`): head depth drawn with each head picture | 578 | 19.3 Hz | 110 ms | none |
+| As a headset (`--watch --headset`): depth asked for, the head looking around (0.6 rad of pan) | 559 | 18.6 Hz | 93 ms | none |
+
+The relay delivered 6.2–6.4 frames a second per camera, and every frame recorded a head sample. One further unwatched
+run faulted before recording: the probe pressed Enable 91 ms after Idle, the guarded controller refused it
+(`invalid_state`) and the receiver stopped itself. It did not recur in six other runs and is not investigated here.
 
 That diagnostic episode is labelled `scripted_fixture`, moves all 14 arm axes (the neck stays at zero), has 236 valid nonterminal actions and a masked terminal row, and remains ineligible for demonstration ingestion or sim-to-real promotion. It does not execute the pickup/handoff task. The separate frozen contact trajectory proves the object-contact outcome; neither test substitutes for a complete leader-operated task demonstration.

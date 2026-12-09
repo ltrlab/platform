@@ -126,3 +126,34 @@ def test_a_frame_records_the_virtual_head_as_the_robot_records_its_own():
     # No neck: the head at its zero, as before.
     fixed = with_fixed_head({key: value for key, value in frame().items() if key not in ('head', 'head_pose')})
     assert fixed['q'][14:] == (0.0, 0.0)
+
+
+def test_the_head_depth_is_what_the_head_camera_sees_at_its_published_intrinsics(scene):
+    """Each pixel's depth equals MuJoCo's own ray from the camera through that pixel's centre (workcell.head_pinhole),
+    along the optical axis, against what the head camera draws: the neck hidden, as in its picture."""
+    from robot_platform.simulation.workcell import head_pinhole
+
+    mj = scene.mj
+    scene.set_head({'neck_z': 0.3, 'neck_y': -1.0})  # Turned and looking down at the table.
+    mj.mj_forward(scene.model, scene.data)
+    depth = scene.render_depth('head')
+    assert depth.shape == (scene.height, scene.width) and depth.dtype == np.float32
+    fx, fy, cx, cy = head_pinhole(scene.workcell.head_camera, scene.width, scene.height)
+    camera = mj.mj_name2id(scene.model, mj.mjtObj.mjOBJ_CAMERA, 'head')
+    position = scene.data.cam_xpos[camera].copy()
+    optical = scene.data.cam_xmat[camera].reshape(3, 3) @ np.diag([1.0, -1.0, -1.0])
+    groups = np.array(scene.visual_groups, dtype=np.uint8)
+    groups[NECK_GROUP] = 0
+    found = np.zeros(1, dtype=np.int32)
+    agree = checked = 0
+    for v in range(2, scene.height, 5):
+        for u in range(2, scene.width, 5):
+            ray = optical @ np.array([(u - cx) / fx, (v - cy) / fy, 1.0])  # Its optical z is 1: distance is depth.
+            distance = mj.mj_ray(scene.model, scene.data, position, ray, groups, 1, -1, found)
+            if distance < 0:
+                continue
+            checked += 1
+            agree += abs(depth[v, u] - distance) < 0.002
+    # A pixel on a silhouette's edge may see past it; every other agrees to within 2 mm.
+    assert checked > 80 and agree >= 0.9 * checked
+    scene.set_head({'neck_z': 0.0, 'neck_y': 0.0})

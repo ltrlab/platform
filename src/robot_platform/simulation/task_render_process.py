@@ -154,7 +154,9 @@ class SceneRenderer:
         spec = self.scene.mj.mjtState.mjSTATE_INTEGRATION
         state = np.empty(self.scene.mj.mj_stateSize(self.scene.model, spec))
         self.scene.mj.mj_getState(self.scene.model, self.scene.data, state, spec)
-        self._requests.put_nowait((state.tolist(), packet))
+        # The neck's angles with its state: the renderer's head pose feed sends them (MinervaTaskScene.head_sample).
+        head = self.scene.head_angles() if getattr(self.scene, 'neck', None) is not None else None
+        self._requests.put_nowait((state.tolist(), packet, head))
         self._submitted_at = time.monotonic()
 
     def result(self):
@@ -180,11 +182,11 @@ class SceneRenderer:
             self.ready.set()
             while not self._stop.is_set():
                 try:
-                    state, packet = self._requests.get(timeout=0.1)
+                    state, packet, head = self._requests.get(timeout=0.1)
                 except queue.Empty:
                     continue
                 started = time.monotonic()
-                _write(self._process.stdin, {'state': state, 'capture': packet is not None})
+                _write(self._process.stdin, {'state': state, 'capture': packet is not None, 'head': head})
                 response = _read(self._process.stdout)
                 if 'error' in response:
                     raise RuntimeError(response['error'])
@@ -233,7 +235,8 @@ class SceneRenderer:
 def _publish_live(scene, publisher, images, packets, window, overview=None):
     """After a request's response: the live pictures the publisher wants now, taken from the recorded frame where it
     drew them and drawn here only while no request waits, so a live picture never delays a recorded one. The overview
-    (simulation.live_cameras.OverviewCamera) only while a page asks for it."""
+    (simulation.live_cameras.OverviewCamera) only while a page asks for it. The head's picture goes with its depth,
+    drawn from the same state when no request waits, and with the head's pose it was drawn at."""
     from .live_cameras import CAMERA_ROLES, OVERVIEW
 
     roles = publisher.due()
@@ -242,6 +245,7 @@ def _publish_live(scene, publisher, images, packets, window, overview=None):
     pictures = {role: images[role] for role in roles if images is not None and role in images}
     missing = tuple(role for role in roles if role in CAMERA_ROLES and role not in pictures)
     asked = overview is not None and OVERVIEW in roles and overview.wanted()
+    depth = {}
     if (missing or asked) and packets.empty():
         with window.lock() if window is not None else nullcontext():
             if missing:
@@ -249,8 +253,11 @@ def _publish_live(scene, publisher, images, packets, window, overview=None):
                 pictures.update(drawn)
             if asked:
                 pictures[OVERVIEW] = overview.render()
+    if 'head' in pictures and publisher.head_intrinsics is not None and packets.empty():
+        with window.lock() if window is not None else nullcontext():
+            depth['head'] = scene.render_depth('head')
     if pictures:
-        publisher.offer(pictures)
+        publisher.offer(pictures, depth=depth, head=scene.head_sample() if 'head' in pictures else None)
 
 
 def _worker():
@@ -309,7 +316,14 @@ def _worker():
 
             # `live` is all of helm --sim's endpoints (its head pose's and view control's too); the pictures' are the
             # publisher's. A port it cannot bind leaves it failed, never the renderer.
-            publisher = LivePublisher({role: live[role] for role in IDENTITIES if role in live})
+            from .workcell import head_pinhole
+
+            fx, fy, cx, cy = head_pinhole(scene.workcell.head_camera, scene.width, scene.height)
+            publisher = LivePublisher(
+                {role: live[role] for role in IDENTITIES if role in live},
+                head_pose=live.get('head_pose'),
+                head_intrinsics=dict(fx=fx, fy=fy, cx=cx, cy=cy, width=scene.width, height=scene.height),
+            )
             if OVERVIEW in live and live.get('view'):
                 overview = OverviewCamera(scene, live['view'])
                 # Its own GL context and every mesh, made now, before readiness, as the cameras' are above: never
@@ -329,6 +343,8 @@ def _worker():
             # The worker owns both GL contexts; no viewer lock ever reaches physics.
             with window.lock() if window is not None else nullcontext():
                 scene.mj.mj_setState(scene.model, scene.data, state, spec)
+                if packet.get('head'):
+                    scene.set_head(packet['head'])  # The neck's pose is the state's already; its angles go with it.
                 scene.mj.mj_forward(scene.model, scene.data)
                 images = stamps = None
                 if packet['capture']:

@@ -10,6 +10,10 @@ which is while some viewer watches. One thread owns the sockets: it follows the 
 newest pictures offered and sends them without blocking. A picture it cannot send is dropped; an error stops the
 live pictures and never reaches the renderer's loop. These are pictures to look at: recording takes its frames from
 the renderer's shared memory, as before.
+
+The head camera's frames also carry its depth, as the robot's D435 node sends it (a uint16 part with the colour
+camera's registration), and the head's pose at each goes out on the head pose endpoint in the robot's head pose feed
+format (neck.head_pose.HeadPoseFeed): the relay joins the two for a headset's world-locked 3D picture, as on the robot.
 """
 
 from __future__ import annotations
@@ -36,6 +40,14 @@ ELEVATION_LIMITS, DISTANCE_LIMITS = (-89.0, 89.0), (0.3, 6.0)
 # The robot's camera and head-pose ports (camera_video_worker.ROLES, neck.head_pose.ENDPOINT): never the simulation's.
 ROBOT_PORTS = frozenset({5563, 5564, 5565, 5596})
 JPEG_QUALITY = 85
+# The head's depth as the robot's D435 node publishes it: uint16 in units of a millimetre, the depth sensor at the
+# colour camera (one simulated camera draws both).
+DEPTH_SCALE_M = 0.001
+SAME_CAMERA = {'rotation': [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], 'translation': [0.0, 0.0, 0.0]}
+# helm.camera_video_worker.CAPTURE_LAG_S (that file is sent alone, so it is repeated here): the relay takes a robot
+# camera's picture to be this much older than its timestamp and looks for the head's pose there. A simulated picture is
+# drawn from one exact state, so its pose is stamped where the relay looks.
+RELAY_CAPTURE_LAG_S = 0.02
 
 
 def free_endpoints(names):
@@ -203,19 +215,24 @@ class OverviewCamera:
 class LivePublisher:
     """The simulated cameras' live pictures on their endpoints ({role: endpoint}), newest only."""
 
-    def __init__(self, endpoints, *, rate_hz=LIVE_HZ, clock=time.monotonic, wall=time.time):
+    def __init__(
+        self, endpoints, *, head_pose=None, head_intrinsics=None, rate_hz=LIVE_HZ, clock=time.monotonic, wall=time.time
+    ):
+        """`head_pose`: the endpoint for the head's pose feed; `head_intrinsics`: the head camera's pinhole for its
+        pictures' size ({fx, fy, cx, cy, width, height}: workcell.head_pinhole), sent with its depth."""
         unknown = set(endpoints) - set(IDENTITIES)
         if unknown:
             raise ValueError(f'no simulated camera {sorted(unknown)}')
-        for endpoint in endpoints.values():
+        for endpoint in (*endpoints.values(), *((head_pose,) if head_pose else ())):
             port(endpoint)
         self.endpoints, self.rate_hz, self.clock, self.wall = dict(endpoints), rate_hz, clock, wall
+        self.head_pose, self.head_intrinsics = head_pose, None if head_intrinsics is None else dict(head_intrinsics)
         self.roles = tuple(role for role in IDENTITIES if role in endpoints)
         self._lock = threading.Lock()
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._subscribed = dict.fromkeys(self.roles, False)
-        self._offered = None  # The newest pictures not yet sent: ({role: image}, wall time).
+        self._offered = None  # The newest pictures not yet sent: ({role: image}, wall time, depth, head).
         self._last = None
         self.sent = dict.fromkeys(self.roles, 0)
         self.error = None
@@ -244,14 +261,16 @@ class LivePublisher:
             self._last = now
         return roles
 
-    def offer(self, images, stamp=None):
+    def offer(self, images, stamp=None, *, depth=None, head=None):
         """Newest pictures ({role: HxWx3 uint8}) drawn at wall time `stamp` (now by default); an older offer not yet
-        sent is replaced. Never blocks and never raises."""
+        sent is replaced. `depth`: {'head': HxW float metres, 0 for no reading} drawn with them; `head`: the head's
+        pose they were drawn at (MinervaTaskScene.head_sample). Never blocks and never raises."""
         stamp = self.wall() if stamp is None else stamp
         with self._lock:
             if self.error is not None:
                 return
-            self._offered = ({role: image for role, image in images.items() if role in self.endpoints}, stamp)
+            pictures = {role: image for role, image in images.items() if role in self.endpoints}
+            self._offered = (pictures, stamp, depth or {}, head)
         self._wake.set()
 
     def close(self):
@@ -270,7 +289,7 @@ class LivePublisher:
         from robot_platform.transport.wire import pack_camera
 
         context = zmq.Context()
-        bound, poller = {}, zmq.Poller()
+        bound, poller, feed = {}, zmq.Poller(), None
         try:
             for role in self.roles:
                 socket = context.socket(zmq.XPUB)
@@ -279,10 +298,14 @@ class LivePublisher:
                 socket.bind(self.endpoints[role])
                 bound[socket] = role
                 poller.register(socket, zmq.POLLIN)
+            if self.head_pose:
+                feed = context.socket(zmq.PUB)
+                feed.setsockopt(zmq.LINGER, 0)
+                feed.bind(self.head_pose)
         except Exception as exc:  # noqa: BLE001 - a taken port: no live pictures, the simulation runs on.
             self._fail(exc)
             self.ready.set()
-            for socket in bound:
+            for socket in (*bound, *((feed,) if feed is not None else ())):
                 socket.close(0)
             context.term()
             return
@@ -305,7 +328,7 @@ class LivePublisher:
                     self._wake.wait(0.02)
                     self._wake.clear()
                     continue
-                images, stamp = offered
+                images, stamp, depths, head = offered
                 for socket, role in bound.items():
                     image = images.get(role)
                     if image is None or stamp <= stamps[role]:
@@ -317,8 +340,12 @@ class LivePublisher:
                         'color': {'format': 'jpeg', 'width': int(width), 'height': int(height)},
                         'simulated': True,
                     }
+                    depth = self._depth(header, depths.get(role)) if role == 'head' else None
+                    if role == 'head' and head is not None and feed is not None:
+                        # Before its picture, so the relay has it when the picture comes.
+                        feed.send_string(head_feed(head, stamp - RELAY_CAPTURE_LAG_S), zmq.NOBLOCK)
                     try:
-                        socket.send_multipart(pack_camera(header, jpeg(image)), zmq.NOBLOCK)
+                        socket.send_multipart(pack_camera(header, jpeg(image), depth), zmq.NOBLOCK)
                     except zmq.Again:
                         continue  # Nobody keeping up: this picture is dropped, the next is newer.
                     stamps[role] = stamp
@@ -326,6 +353,40 @@ class LivePublisher:
         except Exception as exc:  # noqa: BLE001 - live pictures are a view; their failure never stops the renderer.
             self._fail(exc)
         finally:
-            for socket in bound:
+            for socket in (*bound, *((feed,) if feed is not None else ())):
                 socket.close(0)
             context.term()
+
+    def _depth(self, header, depth):
+        """The head's depth part (uint16 millimetres) for its frame, its metadata added to `header` as the robot's
+        camera node writes it; None without depth or the camera's intrinsics, or for a depth of another size."""
+        import numpy as np
+
+        k = self.head_intrinsics
+        if depth is None or k is None or depth.shape != (header['color']['height'], header['color']['width']):
+            return None
+        height, width = depth.shape
+        header['color']['intrinsics'] = k
+        header['depth'] = {
+            'format': 'uint16',
+            'width': int(width),
+            'height': int(height),
+            'intrinsics': k,
+            'intrinsics_frame': 'sensor_optical',
+            'scale': DEPTH_SCALE_M,
+            'to_color': SAME_CAMERA,
+        }
+        units = np.rint(np.clip(depth, 0.0, 65535 * DEPTH_SCALE_M) / DEPTH_SCALE_M)
+        return units.astype('<u2').tobytes()
+
+
+def head_feed(head, at):
+    """One message of the head's pose feed (neck.head_pose.HeadPoseFeed's format: joints, the camera's pose at their
+    zero and samples [time, *angles, *pose]) for the head `head` (MinervaTaskScene.head_sample) at wall time `at`."""
+    return json.dumps(
+        {
+            'joints': list(head['joints']),
+            'zero': [float(v) for v in head['zero']],
+            'samples': [[float(at), *(float(a) for a in head['angles']), *(float(v) for v in head['pose'])]],
+        }
+    )

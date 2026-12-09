@@ -4,6 +4,7 @@ simulation's task scene, the measured workcell and the actuator file).
 
     .venv-dev/Scripts/python.exe scripts/sim/helm_sim_timing.py --out build/sim-timing/<name> [--seconds 30]
         [--no-viewer] [--teleop config/devices/minerva-teleop-direct.json] [--visual-mode collision_proxy]
+        [--watch [--headset]]
 
 The production order: the scene and its renderer warm up while the arms are DISABLED, then I, E and T engage both
 arms, small waveforms move all 14 leader channels, and one recording runs for --seconds. `report.json` in --out
@@ -78,6 +79,24 @@ def _episode(path):
     }
 
 
+def virtual_head(calibration, asset_id):
+    """The head a virtual Helm session gets (helm.teleop.TeleopSession._head_bundle): its saved files where this PC
+    has them, else its nominal reference and limits. Helm --sim's neck follows it."""
+    from robot_platform.control.servo_calibration import load_servo, servo_path
+    from robot_platform.neck import head
+
+    paths = head.files(servo_path(calibration, asset_id, None).parent, asset_id)
+    reference = head.load_document(paths['reference']) or head.virtual_reference(head.load_profile(ROOT / head.PROFILE))
+    return {
+        'teleop_profile': str(ROOT / head.PROFILE),
+        'head_reference': reference,
+        'limits': head.load_document(paths['limits']) or head.virtual_limits(reference),
+        'servo': load_servo(paths['servo']),
+        'camera': head.load_document(paths['camera']),
+        'twin': None,
+    }
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     parser.add_argument('--out', required=True, type=Path, help='a new folder for the report and the run')
@@ -92,6 +111,11 @@ def main(argv=None):
         '--watch',
         action='store_true',
         help="watch the simulated cameras throughout through Helm's local camera relay, as Helm's camera view does",
+    )
+    parser.add_argument(
+        '--headset',
+        action='store_true',
+        help="with --watch: watch as a headset does, asking for the head camera's depth too (its 3D picture), and look around",
     )
     args = parser.parse_args(argv)
     if args.out.exists():
@@ -167,6 +191,7 @@ def main(argv=None):
         leader_ranges=fixtures.leader_ranges(),
         servo=load_servo(DEVICES / 'minerva-production-01-servo.json'),
         simulation=simulation,
+        head=virtual_head(calibration, device['asset_id']),
     )
     report = {
         'kind': 'helm --sim wall-clock timing (local record, not a gate claim)',
@@ -214,6 +239,8 @@ def main(argv=None):
                 for side in fixtures.CENTERS:
                     for k in range(7):
                         leaders.offsets[side][k] = fixtures.HANG + args.amplitude * math.sin(1.3 * t + 0.4 * k)
+                if args.headset:
+                    core.head_pose(0.3 * math.sin(0.7 * t), -0.3 + 0.15 * math.sin(0.5 * t))  # Looking around.
             begun = time.perf_counter()
             if last_tick[0] is not None:
                 gaps.append((begun - last_tick[0], now))
@@ -269,7 +296,8 @@ def main(argv=None):
             raise RuntimeError('the simulation built no task scene')
         report['build_s'] = time.perf_counter() - built
         if video is not None:
-            video.subscribe()  # A viewer with the camera view open from before the session to after it.
+            # A viewer with the camera view open from before the session to after it; a headset asks for depth too.
+            video.subscribe(depth=args.headset)
         warm = time.perf_counter()
         started = clock()
         # Render warm-up with the arms DISABLED (production order); keep ticking so the scene sees a fresh source.
