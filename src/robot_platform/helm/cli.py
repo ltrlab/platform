@@ -204,6 +204,18 @@ def main(argv=None):
                 ),
             )
         teleop = leaders = tune = bridge = live = None
+        if args.sim:
+            # A runs folder without confirmed joint directions mirrors joints: the documented ones stand in here.
+            from robot_platform.evaluation.plants import DOCUMENTED_ASSET, documented_directions
+
+            if session.asset_id == DOCUMENTED_ASSET:
+                turned = session.simulate_directions(documented_directions(session.steps))
+                if turned:
+                    print(
+                        f'Simulation: {args.runs} has not confirmed the joint directions; using the documented ones '
+                        f'({", ".join(turned)} reversed). Nothing is saved.',
+                        flush=True,
+                    )
         # Replay's folders on this PC: the simulation's own recordings (TeleopSession.sim_directory), then --episodes.
         episode_roots = [*([Path(args.runs) / (session.asset_id + '-sim')] if args.sim else []), *(args.episodes or [])]
         if args.on_robot:

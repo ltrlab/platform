@@ -34,6 +34,9 @@ DEVICES = ROOT / 'config/devices'
 PLANTS = ('armplant', 'ideal')
 # The documented signed directions the receiver/capture contract uses
 # (tests/contract/test_task_receiver_capture.py); a Helm direction session can replace them.
+# They are this unit's: right J1 measured 2026-09-24 (docs/devices/MINERVA_ARM_DIRECTIONS_20260924.json), right J3 and
+# J4 flipped and all twelve accepted by the operator 2026-09-26 (MINERVA_LIVE_DIRECTION_EDITS_20260926.json).
+DOCUMENTED_ASSET = 'minerva-production-01'
 REVERSED_MOTORS = frozenset({'right_arm_j1', 'right_arm_j3', 'right_arm_j4'})
 
 
