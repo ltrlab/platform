@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { headView, signedDegrees } from '../../src/robot_platform/helm/static/head.js';
+import { headView, lookView, signedDegrees } from '../../src/robot_platform/helm/static/head.js';
 import { degrees, poseMessage } from '../../src/robot_platform/helm/static/xr_status.js';
 
 // No session and no headset: no card.
@@ -15,6 +15,19 @@ const idle = headView(
 assert.deepEqual([idle.shown, idle.fault, idle.zero], [true, false, false]);
 assert.equal(idle.readout, 'Head hold');
 assert.equal(idle.headset, 'No headset: the head holds at its zero. On the Quest, open https://minerva:8760/xr');
+
+// A simulated head without a headset is aimed by sliders, in whole degrees inside its range; no other head has them.
+const look = { pan: 0.0434, tilt: -0.912, range: { pan: [-0.964, 0.964], tilt: [-0.964, 0.964] } };
+const aimed = headView({ head: { state: 'TELEOP', source: 'look', look } }, {}, 'h');
+assert.equal(aimed.readout, 'Head teleop · looking where it is aimed');
+assert.match(aimed.headset, /^No headset: the sliders aim the simulated head/);
+assert.deepEqual(lookView({ phase: 'running', head: { look } }), {
+  pan: { value: 2, min: -55, max: 55 },
+  tilt: { value: -52, min: -55, max: 55 },
+});
+assert.equal(lookView({ phase: 'running', head: { look: null } }), null);
+assert.equal(lookView({ phase: 'stopped', head: { look } }), null);
+assert.equal(lookView(null), null);
 
 // Following: where the head's targets come from, and the headset's rate and angles.
 const following = headView(

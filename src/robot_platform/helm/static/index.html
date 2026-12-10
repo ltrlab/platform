@@ -436,6 +436,21 @@
             </div>
             <p id="head-readout" class="muted" role="status">—</p>
             <p id="head-headset" class="muted">—</p>
+            <div id="head-look" hidden>
+              <label class="grip-setting"
+                >Pan <input id="head-pan" type="range" min="-55" max="55" step="1" value="0" /><output
+                  id="head-pan-value"
+                  >0°</output
+                ></label
+              >
+              <label class="grip-setting"
+                >Tilt <input id="head-tilt" type="range" min="-55" max="55" step="1" value="0" /><output
+                  id="head-tilt-value"
+                  >0°</output
+                ></label
+              >
+              <button id="head-look-home" type="button">Look at the table</button>
+            </div>
           </section>
           <div class="panel-head">
             <div class="eyebrow warn" id="t-eyebrow">TELEOP · VIRTUAL RECEIVER · NO MOTORS MOVE</div>

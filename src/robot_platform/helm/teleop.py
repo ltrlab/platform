@@ -528,7 +528,10 @@ class TeleopCore:
         if bundle.get('head') is not None:
             from .head_teleop import HeadTeleop
 
-            self.head = HeadTeleop(bundle['head'], live=bool(self.live_arm), clock=self.clock)
+            files = bundle['head']
+            if self.simulation is not None:
+                files = dict(files, look=self._simulated_look())
+            self.head = HeadTeleop(files, live=bool(self.live_arm), clock=self.clock)
 
     # -- resources -------------------------------------------------------
 
@@ -564,6 +567,22 @@ class TeleopCore:
         except (OSError, ValueError, KeyError) as exc:
             self._event('simulation_neck', drawn=False, reason=str(exc))
             return None
+
+    def _simulated_look(self):
+        """Where a simulated head looks until a headset steers it, as the neck's CAD angles: the place on the table the
+        workcell's own head camera looks at, so the neck's camera sees the task as that one does; straight ahead, its
+        zero, without a task scene or where the neck cannot look there."""
+        from robot_platform.simulation.neck import JOINTS, Neck
+        from robot_platform.simulation.workcell import head_camera_target, resolve
+
+        spec = self._simulated_neck()
+        try:
+            target = None if spec is None else head_camera_target(resolve(self.simulation.get('workcell')))
+            if target is not None:
+                return Neck(spec).look_at(target)
+        except (OSError, ValueError, KeyError) as exc:
+            self._event('simulation_look', aimed=False, reason=str(exc))
+        return dict.fromkeys(JOINTS, 0.0)
 
     def _open_simulation(self, derived, model, reference):
         from robot_platform.simulation.minerva_sim import open_simulation
@@ -1915,6 +1934,13 @@ class TeleopCore:
         if getattr(self, 'head', None) is not None:
             self.head.pose(yaw, pitch)
 
+    def head_look(self, request):
+        """Aim the simulated head for when no headset steers it (helm.head_teleop.HeadTeleop.aim)."""
+        head = getattr(self, 'head', None)
+        if head is None or getattr(head, 'aim', None) is None or head.session is None:
+            raise ValueError('This session has no simulated head')
+        return head.aim(request)
+
     def _head_status(self):
         head = getattr(self, 'head', None)
         if head is None:
@@ -2655,6 +2681,13 @@ def run_loop(commands, views, core, *, silence_s=None):
                     core.head_pose(message[1], message[2])  # Latest only; no reply, no view change.
                 elif message[0] == 'hands':
                     core.headset_hands(message[1])  # Latest only; no reply, no view change.
+                elif message[0] == 'head_look':
+                    view_changed = True
+                    _, request, payload = message
+                    try:
+                        reply(request, None, core.head_look(payload))
+                    except Exception as exc:
+                        reply(request, str(exc) or type(exc).__name__)
                 elif message[0] == 'grip_feedback':
                     view_changed = True
                     _, request, payload = message
@@ -3526,6 +3559,12 @@ class TeleopSession:
         if self.target == 'jetson' and self.core_factory is None:
             # The loop on the robot keeps no files; Helm saves the operator's edits here.
             save_route_edits(self.routes_path, self.profile, self.helm.asset_id, edits)
+
+    def head_look(self, payload, timeout=5.0):
+        """Aim the simulated head for when no headset steers it ({'pan', 'tilt'} or {'home': True})."""
+        if self.simulation is None:
+            raise ValueError('Only a simulated head is aimed without a headset')
+        return self._request('head_look', payload, timeout=timeout)
 
     def set_zero(self, timeout=5.0):
         """The leaders' pose now becomes the zero; saved through the Leaders workspace."""

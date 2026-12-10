@@ -157,3 +157,19 @@ def test_the_head_depth_is_what_the_head_camera_sees_at_its_published_intrinsics
     # A pixel on a silhouette's edge may see past it; every other agrees to within 2 mm.
     assert checked > 80 and agree >= 0.9 * checked
     scene.set_head({'neck_z': 0.0, 'neck_y': 0.0})
+
+
+def test_the_neck_looks_where_the_workcells_own_head_camera_does():
+    """Without a headset the neck turns to the spot on the table the workcell's camera looks at: it is then in the
+    middle of the head camera's picture. At the neck's zero that camera saw nothing of the task."""
+    from robot_platform.simulation.workcell import head_camera_target, resolve
+
+    neck, files = Neck(SPEC), ROOT / 'config/devices/simulation'
+    for workcell in (resolve('synthetic'), resolve(files / 'minerva-production-01-workcell.json')):
+        target = np.array(head_camera_target(workcell))
+        assert target[2] == pytest.approx(workcell.table_top)
+        frame = neck.camera.pose(neck.look_at(target))
+        across, down, ahead = frame[:3, :3].T @ (target - frame[:3, 3])
+        assert abs(across) < 1e-6 and abs(down) < 1e-6 and 0.3 < ahead < 1.5
+    with pytest.raises(ValueError, match='cannot look at'):
+        neck.look_at(neck.camera.pose({})[:3, 3])  # Where it is itself.

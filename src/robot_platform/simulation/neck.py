@@ -10,6 +10,7 @@ headset view puts it (neck.head_pose.CameraPose): the head profile's CAD mount, 
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 import numpy as np
@@ -95,6 +96,30 @@ class Neck:
             ]
             for link in self.links
         }
+
+    def look_at(self, point):
+        """The neck's CAD angles ({joint: rad}) that put `point` (robot frame, m) in the middle of the head camera's
+        picture; a ValueError where none do."""
+        point, joints, angles = np.asarray(point, dtype=float), list(self.camera.joints), np.zeros(2)
+
+        def bearing(values):  # The point's bearing off the camera's axis: (right, down), rad.
+            frame = self.camera.pose(dict(zip(joints, values)))
+            x, y, z = frame[:3, :3].T @ (point - frame[:3, 3])
+            return np.array([math.atan2(x, z), math.atan2(y, math.hypot(x, z))])
+
+        for _ in range(60):
+            error = bearing(angles)
+            if np.abs(error).max() < 1e-9:
+                camera = self.camera.pose(dict(zip(joints, angles)))[:3, 3]
+                if np.linalg.norm(point - camera) < 1e-3:
+                    break  # Where the camera is: it looks at nothing.
+                return dict(zip(joints, (float(a) for a in angles)))
+            slope = np.column_stack([(bearing(angles + step) - error) / 1e-6 for step in 1e-6 * np.eye(2)])
+            try:
+                angles = angles + np.clip(np.linalg.solve(slope, -error), -0.3, 0.3)
+            except np.linalg.LinAlgError:
+                break
+        raise ValueError(f'the head camera cannot look at {[round(float(v), 3) for v in point]}')
 
     def link_poses(self, angles):
         """{link: 4x4 in the robot frame} for the neck's CAD angles."""

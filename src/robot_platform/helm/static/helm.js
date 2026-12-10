@@ -6,7 +6,7 @@ import { driverText, HOLD_STILL, policyLabel, policyNote, policyOptions, policyS
 import { GRIP_SETTINGS, gripLive, gripSettingText, gripSliderValue, gripView } from './grip.js';
 import { upsView } from './ups.js';
 import { bridgeView, headsetLinks, networkView } from './network.js';
-import { headView } from './head.js';
+import { headView, lookView, signedDegrees } from './head.js';
 import { HeadsetMirror } from './headset_mirror.js';
 import { SimOverview } from './sim_overview.js';
 import { headSetupView } from './head_setup.js';
@@ -657,7 +657,45 @@ function renderHead(state) {
   $('head-readout').className = view.fault ? 'bad' : 'muted';
   $('head-headset').textContent = view.headset;
   $('head-zero').disabled = !view.zero;
+  const look = lookView(state.teleop);
+  $('head-look').hidden = !look;
+  if (!look || performance.now() - headAimedAt < 1000) return; // The sliders are the operator's while they move them.
+  for (const axis of ['pan', 'tilt']) {
+    const slider = $(`head-${axis}`);
+    Object.assign(slider, { min: look[axis].min, max: look[axis].max });
+    slider.value = look[axis].value;
+    showAim(axis);
+  }
 }
+// The simulated head's sliders: the newest aim, at most ten a second.
+let headAim = null,
+  headAimedAt = -Infinity;
+const showAim = (axis) =>
+  ($(`head-${axis}-value`).textContent = signedDegrees((Number($(`head-${axis}`).value) * Math.PI) / 180));
+async function aimHead(aim) {
+  try {
+    await request('/api/helm/sim/head', aim);
+  } catch (error) {
+    say(error.message, 'bad');
+  }
+}
+for (const axis of ['pan', 'tilt']) {
+  $(`head-${axis}`).oninput = (event) => {
+    if (!headAim)
+      setTimeout(() => {
+        const aim = headAim;
+        headAim = null;
+        aimHead(aim);
+      }, 100);
+    headAimedAt = performance.now();
+    headAim = { ...headAim, [axis]: (Number(event.target.value) * Math.PI) / 180 };
+    showAim(axis);
+  };
+}
+$('head-look-home').onclick = () => {
+  headAimedAt = -Infinity;
+  aimHead({ home: true });
+};
 $('head-zero').onclick = () =>
   act('/api/helm/xr/zero', {}, "Zeroed: where the headset looks is the head's straight ahead.");
 

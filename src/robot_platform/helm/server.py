@@ -307,6 +307,7 @@ def create_app(
                 '/api/helm/xr/zero',
                 '/api/helm/xr/preview',
                 '/api/helm/sim/view',
+                '/api/helm/sim/head',
                 # Who holds Helm (with --access, a headset or a tablet logs in and takes control): no robot in it.
                 '/api/helm/control/claim',
                 '/api/helm/control/release',
@@ -594,6 +595,16 @@ def create_app(
         if sim_view is None:
             raise ValueError('The overview is only in simulation')
         return web.json_response({'view': sim_view(payload)}, headers={'Cache-Control': 'no-store'})
+
+    async def sim_head_request(request):
+        """Aim the simulated head for when no headset steers it (helm.head_teleop.HeadTeleop.aim). Simulation only."""
+        payload = await body(request)
+        need_teleop()
+        if not simulation_only:
+            raise ValueError('Only a simulated head is aimed without a headset')
+        return web.json_response(
+            {'look': await off_loop(lambda: teleop.head_look(payload))}, headers={'Cache-Control': 'no-store'}
+        )
 
     async def camera_live(request):
         # In simulation `camera_video` relays the simulated cameras (helm.cli: camera_video.local_relay on the task
@@ -1528,6 +1539,7 @@ def create_app(
     app.on_shutdown.append(shutdown)
     app.router.add_get('/api/helm/cameras/live', camera_live)
     app.router.add_post('/api/helm/sim/view', sim_view_request)
+    app.router.add_post('/api/helm/sim/head', sim_head_request)
     app.router.add_get('/xr', xr_page)
     app.router.add_post('/api/helm/network/ap', network_ap)
     app.router.add_get('/api/helm/xr', xr_socket)

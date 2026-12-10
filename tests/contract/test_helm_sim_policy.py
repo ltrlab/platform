@@ -128,6 +128,12 @@ def test_a_policy_sees_the_simulated_cameras_and_its_rollout_is_recorded_as_the_
         with h5py.File(view.snapshot()['recording']['path']) as file:
             authority = [value.decode() if isinstance(value, bytes) else value for value in file['authority'][:]]
             states = [json.loads(value)['lifecycle'] for value in file['task_state'][:]]
+            head = file['observations/qpos'][:, 14:]
+        # No headset: the head looked at the task throughout, as Helm aims it, not straight ahead at the wall.
+        assert core.head.look is not None and abs(core.head.look['head_tilt'] - core.head.zero['head_tilt']) > 0.5
+        np.testing.assert_allclose(
+            head, np.tile([core.head.look[m] for m in ('head_pan', 'head_tilt')], (len(head), 1)), atol=0.01
+        )
         assert set(authority) == {'policy'} and set(states) == {'TELEOP'}
     finally:
         core.close()

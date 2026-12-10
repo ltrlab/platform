@@ -1,7 +1,12 @@
 // The Teleop tab's Head card without the DOM: the head (helm/head_teleop.py) and the headset steering it (helm/xr.py,
 // static/xr.html). The head follows the headset while a session follows (T); without one it holds at its zero.
 
-const SOURCES = { headset: 'following the headset', holding: 'holding: the headset went quiet', zero: 'at its zero' };
+const SOURCES = {
+  headset: 'following the headset',
+  holding: 'holding: the headset went quiet',
+  zero: 'at its zero',
+  look: 'looking where it is aimed',
+};
 
 export const signedDegrees = (radians) => `${radians >= 0 ? '+' : ''}${((radians * 180) / Math.PI).toFixed(0)}°`;
 
@@ -29,6 +34,25 @@ export function headView(teleop, xr, host) {
       ` · pitch ${signedDegrees(headset.pitch)}`
     : headset.connected
       ? `${name} connected: start head tracking in it.`
-      : `No headset: the head holds at its zero. On the Quest, open https://${host}/xr`;
+      : head?.look
+        ? 'No headset: the sliders aim the simulated head. It moves while the arms are engaged (T).'
+        : `No headset: the head holds at its zero. On the Quest, open https://${host}/xr`;
   return view;
+}
+
+// A simulated head's sliders, in whole degrees: {pan, tilt}, each {value, min, max}; null for any other head.
+export function lookView(teleop) {
+  const look = teleop?.phase === 'running' ? teleop.head?.look : null;
+  if (!look) return null;
+  const degrees = (radians) => (radians * 180) / Math.PI;
+  return Object.fromEntries(
+    ['pan', 'tilt'].map((axis) => [
+      axis,
+      {
+        value: Math.round(degrees(look[axis])),
+        min: Math.ceil(degrees(look.range[axis][0])),
+        max: Math.floor(degrees(look.range[axis][1])),
+      },
+    ]),
+  );
 }

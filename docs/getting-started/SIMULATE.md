@@ -30,7 +30,8 @@ episodes. `--sim` needs `--teleop` and cannot be combined with `--on-robot`. For
   scripted leaders; there is no operator-facing switch for that.
 - **A window: yes.** The first session start opens a MuJoCo window beside Helm that draws the arms. It draws at 30 Hz
   in its own thread and never steps the physics, so closing or covering it does not slow the loop. With the task set
-  up, the task scene's three cameras also show in Helm's camera view ([Seeing it in Helm](#seeing-it-in-helm)).
+  up, the task scene's three cameras also show in Helm's camera view ([Seeing it in Helm](#seeing-it-in-helm)), and its
+  window can be moved or closed without touching them.
 - **No robot files.** The profile names a device and SSH identity, but a simulation does not read them.
 
 Close any other Helm first: two would share the runs folder's lock and the leaders' USB ports.
@@ -71,6 +72,11 @@ so the browser draws no 3D itself and takes no GPU from the simulation.
   113 ms between frames, with nothing watching, with every camera and the overview watched, and with a headset's
   depth asked for ([timing records](../simulation/MINERVA_TASK_SCENE.md#keeping-real-time-again-2026-12-08)).
 
+**The head without a headset.** With the task set up, the simulated head looks at the place on the table the
+workcell's own head camera looks at, from the session's start. The **Head** card's **Pan** and **Tilt** sliders turn
+its neck while the arms are engaged (T), and **Look at the table** takes it back. A headset takes over while it is on;
+after it, the head goes back to where it was aimed. The real head without a headset goes to its zero, as before.
+
 ### The headset with the simulation
 
 A Quest drives the simulated arms the way it drives the robot's ([Head and headset](../operator/HELM_MANUAL.md#head-and-headset)):
@@ -105,8 +111,9 @@ Discard write their line beside the episode, as on the robot.
 
 **Replay on simulated Minerva** drives the simulated arms with the chosen episode, as [Replay on the
 arms](../operator/LIVE_REPLAY.md) drives the robot's. Two folders of one name (two generated runs both called
-`bench-v1`, say) are refused, because an episode's name would not say which it is: rename one. A replay opens no task
-scene, so the camera views stay empty while it runs.
+`bench-v1`, say) are refused, because an episode's name would not say which it is: rename one. With the task set up
+first, a replay runs in the task scene, with the live cameras and the overview; it needs no leaders. The scene's cube
+starts at its own place, not where the episode's was, so a replay does not usually pick it up.
 
 **Policy mode** runs against the simulation too: a policy reads the simulated cameras the robot's way, and its rollout
 records with each frame labelled `policy` or `correction` ([Policy mode, in
@@ -146,10 +153,11 @@ that where the file applies. The arm joints hold at the gains and on the day the
 - Timing differs: the loop runs on this PC, where Windows' 15.6 ms clock and scheduling can move the cycle. Helm's loop
   process sets its own scheduling, which a run without it showed to matter (two of three runs expired a command).
 - The Teleop tab's Live receiver choices are hidden.
-- The directions come from Helm's runs folder. A fresh `--runs` folder falls back to a seed and mirrors right J3 and
-  J4; there the right arm's J2-J4 also lose their fitted gravity scales, and the session's `simulation` event lists
-  them under `gravity_unscaled`. To use the verified directions, point `--runs` at a folder that holds them, or
-  `--seed` at an earlier directions file.
+- The directions come from Helm's runs folder. For a joint it has not confirmed, `helm --sim` takes
+  `minerva-production-01`'s documented one (right J1, J3 and J4 reversed:
+  `evaluation.plants.documented_directions`, which the generator uses too) and says so when it starts. Nothing of it is
+  saved, because a real robot's Helm reads the same folder. A folder seeded from
+  `docs/devices/MINERVA_ARM_DIRECTIONS_20260924.json` alone counts only both J1s as confirmed, so it is right too.
 
 ### Where runs are written
 
