@@ -137,3 +137,32 @@ def test_the_joint_map_by_array_poses_as_one_joint_at_a_time(scene):
         pose.apply(first, q)
         stepwise.apply(second, list(q))  # A list too, as receiver rows come.
         assert np.array_equal(first.qpos, second.qpos) and np.array_equal(first.xpos, second.xpos)
+
+
+@pytest.mark.parametrize('lean', [0.0, 0.35])
+def test_the_audits_worked_out_ahead_query_the_pairs_each_steps_own_audit_does(lean):
+    """_audits_ahead against _audit_penetration, step by step: the same pairs in the same order, for the arms handing
+    the cube over and, leaning, driven into the table and each other. Near the table the per-step audit cost more than
+    the physics and ran helm --sim's scene slower than real time, which ended it."""
+    start, updates, step_s = contact_updates(6.0)
+    tilt = np.array([lean if name.endswith(('j2', 'j4')) else 0.0 for name in NAMES])
+    asked = {}
+    for ahead in (True, False):
+        scene = MinervaTaskScene(fixture_map(), NAMES, width=32, height=24)
+        if not ahead:
+            scene._posed_steps_ahead = scene._posed_steps
+        asked[ahead], audit = [], scene._audit_pairs
+        scene._audit_pairs = lambda pairs: (
+            asked[ahead].extend((round(scene.data.time, 6), *pair) for pair in pairs),
+            audit(pairs),
+        )
+        try:
+            scene._q = start + tilt
+            scene.reset()
+            for q in updates:
+                scene.update(q + tilt, step_s)
+            asked[ahead].append([(e['kind'], e.get('geoms'), e.get('depth_m')) for e in scene.events])
+        finally:
+            scene.close()
+    assert len(asked[True]) > 100  # Pairs were near: this is not the clear case.
+    assert asked[True] == asked[False]

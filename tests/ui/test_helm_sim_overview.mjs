@@ -111,6 +111,13 @@ overview.update(sim, true);
 assert.equal(status.textContent, 'Overview · 6 fps · drag to orbit, wheel to zoom');
 assert.equal(cameras.length, 1); // The same stream.
 
+// A scene that stopped says so, and what to do: its pictures alone would only go stale.
+overview.update({ ...sim, teleop: { ...sim.teleop, task: { error: 'RuntimeError: gone' } } }, true);
+assert.equal(
+  status.textContent,
+  'The simulated scene stopped (RuntimeError: gone). Stop the session and start it again.',
+);
+
 // Hidden again: the stream and the keepalive stop; a late frame is released unseen; a drag asks nothing.
 overview.update(sim, false);
 assert.equal(cameras[0].stopped, true);

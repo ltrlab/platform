@@ -38,6 +38,9 @@ BUCKET_HALF = SYNTHETIC.bucket_inner[0] / 2
 BUCKET_HEIGHT = SYNTHETIC.bucket_height
 PHYSICS_DT = 0.0005
 MAX_SOURCE_GAP_S = 0.25
+# A scene that is only watched, never one recording, takes a longer gap (a busy machine, a stalled loop) as a lapse: it
+# moves the robot to where it is now over this much scene time and goes on.
+LAPSE_CATCH_UP_S = 0.1
 # The penetration audit's shortcut (MinervaTaskScene._clear_of_everything): bounds found clear of the table, bucket and
 # other arm with this much room on every side stay clear while the bodies stay inside them; after bounds that are not,
 # the next check waits this many audits. A speed setting only: the audit's verdicts are the same at any values.
@@ -1190,8 +1193,10 @@ class MinervaTaskScene:
         geoms' surface velocities, all at once (as _surface_velocity, step by step), and every body's bounds over the
         steps the audit would check. Each physics step then gets the posed robot and surface velocities it got one
         step at a time. The steps' audits are taken only when those bounds are not clear of everything: bounds inside
-        bounds found clear (_clear_of_everything) would find no pair at any of them. scripts/sim/scene_step_cost.py
-        checks every physics step's inputs and results against _posed_steps, bit for bit."""
+        bounds found clear (_clear_of_everything) would find no pair at any of them. Otherwise the pairs each step's
+        audit would query are worked out ahead too (_audits_ahead): near the table most steps have none, and finding
+        that out at every step cost more than all the physics. scripts/sim/scene_step_cost.py checks every physics
+        step's inputs and results, and the events, against _posed_steps, bit for bit."""
         mj, ids, mocap = self.mj, self._collision_ids, self._mocap_ids
         if self._ahead is None:
             self._ahead = mj.MjData(self.model)
@@ -1220,7 +1225,10 @@ class MinervaTaskScene:
             poses['body_pos'][step], poses['body_rot'][step] = ahead.xpos[self._bodies], ahead.xmat[self._bodies]
         surface = self._surface_velocities(poses['geom_pos'], poses['geom_rot'])
         audited = count if moving else 1  # The steps whose audits _posed_steps takes: all while moving, else the first.
-        clear = self._clear_of_everything(*self._envelope(poses['body_pos'][:audited], poses['body_rot'][:audited]))
+        bounds = self._envelope(poses['body_pos'][:audited], poses['body_rot'][:audited])
+        audits = {}
+        if not self._clear_of_everything(*bounds):
+            audits = self._audits_ahead(poses['geom_pos'][: audited + 1], poses['geom_rot'][: audited + 1], bounds)
         for step in range(count):
             self.data.mocap_pos[mocap], self.data.mocap_quat[mocap] = (
                 poses['mocap_pos'][step],
@@ -1228,11 +1236,68 @@ class MinervaTaskScene:
             )
             self.model.geom_surfacevel[ids] = surface[step]
             mj.mj_step(self.model, self.data)
-            if not clear and step < audited:
-                self._audit_penetration()
+            if step in audits:
+                self._audit_pairs(audits[step])
             self._track_contacts()
-        if clear:  # The audits' poses, as the last of them would have kept them.
-            self._audited_poses = np.concatenate((poses['geom_pos'][audited], poses['geom_rot'][audited]), axis=1)
+        # The audits' poses, as the last of them would have kept them.
+        self._audited_poses = np.concatenate((poses['geom_pos'][audited], poses['geom_rot'][audited]), axis=1)
+
+    def _audits_ahead(self, position, rotation, bounds):
+        """{step: [(robot geom, other geom, event kind)]}: the pairs each step's audit (_audit_penetration) would
+        query, for the collision geoms' poses before the first step and after each ((steps + 1, geoms, 3), (steps + 1,
+        geoms, 9)); a step with none is left out. `bounds`: the bodies' bounds over all those steps (_envelope).
+
+        Only geoms of bodies whose bounds come near something can be in a pair, and of those only pairs whose bounds,
+        swept over the steps, meet; each is then tested at every step as _overlapping tests it: the same pairs, in
+        its order, for geoms that moved since the audit before."""
+        ids, environment, body, margin = self._collision_ids, self._environment_ids, self._row_body, 1e-12
+        fixed, fixed_halves = self._environment_bounds()
+        near, hit = self._near_bodies(*bounds, margin)
+        rows = np.flatnonzero((near | hit)[body])
+        if not len(rows):
+            return {}
+        steps, local = len(position) - 1, self.model.geom_aabb[ids[rows]]
+        turn = rotation[1:, rows].reshape(-1, 3, 3)
+        local = np.tile(local, (steps, 1))  # _world_aabbs' arithmetic, over every step at once.
+        shape = (steps, len(rows), 3)
+        centers = (position[1:, rows].reshape(-1, 3) + np.einsum('nij,nj->ni', turn, local[:, :3])).reshape(shape)
+        halves = np.einsum('nij,nj->ni', np.abs(turn), local[:, 3:]).reshape(shape)
+        low, high = (centers - halves).min(axis=0) - 1e-9, (centers + halves).max(axis=0) + 1e-9
+        # The geoms that moved in each step: against the last audit's poses for the first.
+        poses = np.concatenate((position[:, rows], rotation[:, rows]), axis=2)
+        last = np.full(poses.shape[1:], np.nan) if self._audited_poses is None else self._audited_poses[rows]
+        moved = np.any(poses[1:] != np.concatenate((last[None], poses[1:-1])), axis=2)  # All, with no audit before.
+        audits = {}
+
+        def add(pairs, meets, kind):
+            for step, k in np.argwhere(meets):
+                audits.setdefault(int(step), []).append((*pairs[k], kind))
+
+        with_env = near[body[rows]]
+        swept = np.all(
+            (low[:, None] <= (fixed + fixed_halves)[None]) & ((fixed - fixed_halves)[None] <= high[:, None]), axis=2
+        )
+        a, e = np.nonzero(swept & with_env[:, None])
+        if len(a):
+            meets = np.all(np.abs(centers[:, a] - fixed[e]) <= halves[:, a] + fixed_halves[e] + margin, axis=2)
+            pairs = [(int(ids[rows[i]]), int(environment[j])) for i, j in zip(a, e)]
+            add(pairs, meets & moved[:, a], 'forbidden_robot_environment_penetration')
+        place = {int(row): k for k, row in enumerate(rows)}
+        left, right = (
+            np.array([place[int(row)] for row in self._arm_rows[side] if hit[body[row]]], dtype=int)
+            for side in ('left', 'right')
+        )
+        if len(left) and len(right):
+            swept = np.all(
+                (low[left][:, None] <= high[right][None]) & (low[right][None] <= high[left][:, None]), axis=2
+            )
+            i, j = np.nonzero(swept)
+            a, b = left[i], right[j]
+            if len(a):
+                meets = np.all(np.abs(centers[:, a] - centers[:, b]) <= halves[:, a] + halves[:, b] + margin, axis=2)
+                pairs = [(int(ids[rows[m]]), int(ids[rows[n]])) for m, n in zip(a, b)]
+                add(pairs, meets & (moved[:, a] | moved[:, b]), 'forbidden_robot_robot_penetration')
+        return audits
 
     def _surface_velocities(self, position, rotation):
         """Every step's surface velocities (steps, geoms, 6) for the geoms' poses before each step and after the last
@@ -1564,7 +1629,11 @@ class MinervaTaskScene:
         self._audited_poses = poses
         if not changed.any():
             return
-        for robot, other, kind in self._overlapping(1e-12, changed, bounds):
+        self._audit_pairs(self._overlapping(1e-12, changed, bounds))
+
+    def _audit_pairs(self, pairs):
+        """The exact signed-distance query and verdict for each pair whose bounds overlap now."""
+        for robot, other, kind in pairs:
             key = (robot, other)
             if key in self._invalid_contacts:
                 continue
@@ -1755,6 +1824,15 @@ class SourceTimeline:
         self.previous = float(stamp)
         return duration, interval
 
+    def lapsed(self, stamp):
+        """Whether the source has gone on past what `advance` takes."""
+        return self.previous is not None and math.isfinite(stamp) and stamp - self.previous > MAX_SOURCE_GAP_S + 1e-8
+
+    def resume(self, stamp):
+        """Take up again after a lapse, for a scene nobody is recording: (scene time to spend, the source's)."""
+        interval, self.previous, self.remainder = float(stamp) - self.previous, float(stamp), 0.0
+        return LAPSE_CATCH_UP_S, interval
+
 
 class _ThreadTaskSceneView:
     """Latest-sample mailbox; all scene, renderer and episode work runs off control thread."""
@@ -1808,6 +1886,7 @@ class _ThreadTaskSceneView:
         self._writer = None
         self._latest = None
         self._source_changed_wall = None
+        self._lapses = 0  # Gaps in the source it took while only watched (LAPSE_CATCH_UP_S).
         self._lock = threading.Lock()
         self._commands = queue.Queue(maxsize=16)
         self._stop = threading.Event()
@@ -2000,7 +2079,11 @@ class _ThreadTaskSceneView:
                         )
                     timing = {'max_source_gap_s': MAX_SOURCE_GAP_S, 'source_interval_s': 0.0, 'physics_interval_s': 0.0}
                     if sample[2] is not None and sample[2] != timeline.previous:
-                        duration, interval = timeline.advance(sample[2])
+                        if writer is None and timeline.lapsed(sample[2]):
+                            duration, interval = timeline.resume(sample[2])
+                            self._lapses += 1  # While only watched, since the scene opened.
+                        else:  # A recording never takes a gap: it fails.
+                            duration, interval = timeline.advance(sample[2])
                         timing.update(source_interval_s=interval, physics_interval_s=duration)
                         target = np.asarray(sample[0], dtype=float)
                         if target.shape != (len(scene.names),) or not np.all(np.isfinite(target)):
@@ -2018,6 +2101,8 @@ class _ThreadTaskSceneView:
                                 completed += count
                                 here = initial + (target - initial) * (completed / steps)
                                 scene.update(here, count * PHYSICS_DT)
+                    if self._lapses:
+                        timing['lapses'] = self._lapses
                     self._publish(timing=timing)
                     if writer is not None and sample[2] != last_source and scene.data.time >= next_record - 1e-8:
                         if sample[2] is None or sample[2] == last_source:

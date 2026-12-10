@@ -61,6 +61,13 @@ robot's 5563-5565 or 5596.
   delays a recorded frame.
 - **Failure.** Encoding and sending happen in the publisher's own thread and never block. A port that cannot be bound
   or a failed send stops the live pictures, never the renderer.
+- **The window.** The MuJoCo window runs in its own thread on its own copy of the state (`task_render_process._Window`).
+  Windows holds a window's event loop, and the viewer's lock, while its title bar is dragged, so a renderer that shared
+  that lock stopped for as long as the drag, and the scene ended. Closing the window closes nothing else.
+- **Late.** Only a recorded frame has the 250 ms deadline. A preview, which is never recorded, may come late; a
+  renderer that answers nothing for 5 s is hung, and ends the scene. Likewise a gap over 250 ms in the source fails a
+  recording, while a scene that is only watched moves the robot to where it is over 0.1 s and goes on, counting it in
+  `timing.lapses`.
 - **Not data.** The live pictures are for viewing; episodes take their frames from the shared-memory buffer as before.
 - **The head's depth and pose.** Each live head picture goes with its depth, drawn from the same state
   (`MinervaTaskScene.render_depth`), as the robot's D435 node sends it: a `uint16` part in millimetres, the pinhole the
@@ -89,6 +96,10 @@ layout checks and the evaluation results keep the workcell's fixed head camera.
   the neck's zero it sits about 1.27 m up, on the head, not at the workcell's fixed mount.
 - **Following the head.** Every sample's `head` sets the neck's angles before the scene steps
   (`MinervaTaskScene.set_head`). The virtual head is only read: its commands come from Helm as on the robot.
+- **Without a headset** the simulated head looks where the workcell's head camera does (`workcell.head_camera_target`,
+  `Neck.look_at`), from the session's start, and Helm's sliders aim it (`HeadTeleop.aim`). At the neck's zero, where the
+  real head goes, the camera sees only the wall: 0% of its picture was the workcell, against 87% from the workcell's
+  own camera.
 - **Recording.** The head's columns are its raw servo positions (radians around π, as the robot records them), each
   also its command because the virtual head follows its commands exactly. Each frame's head sample is the reading's
   time, the neck's CAD angles and the camera's pose (`head_camera_pose`); a reading newer than the arms' paired
@@ -192,6 +203,17 @@ before, it recorded the right wrist and the head at 20 Hz. `TaskSceneView` keeps
 | Nothing watching | 449 | 14.98 Hz | 110 ms | none |
 | Helm's camera relay watching every camera and the overview (`--watch`) | 449 | 14.97 Hz | 110 ms | none |
 | As a headset (`--watch --headset`): depth asked for, the head looking around | 450 | 14.98 Hz | 113 ms | none |
+
+Those ran with `--no-viewer`. With the MuJoCo window open, as `helm --sim` runs, the same recordings reached only
+13.7 Hz until the window had its own thread (below); they now reach 14.9–15.0 Hz with at most 112 ms.
+
+**Near the table** (2026-12-09). The scene still fell behind real time wherever the arms came near the table, because
+the penetration audit then ran its full cull at every physics step, and after 250 ms of falling behind the scene ended.
+Replaying a generated episode took up to 1.2 times real time there (2.8 at worst), against 0.36 in free space. The
+audit now works out, once an update, which pairs' bounds meet at any of its steps (`_audits_ahead`), and queries those
+alone. The same replay takes 0.35–0.41 throughout, 0.62 at most with the cube gripped (69 contacts). Every physics step
+(69,033) and every event match `455b501` bit for bit, and `tests/unit/test_task_scene_speed.py` checks that each step
+queries the same pairs.
 
 Frames come on the scene's iterations, so the gaps alternate around the 67 ms period (median 60–70 ms). The relay
 delivered 6.0–6.2 frames a second per camera, and every frame recorded a head sample. A recorded frame now holds all

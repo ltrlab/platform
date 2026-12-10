@@ -7,7 +7,6 @@ sample. Neither rendering nor image encoding runs under the physics/control GIL.
 
 from __future__ import annotations
 import os
-from contextlib import nullcontext
 from pathlib import Path
 import uuid
 from multiprocessing import shared_memory
@@ -78,7 +77,16 @@ class _WindowsChildJob:
             self.handle = None
 
 
+# A recorded frame's pictures come back within this of its state, or the recording fails.
+CAPTURE_DEADLINE_S = 0.25
+# A preview (the window's and the live pictures' state, never recorded) may come late: the window's desktop, the GPU
+# or a busy machine can hold one up. A renderer that has answered nothing for this long is hung, and ends the scene.
+RENDERER_HUNG_S = 5.0
+
+
 class SceneRenderer:
+    _capture = True  # Whether the request out now is a recorded frame's: its deadline is the capture's.
+
     def __init__(self, scene, camera_roles, *, directory, viewer=False, live=None):
         """`live`: {role: loopback endpoint} for the cameras' live pictures (simulation.live_cameras), or None."""
         self.scene, self.camera_roles = scene, tuple(camera_roles)
@@ -157,6 +165,7 @@ class SceneRenderer:
         # The neck's angles with its state: the renderer's head pose feed sends them (MinervaTaskScene.head_sample).
         head = self.scene.head_angles() if getattr(self.scene, 'neck', None) is not None else None
         self._requests.put_nowait((state.tolist(), packet, head))
+        self._capture = packet is not None
         self._submitted_at = time.monotonic()
 
     def result(self):
@@ -164,14 +173,20 @@ class SceneRenderer:
             raise RuntimeError(self.error)
         try:
             packet, completed_at = self._results.get_nowait()
-            if self._submitted_at is not None and completed_at - self._submitted_at > 0.25:
-                raise RuntimeError('camera renderer exceeded 250 ms capture deadline')
+            if self._submitted_at is not None:
+                self._check_deadline(completed_at - self._submitted_at)
             self._submitted_at = None
             return packet
         except queue.Empty:
-            if self._submitted_at is not None and time.monotonic() - self._submitted_at > 0.25:
-                raise RuntimeError('camera renderer exceeded 250 ms capture deadline')
+            if self._submitted_at is not None:
+                self._check_deadline(time.monotonic() - self._submitted_at)
             return None
+
+    def _check_deadline(self, waited):
+        if self._capture and waited > CAPTURE_DEADLINE_S:
+            raise RuntimeError('camera renderer exceeded 250 ms capture deadline')
+        if waited > RENDERER_HUNG_S:
+            raise RuntimeError(f'camera renderer has not answered for {RENDERER_HUNG_S:.0f} s')
 
     def _run(self):
         try:
@@ -232,7 +247,61 @@ class SceneRenderer:
             pass
 
 
-def _publish_live(scene, publisher, images, packets, window, overview=None):
+class _Window:
+    """The MuJoCo window onto the scene, in its own thread on its own copy of the state, newest only. While a window
+    is dragged or resized, Windows holds its event loop inside the drag, with the viewer's lock held: whoever waits
+    for that lock waits as long as the drag lasts. Only this thread does, so the cameras, the live pictures and a
+    recording go on, and the window catches up when it is let go. Closing it closes nothing else."""
+
+    def __init__(self, scene):
+        from mujoco import viewer
+
+        from .task_scene import RENDER_FLAGS
+
+        self._mj, self._model, self._data = scene.mj, scene.model, scene.mj.MjData(scene.model)
+        self._spec = scene.mj.mjtState.mjSTATE_INTEGRATION
+        self._mj.mj_copyData(self._data, self._model, scene.data)
+        self._handle = viewer.launch_passive(self._model, self._data, show_left_ui=False, show_right_ui=False)
+        self._handle.opt.geomgroup[:] = scene.visual_groups
+        for flag, value in RENDER_FLAGS.items():
+            self._handle.user_scn.flags[getattr(self._mj.mjtRndFlag, flag)] = value
+        self._handle.sync()
+        self._lock, self._wake, self._stop = threading.Lock(), threading.Event(), threading.Event()
+        self._latest = None
+        self._thread = threading.Thread(target=self._run, daemon=True, name='task-window')
+        self._thread.start()
+
+    def show(self, state):
+        """The newest integration state, drawn when the window can; an older one not yet drawn is dropped."""
+        with self._lock:
+            self._latest = state
+        self._wake.set()
+
+    def _run(self):
+        try:
+            while not self._stop.is_set() and self._handle.is_running():
+                self._wake.wait(0.1)
+                self._wake.clear()
+                with self._lock:
+                    state, self._latest = self._latest, None
+                if state is None:
+                    continue
+                with self._handle.lock():
+                    self._mj.mj_setState(self._model, self._data, state, self._spec)
+                    self._mj.mj_forward(self._model, self._data)
+                self._handle.sync()
+        except Exception as exc:  # noqa: BLE001 - a window to look at: without it the scene runs on.
+            print(f'task window: {type(exc).__name__}: {exc}', file=sys.stderr, flush=True)
+        finally:
+            self._handle.close()
+
+    def close(self):
+        self._stop.set()
+        self._wake.set()
+        self._thread.join(timeout=0.5)  # Held in a drag, it ends with this process.
+
+
+def _publish_live(scene, publisher, images, packets, overview=None):
     """After a request's response: the live pictures the publisher wants now, taken from the recorded frame where it
     drew them and drawn here only while no request waits, so a live picture never delays a recorded one. The overview
     (simulation.live_cameras.OverviewCamera) only while a page asks for it. The head's picture goes with its depth,
@@ -247,15 +316,13 @@ def _publish_live(scene, publisher, images, packets, window, overview=None):
     asked = overview is not None and OVERVIEW in roles and overview.wanted()
     depth = {}
     if (missing or asked) and packets.empty():
-        with window.lock() if window is not None else nullcontext():
-            if missing:
-                drawn, _ = scene.render(missing)
-                pictures.update(drawn)
-            if asked:
-                pictures[OVERVIEW] = overview.render()
+        if missing:
+            drawn, _ = scene.render(missing)
+            pictures.update(drawn)
+        if asked:
+            pictures[OVERVIEW] = overview.render()
     if 'head' in pictures and publisher.head_intrinsics is not None and packets.empty():
-        with window.lock() if window is not None else nullcontext():
-            depth['head'] = scene.render_depth('head')
+        depth['head'] = scene.render_depth('head')
     if pictures:
         publisher.offer(pictures, depth=depth, head=scene.head_sample() if 'head' in pictures else None)
 
@@ -302,15 +369,7 @@ def _worker():
         pixels = np.ndarray((len(roles), scene.height, scene.width, 3), np.uint8, buffer=memory.buf)
         scene.render(roles)  # Warm actual GL assets before readiness.
         if visible:
-            from mujoco import viewer
-
-            window = viewer.launch_passive(scene.model, scene.data, show_left_ui=False, show_right_ui=False)
-            window.opt.geomgroup[:] = scene.visual_groups
-            from .task_scene import RENDER_FLAGS
-
-            for flag, value in RENDER_FLAGS.items():
-                window.user_scn.flags[getattr(scene.mj.mjtRndFlag, flag)] = value
-            window.sync()
+            window = _Window(scene)
         if live:
             from .live_cameras import IDENTITIES, OVERVIEW, LivePublisher, OverviewCamera
 
@@ -338,24 +397,20 @@ def _worker():
             spec = scene.mj.mjtState.mjSTATE_INTEGRATION
             if state.shape != (scene.mj.mj_stateSize(scene.model, spec),) or not np.all(np.isfinite(state)):
                 raise ValueError('malformed render state')
-            if window is not None and not window.is_running():
-                raise RuntimeError('task viewer closed')
-            # The worker owns both GL contexts; no viewer lock ever reaches physics.
-            with window.lock() if window is not None else nullcontext():
-                scene.mj.mj_setState(scene.model, scene.data, state, spec)
-                if packet.get('head'):
-                    scene.set_head(packet['head'])  # The neck's pose is the state's already; its angles go with it.
-                scene.mj.mj_forward(scene.model, scene.data)
-                images = stamps = None
-                if packet['capture']:
-                    images, stamps = scene.render(roles)
-                    for i, name in enumerate(roles):
-                        pixels[i] = images[name]
+            scene.mj.mj_setState(scene.model, scene.data, state, spec)
+            if packet.get('head'):
+                scene.set_head(packet['head'])  # The neck's pose is the state's already; its angles go with it.
+            scene.mj.mj_forward(scene.model, scene.data)
+            images = stamps = None
+            if packet['capture']:
+                images, stamps = scene.render(roles)
+                for i, name in enumerate(roles):
+                    pixels[i] = images[name]
             if window is not None:
-                window.sync()
+                window.show(state)  # Its own thread's; never waited for.
             _write(sys.stdout.buffer, {'camera_times': stamps})
             if publisher is not None:
-                _publish_live(scene, publisher, images, packets, window, overview)
+                _publish_live(scene, publisher, images, packets, overview)
     except EOFError:
         pass
     except Exception as exc:

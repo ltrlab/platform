@@ -265,6 +265,77 @@ def test_view_callback_does_not_wait_on_renderer_and_stale_readiness_expires(tmp
     )
 
 
+@pytest.mark.parametrize('recording', [False, True])
+def test_a_watched_scene_takes_up_again_after_a_stall_and_a_recording_never_does(tmp_path, monkeypatch, recording):
+    """helm --sim's scene quit for good whenever its source ran more than 250 ms ahead of it, as any slow stretch
+    made it. Nobody recording, it now catches up and goes on; a recording still fails on the gap, as before."""
+    import time
+    from types import SimpleNamespace
+    from robot_platform.simulation import task_scene
+    from robot_platform.simulation.minerva_sim import SCENE
+
+    class Scene:
+        def __init__(self, *args, **kwargs):
+            self.names, self.capabilities, self.run_id, self.neck = NAMES, {}, 'lapse-fixture', None
+            self.data, self.model, self._q = SimpleNamespace(time=0.0), object(), np.zeros(14)
+            self.mj = SimpleNamespace(mj_forward=lambda *args: None)
+
+        def _pose(self, q):
+            pass
+
+        def snapshot(self):
+            return {'scene_time': self.data.time, 'training_eligible': True, 'forbidden_contacts': []}
+
+        def update(self, q, dt):
+            self._q, self.data.time = np.array(q), self.data.time + dt
+
+        def close(self):
+            pass
+
+    class Renderer:
+        def __init__(self, scene, roles, **kwargs):
+            import threading
+
+            self.ready, self.error = threading.Event(), None
+            self.ready.set()
+
+        submit = lambda self, packet: None  # noqa: E731
+        result = lambda self: None  # noqa: E731
+        close = lambda self: None  # noqa: E731
+
+    monkeypatch.setattr(task_scene, '_SceneRenderer', Renderer)
+    monkeypatch.setattr(task_scene, 'MinervaTaskScene', Scene)
+    view = task_scene._ThreadTaskSceneView(
+        SCENE, {}, NAMES, directory=tmp_path, viewer=False, rate_hz=100.0, record_hz=20.0
+    )
+
+    def until(predicate):
+        deadline = time.monotonic() + 3
+        while not predicate() and time.monotonic() < deadline:
+            time.sleep(0.005)
+        assert predicate(), view.snapshot()
+
+    try:
+        view.show(np.zeros(14), np.zeros(14), 100.0)
+        until(lambda: view.health()['capture_ready'])
+        view.show(np.ones(14), np.ones(14), 100.05)  # No lapse: the scene goes with its source.
+        until(lambda: view.snapshot()['task']['scene_time'] == pytest.approx(0.05, abs=0.001))
+        if recording:
+            view.command('start_record')
+            until(lambda: (view.snapshot()['last_command'] or {}).get('state') == 'complete')
+        view.show(np.ones(14), np.ones(14), 100.45)
+        if recording:
+            until(lambda: 'source interval 0.400000s outside' in (view.health()['error'] or ''))
+            assert not view.health()['available']
+        else:
+            until(lambda: view.snapshot()['timing'].get('lapses') == 1)
+            view.show(np.ones(14), np.ones(14), 100.5)
+            until(lambda: view.snapshot()['task']['scene_time'] == pytest.approx(0.2, abs=0.001))
+            assert view.health()['available'] and not view.health()['error']
+    finally:
+        view.close()
+
+
 def test_proxy_visuals_keep_identical_contacts_and_remove_unused_gpu_meshes(scene):
     cad = MinervaTaskScene(fixture_map(), NAMES, visual_mode='cad', width=160, height=120)
     try:
@@ -403,10 +474,107 @@ def test_renderer_validates_completion_deadline_even_if_result_is_already_ready(
     renderer.error = None
     renderer._results = queue.Queue(maxsize=1)
     renderer._submitted_at = time.monotonic() - 1.0
-    packet = {'preview': True}
+    packet = {'camera_times': {}}  # A recorded frame's.
     renderer._results.put((packet, renderer._submitted_at + (0.3 if completed_late else 0.2)))
     if completed_late:
         with pytest.raises(RuntimeError, match='250 ms'):
             renderer.result()
     else:
         assert renderer.result() == packet  # Timely completion, late polling is allowed.
+
+
+def test_a_late_preview_is_only_late_and_a_recorded_frame_still_has_its_deadline():
+    """The window's and the live pictures' previews are never recorded: one held up past the capture deadline (a busy
+    machine) must not end the scene, as it did. A hung renderer still does, and a recorded frame's deadline stands."""
+    import queue, time
+    from types import SimpleNamespace
+    from robot_platform.simulation.task_render_process import CAPTURE_DEADLINE_S, RENDERER_HUNG_S, SceneRenderer
+
+    assert CAPTURE_DEADLINE_S == 0.25
+    renderer = object.__new__(SceneRenderer)
+    renderer.error, renderer._results, renderer._requests = None, queue.Queue(maxsize=1), queue.Queue(maxsize=1)
+    renderer.scene = SimpleNamespace(
+        model=None,
+        data=None,
+        mj=SimpleNamespace(
+            mjtState=SimpleNamespace(mjSTATE_INTEGRATION=0),
+            mj_stateSize=lambda model, spec: 1,
+            mj_getState=lambda model, data, state, spec: state.fill(0.0),
+        ),
+    )
+    renderer.submit(None)
+    renderer._submitted_at = time.monotonic() - 1.0
+    assert renderer.result() is None  # Late, and waited for.
+    renderer._results.put(({'preview': True}, time.monotonic()))
+    assert renderer.result() == {'preview': True}
+    renderer._requests.get_nowait()
+    renderer.submit(None)
+    renderer._submitted_at = time.monotonic() - RENDERER_HUNG_S - 0.1
+    with pytest.raises(RuntimeError, match='has not answered'):
+        renderer.result()
+    renderer._requests.get_nowait()
+    renderer.submit({'q': ()})  # A recorded frame.
+    renderer._submitted_at = time.monotonic() - 0.251
+    with pytest.raises(RuntimeError, match='250 ms capture deadline'):
+        renderer.result()
+
+
+def test_a_window_being_dragged_or_closed_never_holds_up_the_renderer(monkeypatch):
+    """While a window is dragged Windows keeps its event loop, and the viewer's lock, inside the drag: showing the
+    window a new state must not wait for it, or every picture and recording does (it ended the scene)."""
+    import threading, time
+    from mujoco import viewer
+    from robot_platform.simulation.task_render_process import _Window
+
+    dragged, drawn, running = threading.Lock(), [], [True]
+
+    class Handle:
+        opt = type('Opt', (), {'geomgroup': np.zeros(6)})()
+        user_scn = type('Scene', (), {'flags': np.zeros(10)})()
+
+        def lock(self):
+            return dragged
+
+        def sync(self):
+            drawn.append(float(data[0].time))
+
+        def is_running(self):
+            return running[0]
+
+        def close(self):
+            running[0] = False
+
+    data = []
+    monkeypatch.setattr(viewer, 'launch_passive', lambda model, d, **kwargs: data.append(d) or Handle())
+    scene = MinervaTaskScene(fixture_map(), NAMES, width=32, height=24)
+    try:
+        window = _Window(scene)
+        assert data[0] is not scene.data  # Its own copy: the renderer never shares the state a window draws.
+        spec = scene.mj.mjtState.mjSTATE_INTEGRATION
+
+        def state(at):
+            scene.data.time = at
+            values = np.empty(scene.mj.mj_stateSize(scene.model, spec))
+            scene.mj.mj_getState(scene.model, scene.data, values, spec)
+            return values
+
+        def until(predicate):
+            deadline = time.monotonic() + 3
+            while not predicate() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert predicate()
+
+        window.show(state(1.0))
+        until(lambda: drawn and drawn[-1] == 1.0)
+        with dragged:  # The title bar held.
+            started = time.monotonic()
+            for k in range(50):
+                window.show(state(2.0 + k))
+            assert time.monotonic() - started < 0.2 and drawn[-1] == 1.0
+        until(lambda: drawn[-1] == 51.0)  # Let go: the newest state, the ones between dropped.
+        running[0] = False  # The operator closes it: showing it more is harmless.
+        until(lambda: not window._thread.is_alive())
+        window.show(state(99.0))
+        window.close()
+    finally:
+        scene.close()

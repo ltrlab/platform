@@ -92,12 +92,15 @@ export class SimOverview {
       this.cancel(this.keepalive);
     }
     if (this.status) {
-      const stats = this.camera?.stats;
+      const stats = this.camera?.stats,
+        stopped = state?.teleop?.task?.error;
       this.status.textContent = !this.camera
         ? ''
-        : stats.fresh
-          ? `Overview · ${stats.fps.toFixed(0)} fps · drag to orbit, wheel to zoom`
-          : `Overview: ${stats.message || 'waiting for the scene'}`;
+        : stopped
+          ? `The simulated scene stopped (${stopped}). Stop the session and start it again.`
+          : stats.fresh
+            ? `Overview · ${stats.fps.toFixed(0)} fps · drag to orbit, wheel to zoom`
+            : `Overview: ${stats.message || 'waiting for the scene'}`;
     }
   }
 
