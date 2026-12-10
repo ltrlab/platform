@@ -112,8 +112,18 @@ Discard write their line beside the episode, as on the robot.
 **Replay on simulated Minerva** drives the simulated arms with the chosen episode, as [Replay on the
 arms](../operator/LIVE_REPLAY.md) drives the robot's. Two folders of one name (two generated runs both called
 `bench-v1`, say) are refused, because an episode's name would not say which it is: rename one. With the task set up
-first, a replay runs in the task scene, with the live cameras and the overview; it needs no leaders. The scene's cube
-starts at its own place, not where the episode's was, so a replay does not usually pick it up.
+first, a replay runs in the task scene, with the live cameras and the overview; it needs no leaders.
+
+A simulated episode is replayed in the scene it was recorded in: its table and bucket, its cube where its first frame
+had it, and its grippers. The cube goes back there each time playback starts from the first frame, not after a pause.
+A generated episode's grippers stall on the cube, as they did when it was recorded; everywhere else in `helm --sim`
+they close as far as they are told, through the cube, and throw it. Helm's joint table and 3D model still show the
+gripper closing all the way: only the scene feels the cube. A robot's recording does not say where its cube was, so it
+is replayed in the scene as it is, and Helm says so.
+
+A finished replay ends with the arms wherever the episode left them, often over or in the bucket. Engaging again takes
+them straight to the first frame from there, and may pass through the bucket. Nothing stops that in simulation, and the
+robot would take the same path.
 
 **Policy mode** runs against the simulation too: a policy reads the simulated cameras the robot's way, and its rollout
 records with each frame labelled `policy` or `correction` ([Policy mode, in

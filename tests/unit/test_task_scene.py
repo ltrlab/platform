@@ -51,6 +51,18 @@ def test_scene_has_one_free_object_and_truthful_contact_manifest(scene):
     assert scene.reset()['run_id'] != before
 
 
+def test_the_cube_can_be_told_where_to_start_and_stays_told(scene, monkeypatch):
+    monkeypatch.setattr(scene, '_cube_start', None)  # Restored for the tests after.
+    scene._q = np.zeros(14)
+    place = {'position': (0.3, -0.3, TABLE_TOP + CUBE_HALF), 'quaternion': (np.cos(0.2), 0.0, 0.0, np.sin(0.2))}
+    for state in (scene.reset(cube=place), scene.update(np.zeros(14), 0.05), scene.reset()):
+        assert state['cube_position'] == pytest.approx(place['position'], abs=1e-3)
+        assert state['cube_quaternion'] == pytest.approx(place['quaternion'], abs=1e-3)
+    with pytest.raises(ValueError, match='length 1'):
+        scene.reset(cube=dict(place, quaternion=(1.0, 1.0, 0.0, 0.0)))
+    assert scene.reset()['cube_position'] == pytest.approx(place['position'], abs=1e-3)
+
+
 def test_real_contact_pickup_handoff_and_bucket_outcome(scene):
     waypoints = FIXTURE['waypoints']
     q = np.array(waypoints[0]['q'])

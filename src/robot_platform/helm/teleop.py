@@ -525,6 +525,11 @@ class TeleopCore:
         # its own (helm.head_teleop.HeadProcess), never in the arms' loop nor their interpreter. Virtual, its harness
         # answers at once, and it cycles on the arms' ticks.
         self.head_process, self._head_loop, self._head_noticed = bool(self.live_arm), None, False
+        # A simulated replay's scene is its recording's (_take_recorded_scene): the cube's pose at its first frame, or
+        # None; and whether it is 'recorded', or the scene's 'own' start because the recording does not say.
+        self._recorded_cube = self._cube_start = None
+        if self.simulation is not None and self.simulation.get('task_scene') and self._source_kind == 'episode':
+            self._take_recorded_scene()
         if bundle.get('head') is not None:
             from .head_teleop import HeadTeleop
 
@@ -584,6 +589,32 @@ class TeleopCore:
             self._event('simulation_look', aimed=False, reason=str(exc))
         return dict.fromkeys(JOINTS, 0.0)
 
+    def _take_recorded_scene(self):
+        """A simulated replay happens where its episode was recorded: the scene's table and bucket are the recording's,
+        the cube starts where it was at the first frame, and the grippers stall on it if they did then. An episode
+        that does not say (a robot's recording, say) is replayed in the scene as it is."""
+        from robot_platform.simulation.recorded_scene import recorded_scene
+
+        self._cube_start, recorded = 'own', None
+        try:
+            recorded = recorded_scene(self._episode_path())
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            # An episode that cannot be read at all stops the session where it is opened to be replayed.
+            print(f'Replay: the recorded scene could not be read: {exc}', flush=True)
+        if recorded is not None:
+            self.simulation = dict(self.simulation, workcell=recorded['workcell'], grippers=recorded['grippers'])
+            self._recorded_cube, self._cube_start = recorded['cube'], 'recorded'
+
+    def _place_recorded_cube(self):
+        """Start the simulated scene over with the cube where the replayed episode's first frame had it."""
+        cube, capture = getattr(self, '_recorded_cube', None), self.task_capture
+        if cube is None or capture is None:
+            return
+        try:
+            capture.command('reset', {'cube': cube})
+        except RuntimeError as exc:  # A scene that has stopped says so itself.
+            self._event('replay_cube', placed=False, reason=str(exc))
+
     def _open_simulation(self, derived, model, reference):
         from robot_platform.simulation.minerva_sim import open_simulation
 
@@ -605,6 +636,7 @@ class TeleopCore:
             live=self.simulation.get('live'),  # Where Helm's camera relay finds the cameras (helm.cli, --sim).
             neck=self._simulated_neck(),
             capture=self.simulation.get('capture'),
+            grippers=self.simulation.get('grippers'),  # A replay's, as recorded (_take_recorded_scene).
         )
         self.scheduling['receiver'] = prefer_responsive(receiver.harness.process.pid)
         return receiver
@@ -881,6 +913,7 @@ class TeleopCore:
             harness = self.open_simulation(derived, model, reference)
             self._closers.append(harness.close)
             self.task_capture = getattr(harness, 'task_view', None)
+            self._place_recorded_cube()
             if hasattr(harness, 'capture_label'):
                 # The scene records who drives each frame and the lifecycle state, as the robot's capture does.
                 harness.capture_label = self._capture_label
@@ -1058,7 +1091,10 @@ class TeleopCore:
             self.message += (
                 f" REPLAY at {self.source.speed:g}×: Engage (T) first aligns the arms to the episode's "
                 'first frame, then replays it; Hold pauses it.'
-            )
+            ) + {
+                'recorded': ' The cube starts where the recording had it.',
+                'own': " The recording does not say where its cube was: it starts at the scene's own place.",
+            }.get(self._cube_start, '')
 
     @property
     def _source_kind(self):
@@ -1110,17 +1146,26 @@ class TeleopCore:
                 describe=info.get('describe'),
             )
             return PolicySource(names, action_dt=info['action_dt'], policy=SimpleNamespace(name=info['name']))
-        from robot_platform.helm.episode_worker import resolve_episode
         from robot_platform.teleop.episode_source import EpisodeSource
 
         spec = self.source_spec
-        roots = spec.get('root') or Path.home() / 'minerva' / 'evidence'  # One folder or several.
-        path = resolve_episode(roots, spec['episode'])
-        source = EpisodeSource.load(path, names, speed=spec['speed'], episode=spec['episode'])
+        source = EpisodeSource.load(self._episode_path(), names, speed=spec['speed'], episode=spec['episode'])
         self._event(
-            'replay', episode=spec['episode'], speed=spec['speed'], duration_s=source.duration, frames=len(source.times)
+            'replay',
+            episode=spec['episode'],
+            speed=spec['speed'],
+            duration_s=source.duration,
+            frames=len(source.times),
+            **({'cube_start': self._cube_start, 'cube': self._recorded_cube} if self._cube_start else {}),
         )
         return source
+
+    def _episode_path(self):
+        """The file of the episode to replay."""
+        from robot_platform.helm.episode_worker import resolve_episode
+
+        roots = self.source_spec.get('root') or Path.home() / 'minerva' / 'evidence'  # One folder or several.
+        return resolve_episode(roots, self.source_spec['episode'])
 
     def close(self):
         failures = []
@@ -1869,6 +1914,11 @@ class TeleopCore:
         self._head_cycle(action if record.get('accepted') else None, started)
         self.sequence += 1
         current = lifecycle.state
+        playing = current == 'TELEOP' and previous != 'TELEOP' and self._source_kind == 'episode'
+        if playing and source.t == 0.0:
+            # Playback starts now, the arms at the first frame: aligning may have knocked the cube, and a replay from
+            # the start again finds it wherever the last one left it.
+            self._place_recorded_cube()
         self._powered = self._powered or current != 'DISABLED'
         blocked = record.get('blocked')
         if blocked and self._shown_block != blocked.split(' (')[0]:
@@ -2303,10 +2353,12 @@ class TeleopCore:
         """A replay session's episode and playback position; before its episode is read, just which one."""
         if self._source_kind != 'episode':
             return None
+        cube = getattr(self, '_cube_start', None)  # Simulated with a task scene: 'recorded' or the scene's 'own'.
         if getattr(self, 'source', None) is not None:
-            return self.source.snapshot()
+            return dict(self.source.snapshot(), cube=cube)
         spec = self.source_spec
         return dict(
+            cube=cube,
             episode=spec['episode'],
             speed=spec['speed'],
             time_s=None,

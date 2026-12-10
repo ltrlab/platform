@@ -189,6 +189,11 @@ assert.match(live.replayNote('ENGAGING', playing), /^Aligning/);
 assert.match(live.replayNote('TELEOP', playing), /^Replaying/);
 assert.match(live.replayNote('HOLD', { ...playing, finished: true }), /^Finished: .*from the start/);
 assert.equal(live.replayNote('TELEOP', null), '');
+// In simulation: the cube starts where the recording had it, or the page says it cannot know.
+assert.match(live.replayNote('HOLD', { ...playing, finished: true, cube: 'recorded' }), /the cube back where it began/);
+assert.doesNotMatch(live.replayNote('TELEOP', { ...playing, cube: 'recorded' }), /cube/);
+assert.match(live.replayNote('IDLE', { ...playing, cube: 'own' }), /^Enable \(E\).*may miss it\.$/);
+assert.doesNotMatch(live.replayNote('HOLD', { ...playing, cube: null }), /cube/);
 
 // Teleop's card: one recorded frame per camera at the playback frame, each camera loading only its latest.
 const node = (tag) => ({

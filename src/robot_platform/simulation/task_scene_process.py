@@ -32,6 +32,7 @@ class TaskSceneView(ProcessCapture):
         workcell=None,
         live=None,
         neck=None,
+        grippers=None,
     ):
         if rate_hz <= 0 or record_hz <= 0 or record_hz > rate_hz:
             raise ValueError('rates must satisfy 0 < record_hz <= rate_hz')
@@ -66,6 +67,7 @@ class TaskSceneView(ProcessCapture):
             workcell=resolve_workcell(workcell).describe(),
             live=dict(live) if live else None,  # The cameras' live picture endpoints (simulation.live_cameras).
             neck=dict(neck) if neck else None,  # The simulated neck (simulation.neck.neck_spec).
+            grippers=dict(grippers) if grippers else None,  # Driven grippers (MinervaTaskScene's).
         )
         self.camera_roles = tuple(camera_roles)
         self._record_intent = False
@@ -81,9 +83,20 @@ class TaskSceneView(ProcessCapture):
                 self._record_intent = False
             raise
 
-    def show(self, q, qcmd=None, source_time=None, authority='human', command_valid=True, head=None, lifecycle=None):
+    def show(
+        self,
+        q,
+        qcmd=None,
+        source_time=None,
+        authority='human',
+        command_valid=True,
+        head=None,
+        lifecycle=None,
+        drives=None,
+    ):
         """`head`: the virtual head's reading paired with this sample (helm.head_teleop.HeadTeleop.sample), or None;
-        `authority` and `lifecycle`: who drives it and the lifecycle state, recorded with its frames."""
+        `authority` and `lifecycle`: who drives it and the lifecycle state, recorded with its frames; `drives`: the
+        driven grippers' commands now, or None."""
         with self._lock:
             command = self._state.get('last_command') or {}
             if (command.get('action') == 'stop_record' and command.get('state') == 'complete') or (
@@ -103,6 +116,7 @@ class TaskSceneView(ProcessCapture):
                 command_valid is True,
                 head,
                 lifecycle,
+                drives,
             ),
             source_time=source_time,
         )
@@ -111,6 +125,12 @@ class TaskSceneView(ProcessCapture):
 def _worker():
     from .task_scene import _ThreadTaskSceneView
 
+    if sys.platform == 'win32':
+        # Windows slows a process without a window when it sees fit, here by a fifth: enough, with both grippers on the
+        # cube, for the scene to fall behind real time (2026-12-10). On Linux the hints are the control loop's own CPUs.
+        from robot_platform.control.scheduling import prefer_responsive
+
+        prefer_responsive(priority=False)
     view = None
     stopped = threading.Event()
     ids = {}

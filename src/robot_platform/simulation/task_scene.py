@@ -23,6 +23,7 @@ import numpy as np
 from . import room
 from .fiducials import cell_center, grid, white_runs
 from .minerva_sim import ModelPose, SCENE
+from .recorded_scene import cube_pose
 from .workcell import APPEARANCE, LEG_HALF, SYNTHETIC, resolve as resolve_workcell
 
 CAMERAS = ('left_wrist', 'right_wrist', 'head')
@@ -112,6 +113,10 @@ GRIP_SOLREF, GRIP_SOLIMP = (2 * PHYSICS_DT, 1.0), (0.99, 0.999, 0.001)
 FINGER_SLICE, FINGER_NECK = 0.005, 0.8  # m, share
 _FINGER_PIECES = {}  # _finger_pieces by posed finger surface.
 DRIVE_FIELDS = ('inertia', 'friction', 'viscous', 'max_effort')
+# As fast as a driven jaw slides (its drive's 10 rad/s, 9.2 mm a radian, and a little more): how far one may have gone
+# from where it was when its audits are worked out ahead.
+JAW_SPEED_M_S = 0.1
+PENETRATION_M = 0.002  # A robot geom this deep in the table, the bucket or the other arm is a forbidden contact.
 # A fiducial tag is drawn as flat boxes stacked this far apart on the table top: its white label, the black square on
 # that and the code's white cells on top, so the renderer draws each over the one below. A drawing order, not the
 # paper's thickness, which is not modelled.
@@ -735,6 +740,7 @@ class MinervaTaskScene:
         self.fk_data = mujoco.MjData(self.fk_model)
         self.pose = ModelPose(self.fk_model, joint_map, self.names)
         self.driven = grippers is not None
+        self.grippers_spec = copy.deepcopy(grippers)
         drives = self._drive_parameters(joint_map, grippers) if self.driven else None
         from .neck import Neck
 
@@ -765,6 +771,7 @@ class MinervaTaskScene:
                 qpos=int(self.model.jnt_qposadr[hinge]),
                 dof=int(self.model.jnt_dofadr[hinge]),
                 slides=[(int(self.model.jnt_qposadr[j]), int(self.model.jnt_dofadr[j])) for j in slides],
+                slide=slides[0],  # Both jaws slide along one axis.
                 actuator=self._id('actuator', f'task/{side}_gripper/drive'),
                 wrist=self._id('body', WRISTS[side]),
                 torque=0.0,
@@ -859,6 +866,7 @@ class MinervaTaskScene:
         }
         self._renderer = None
         self._q = None
+        self._cube_start = None  # Where reset() puts the cube, once told: else the workcell's start.
         self.seed = int(seed)
         workcell = self.workcell
         placeholders = workcell.placeholders()
@@ -1098,10 +1106,18 @@ class MinervaTaskScene:
             for drive in self._drives.values()
         }
 
-    def reset(self, seed=None):
+    def reset(self, seed=None, cube=None):
+        """The scene from its start, the robot where it is. `cube` (recorded_scene.cube_pose) is where the cube starts
+        from now on, at this reset and later ones, instead of at the workcell's own start."""
+        if cube is not None:
+            self._cube_start = cube_pose(cube)
         if seed is not None:
             self.seed = int(seed)
         self.mj.mj_resetData(self.model, self.data)
+        if self._cube_start is not None:
+            address = self.cube_qadr
+            self.data.qpos[address : address + 3] = self._cube_start['position']
+            self.data.qpos[address + 3 : address + 7] = self._cube_start['quaternion']
         self.model.geom_surfacevel[:] = 0.0
         self.run_id = uuid.uuid4().hex
         self.events = []
@@ -1186,7 +1202,7 @@ class MinervaTaskScene:
                 self._audit_penetration()
             self._track_contacts()
 
-    def _posed_steps_ahead(self, start, q, count):
+    def _posed_steps_ahead(self, start, q, count, commands=None):
         """_posed_steps for a robot that is posed throughout (no driven gripper), with the same values at every step,
         worked out ahead. Where a posed robot's geoms are at each step does not depend on the physics, so before the
         steps are taken: every step's pose (as _pose), where that puts the geoms (kinematics on a data of its own), the
@@ -1196,12 +1212,18 @@ class MinervaTaskScene:
         bounds found clear (_clear_of_everything) would find no pair at any of them. Otherwise the pairs each step's
         audit would query are worked out ahead too (_audits_ahead): near the table most steps have none, and finding
         that out at every step cost more than all the physics. scripts/sim/scene_step_cost.py checks every physics
-        step's inputs and results, and the events, against _posed_steps, bit for bit."""
+        step's inputs and results, and the events, against _posed_steps, bit for bit.
+
+        With `commands` the grippers are driven (step_driven): only their jaws' slides are the physics' to move, and
+        what is worked out ahead takes them as they are now. A jaw's surface velocity is its wrist's motion there, and
+        its audits take in everywhere it can slide meanwhile (_jaw_slack)."""
         mj, ids, mocap = self.mj, self._collision_ids, self._mocap_ids
         if self._ahead is None:
             self._ahead = mj.MjData(self.model)
-        ahead = self._ahead
-        moving = bool(np.any(q != start))
+        ahead, slack = self._ahead, None
+        moving = commands is not None or bool(np.any(q != start))
+        if commands is not None:
+            ahead.qpos[:], slack = self.data.qpos, self._jaw_slack(count)
         poses = {
             'mocap_pos': np.empty((count, len(mocap), 3)),
             'mocap_quat': np.empty((count, len(mocap), 4)),
@@ -1226,15 +1248,23 @@ class MinervaTaskScene:
         surface = self._surface_velocities(poses['geom_pos'], poses['geom_rot'])
         audited = count if moving else 1  # The steps whose audits _posed_steps takes: all while moving, else the first.
         bounds = self._envelope(poses['body_pos'][:audited], poses['body_rot'][:audited])
+        if slack is not None:
+            room = np.zeros_like(bounds[0])
+            np.maximum.at(room, self._row_body, slack)
+            bounds = (bounds[0] - room, bounds[1] + room)
         audits = {}
         if not self._clear_of_everything(*bounds):
-            audits = self._audits_ahead(poses['geom_pos'][: audited + 1], poses['geom_rot'][: audited + 1], bounds)
+            audits = self._audits_ahead(
+                poses['geom_pos'][: audited + 1], poses['geom_rot'][: audited + 1], bounds, slack
+            )
         for step in range(count):
             self.data.mocap_pos[mocap], self.data.mocap_quat[mocap] = (
                 poses['mocap_pos'][step],
                 poses['mocap_quat'][step],
             )
             self.model.geom_surfacevel[ids] = surface[step]
+            if commands is not None:
+                self._command_drives(commands)
             mj.mj_step(self.model, self.data)
             if step in audits:
                 self._audit_pairs(audits[step])
@@ -1242,14 +1272,25 @@ class MinervaTaskScene:
         # The audits' poses, as the last of them would have kept them.
         self._audited_poses = np.concatenate((poses['geom_pos'][audited], poses['geom_rot'][audited]), axis=1)
 
-    def _audits_ahead(self, position, rotation, bounds):
+    def _jaw_slack(self, count):
+        """How far each collision geom may be, along each world axis, from where the steps ahead take it to be: a
+        driven jaw slides meanwhile (0 for every other geom)."""
+        slack = np.zeros((len(self._collision_ids), 3))
+        for side, rows in self._jaw_rows.items():
+            slack[rows] = 0.001 + count * PHYSICS_DT * JAW_SPEED_M_S * np.abs(
+                self.data.xaxis[self._drives[side]['slide']]
+            )
+        return slack
+
+    def _audits_ahead(self, position, rotation, bounds, slack=None):
         """{step: [(robot geom, other geom, event kind)]}: the pairs each step's audit (_audit_penetration) would
         query, for the collision geoms' poses before the first step and after each ((steps + 1, geoms, 3), (steps + 1,
         geoms, 9)); a step with none is left out. `bounds`: the bodies' bounds over all those steps (_envelope).
 
         Only geoms of bodies whose bounds come near something can be in a pair, and of those only pairs whose bounds,
         swept over the steps, meet; each is then tested at every step as _overlapping tests it: the same pairs, in
-        its order, for geoms that moved since the audit before."""
+        its order, for geoms that moved since the audit before. With driven jaws, `slack` (_jaw_slack) is taken into
+        their bounds, so pairs that do not meet are queried too: the query's verdict is the same."""
         ids, environment, body, margin = self._collision_ids, self._environment_ids, self._row_body, 1e-12
         fixed, fixed_halves = self._environment_bounds()
         near, hit = self._near_bodies(*bounds, margin)
@@ -1262,16 +1303,22 @@ class MinervaTaskScene:
         shape = (steps, len(rows), 3)
         centers = (position[1:, rows].reshape(-1, 3) + np.einsum('nij,nj->ni', turn, local[:, :3])).reshape(shape)
         halves = np.einsum('nij,nj->ni', np.abs(turn), local[:, 3:]).reshape(shape)
+        if slack is not None:
+            halves = halves + slack[rows]
         low, high = (centers - halves).min(axis=0) - 1e-9, (centers + halves).max(axis=0) + 1e-9
+        # Geoms no deeper in each other than their bounds overlap along any axis are never in the query's 2 mm.
+        meet = margin if slack is None else 1e-6 - PENETRATION_M
         # The geoms that moved in each step: against the last audit's poses for the first.
         poses = np.concatenate((position[:, rows], rotation[:, rows]), axis=2)
         last = np.full(poses.shape[1:], np.nan) if self._audited_poses is None else self._audited_poses[rows]
         moved = np.any(poses[1:] != np.concatenate((last[None], poses[1:-1])), axis=2)  # All, with no audit before.
+        if slack is not None:
+            moved |= np.any(slack[rows] > 0.0, axis=1)  # A driven jaw may slide in any step.
         audits = {}
 
         def add(pairs, meets, kind):
-            for step, k in np.argwhere(meets):
-                audits.setdefault(int(step), []).append((*pairs[k], kind))
+            for step, k in zip(*(index.tolist() for index in np.nonzero(meets))):
+                audits.setdefault(step, []).append((*pairs[k], kind))
 
         with_env = near[body[rows]]
         swept = np.all(
@@ -1279,7 +1326,7 @@ class MinervaTaskScene:
         )
         a, e = np.nonzero(swept & with_env[:, None])
         if len(a):
-            meets = np.all(np.abs(centers[:, a] - fixed[e]) <= halves[:, a] + fixed_halves[e] + margin, axis=2)
+            meets = np.all(np.abs(centers[:, a] - fixed[e]) <= halves[:, a] + fixed_halves[e] + meet, axis=2)
             pairs = [(int(ids[rows[i]]), int(environment[j])) for i, j in zip(a, e)]
             add(pairs, meets & moved[:, a], 'forbidden_robot_environment_penetration')
         place = {int(row): k for k, row in enumerate(rows)}
@@ -1294,7 +1341,7 @@ class MinervaTaskScene:
             i, j = np.nonzero(swept)
             a, b = left[i], right[j]
             if len(a):
-                meets = np.all(np.abs(centers[:, a] - centers[:, b]) <= halves[:, a] + halves[:, b] + margin, axis=2)
+                meets = np.all(np.abs(centers[:, a] - centers[:, b]) <= halves[:, a] + halves[:, b] + meet, axis=2)
                 pairs = [(int(ids[rows[m]]), int(ids[rows[n]])) for m, n in zip(a, b)]
                 add(pairs, meets & (moved[:, a] | moved[:, b]), 'forbidden_robot_robot_penetration')
         return audits
@@ -1326,11 +1373,14 @@ class MinervaTaskScene:
         low, high = (center - half).reshape(steps, -1, 3), (center + half).reshape(steps, -1, 3)
         return low.min(axis=0), high.max(axis=0)
 
-    def step_driven(self, start, end, commands, dt):
+    def step_driven(self, start, end, commands, dt, *, ahead=False):
         """Advance `dt` with the arms posed from `start` to `end` (receiver motor coordinates) and each driven
         gripper under its drive's MIT law: kp (position - q) + kd (velocity - v) + effort, clipped to the drive's
         torque limit, from `commands` ({motor: the receiver's command dict, or None while the drive is limp}).
-        Returns gripper_state(): where the drives actually are, stalled on whatever the jaws hold."""
+        Returns gripper_state(): where the drives actually are, stalled on whatever the jaws hold.
+
+        `ahead` works out ahead what the arms' motion settles (_posed_steps_ahead), as a live scene needs to keep real
+        time; a recording takes every step as it comes."""
         if not self.driven:
             raise RuntimeError('step_driven needs driven grippers (MinervaTaskScene(grippers=...))')
         start, end = np.asarray(start, dtype=float), np.asarray(end, dtype=float)
@@ -1345,7 +1395,9 @@ class MinervaTaskScene:
         if count < 1 or abs(count * PHYSICS_DT - dt) > 1e-8 or dt > 0.1:
             raise ValueError('a driven step is a whole number of physics steps, at most 0.1 s')
         warning = int(self.data.warning.number.sum())
-        for step in range(count):
+        if ahead:
+            self._posed_steps_ahead(start, end, count, commands)
+        for step in range(0 if ahead else count):
             previous = self._geom_poses()
             wrists = {
                 side: (self.data.xpos[d['wrist']].copy(), self.data.xmat[d['wrist']].reshape(3, 3).copy())
@@ -1354,18 +1406,7 @@ class MinervaTaskScene:
             self._pose(start + (end - start) * ((step + 1) / count))
             self.mj.mj_kinematics(self.model, self.data)
             self._surface_velocity(*previous, wrists=wrists)
-            for drive in self._drives.values():
-                command = commands.get(drive['motor'])
-                torque = 0.0
-                if command is not None:
-                    q, v = self.data.qpos[drive['qpos']], self.data.qvel[drive['dof']]
-                    torque = (
-                        command['kp'] * (command['position'] - q)
-                        + command['kd'] * (command['velocity'] - v)
-                        + command['effort']
-                    )
-                    torque = min(drive['max_effort'], max(-drive['max_effort'], torque))
-                self.data.ctrl[drive['actuator']] = drive['torque'] = torque
+            self._command_drives(commands)
             self.mj.mj_step(self.model, self.data)
             self._audit_penetration()
             self._track_contacts()
@@ -1378,6 +1419,21 @@ class MinervaTaskScene:
             raise RuntimeError('MuJoCo numerical warning; episode must be quarantined')
         self._audit_penetration()
         return state
+
+    def _command_drives(self, commands):
+        """Each driven gripper's torque for the coming physics step, by its drive's MIT law (step_driven)."""
+        for drive in self._drives.values():
+            command = commands.get(drive['motor'])
+            torque = 0.0
+            if command is not None:
+                q, v = self.data.qpos[drive['qpos']], self.data.qvel[drive['dof']]
+                torque = (
+                    command['kp'] * (command['position'] - q)
+                    + command['kd'] * (command['velocity'] - v)
+                    + command['effort']
+                )
+                torque = min(drive['max_effort'], max(-drive['max_effort'], torque))
+            self.data.ctrl[drive['actuator']] = drive['torque'] = torque
 
     def _geom_poses(self):
         return (
@@ -1637,8 +1693,8 @@ class MinervaTaskScene:
             key = (robot, other)
             if key in self._invalid_contacts:
                 continue
-            distance = self.mj.mj_geomDistance(self.model, self.data, robot, other, 0.002, None)
-            if distance < -0.002:
+            distance = self.mj.mj_geomDistance(self.model, self.data, robot, other, PENETRATION_M, None)
+            if distance < -PENETRATION_M:
                 names = [self._geom_names[i] for i in key]
                 self._invalid_contacts[key] = names
                 self.success = False
@@ -1860,10 +1916,12 @@ class _ThreadTaskSceneView:
         workcell=None,
         live=None,
         neck=None,
+        grippers=None,
     ):
         """`live`: {role: loopback endpoint} where the renderer publishes the cameras' live pictures while someone
         watches (simulation.live_cameras), or None for none. `neck` (simulation.neck.neck_spec): the scene draws the
-        neck, posed from each sample's head reading, and the episodes record the head as the robot's do."""
+        neck, posed from each sample's head reading, and the episodes record the head as the robot's do. `grippers`
+        (MinervaTaskScene's): the grippers move under each sample's drive commands and stall on what they hold."""
         if rate_hz <= 0 or record_hz <= 0 or record_hz > rate_hz:
             raise ValueError('rates must satisfy 0 < record_hz <= rate_hz')
         if (
@@ -1877,7 +1935,14 @@ class _ThreadTaskSceneView:
         self.live = dict(live) if live else None
         self._args = (joint_map, tuple(names))
         self._kwargs = dict(
-            scene=scene, seed=seed, width=width, height=height, visual_mode=visual_mode, workcell=workcell, neck=neck
+            scene=scene,
+            seed=seed,
+            width=width,
+            height=height,
+            visual_mode=visual_mode,
+            workcell=workcell,
+            neck=neck,
+            grippers=grippers,
         )
         self.directory = Path(directory)
         self.metadata = copy.deepcopy(metadata or {})
@@ -1903,7 +1968,17 @@ class _ThreadTaskSceneView:
         self._thread = threading.Thread(target=self._run, daemon=True, name='minerva-task-scene')
         self._thread.start()
 
-    def show(self, q, qcmd=None, source_time=None, authority='human', command_valid=True, head=None, lifecycle=None):
+    def show(
+        self,
+        q,
+        qcmd=None,
+        source_time=None,
+        authority='human',
+        command_valid=True,
+        head=None,
+        lifecycle=None,
+        drives=None,
+    ):
         sample = (
             tuple(q),
             None if qcmd is None else tuple(qcmd),
@@ -1912,6 +1987,7 @@ class _ThreadTaskSceneView:
             command_valid is True,
             head,  # The virtual head's reading (helm.head_teleop.HeadTeleop.sample) with this sample, or None.
             lifecycle,  # The lifecycle state (helm.teleop._capture_label), recorded in its frames' task state.
+            drives,  # Driven grippers: each drive's command (step_driven's), or None while they are limp.
         )
         with self._lock:
             if self._latest is None or source_time != self._latest[2]:
@@ -1972,6 +2048,7 @@ class _ThreadTaskSceneView:
             from robot_platform.data.task_capture import TaskEpisodeWriter
 
             scene = MinervaTaskScene(*self._args, **self._kwargs)
+            driven = getattr(scene, 'driven', False)
             # Compile/upload render assets before advertising readiness or admitting a recording.
             renderer = _SceneRenderer(
                 scene, self.camera_roles, directory=self.directory, viewer=self.viewer, live=self.live
@@ -2018,7 +2095,7 @@ class _ThreadTaskSceneView:
                         if action == 'reset':
                             if writer is not None:
                                 raise ValueError('finish recording before resetting the scene')
-                            scene.reset(payload.get('seed'))
+                            scene.reset(payload.get('seed'), cube=payload.get('cube'))
                             timeline = SourceTimeline()
                         elif action == 'start_record':
                             if writer is not None:
@@ -2091,6 +2168,8 @@ class _ThreadTaskSceneView:
                         if interval == 0.0:
                             scene._q = target.copy()
                             scene._pose(target)
+                            if driven:
+                                scene._place_drives(target)
                             scene.mj.mj_forward(scene.model, scene.data)
                         else:
                             initial = scene._q.copy()
@@ -2100,7 +2179,10 @@ class _ThreadTaskSceneView:
                                 count = min(200, steps - completed)
                                 completed += count
                                 here = initial + (target - initial) * (completed / steps)
-                                scene.update(here, count * PHYSICS_DT)
+                                if driven:
+                                    scene.step_driven(scene._q, here, sample[7] or {}, count * PHYSICS_DT, ahead=True)
+                                else:
+                                    scene.update(here, count * PHYSICS_DT)
                     if self._lapses:
                         timing['lapses'] = self._lapses
                     self._publish(timing=timing)

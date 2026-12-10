@@ -265,8 +265,9 @@ class ModelView:
 class SimulatedReceiver(PlantReceiver):
     """The live receiver's interface over the simulated arms, plus the window that shows them."""
 
-    def __init__(self, config, plant, *, clock, directory, view=None, nominal=None, actuators=None):
+    def __init__(self, config, plant, *, clock, directory, view=None, nominal=None, actuators=None, grippers=()):
         super().__init__(config, plant, clock=clock, directory=directory)
+        self.scene_grippers = tuple(grippers)  # The joints whose drives the task scene moves itself (open_simulation).
         self.view, self.nominal = view, dict(nominal or {})
         self.task_view = view if hasattr(view, 'command') else None
         self.actuators = actuators  # What the actuator file gave (calibrated_actuators), when one was named.
@@ -297,10 +298,21 @@ class SimulatedReceiver(PlantReceiver):
                     ),
                     **({'head': self.head_sample()} if self.head_sample is not None else {}),
                     **(self._label() if self.capture_label is not None else {}),
+                    **({'drives': self._drives()} if self.scene_grippers else {}),
                 )
         elif self.view is not None:
             self.view.show(self.plant.q)
         return reply
+
+    def _drives(self):
+        """The command each gripper the scene drives holds now, or None while the drives are limp."""
+        if not self.last.get('hardware_enabled'):
+            return None
+        return {
+            name: {key: row[key] for key in ('position', 'velocity', 'kp', 'kd', 'effort')}
+            for name, row in zip(self.plant.names, self.driven)
+            if name in self.scene_grippers
+        }
 
     def _label(self):
         label = self.capture_label()
@@ -339,6 +351,7 @@ def open_simulation(
     live=None,
     neck=None,
     capture=None,
+    grippers=None,
 ):
     """A SimulatedReceiver for a derived receiver (guarded_config.derive_receiver), resting at its initial pose.
 
@@ -348,7 +361,9 @@ def open_simulation(
     `workcell` (simulation.workcell) lays out the task scene's table, bucket and cube; None is the synthetic one.
     `live`: the task scene's live camera endpoints (simulation.live_cameras), where Helm's relay finds its
     pictures. `neck` (simulation.neck.neck_spec): the task scene draws the neck and puts the head camera on it, posed
-    from the head's readings (SimulatedReceiver.head_sample)."""
+    from the head's readings (SimulatedReceiver.head_sample). `grippers` (MinervaTaskScene's): the task scene drives
+    the grippers itself, under the receiver's commands, so they stall on what they hold. Only the scene feels that: the
+    receiver reads the simulated arms' own gripper joints, which close as commanded."""
     config = derived['config']
     names = [joint['name'] for joint in config['joints']]
     terms = gravity_model(model, directions, [m for m in motors if m['name'] in names], (servo or {}).get('gravity'))
@@ -377,11 +392,19 @@ def open_simulation(
             workcell=workcell,
             live=live,
             neck=neck,
+            grippers=grippers,
             # What to record ({'camera_roles', 'hz'}: the capture profile's, from helm --sim), else the scene's own.
             **({'camera_roles': tuple(capture['camera_roles']), 'record_hz': float(capture['hz'])} if capture else {}),
         )
     else:
         view = ModelView(scene, derived['joint_map'], names) if viewer else None
     return SimulatedReceiver(
-        config, plant, clock=clock, directory=directory, view=view, nominal=nominal, actuators=record
+        config,
+        plant,
+        clock=clock,
+        directory=directory,
+        view=view,
+        nominal=nominal,
+        actuators=record,
+        grippers=grippers if task_scene and grippers else (),
     )

@@ -161,8 +161,9 @@ def thread_placement(pid):
     return threads
 
 
-def prefer_responsive(pid=None):
-    """Apply the hints to process `pid` (default: this one); return those that took."""
+def prefer_responsive(pid=None, *, priority=True):
+    """Apply the hints to process `pid` (default: this one); return those that took. Without `priority` its priority
+    stays as it is."""
     if sys.platform.startswith('linux'):
         partition = cpu_partition()
         return ['control_cpus'] if partition and pin_threads(partition[0], pid) else []
@@ -195,7 +196,7 @@ def prefer_responsive(pid=None):
             ):
                 applied.append('no_power_throttling')
                 break
-        if kernel32.SetPriorityClass(handle, HIGH_PRIORITY_CLASS):
+        if priority and kernel32.SetPriorityClass(handle, HIGH_PRIORITY_CLASS):
             applied.append('high_priority')
         # Timed waits otherwise round up to the ~15.6 ms system tick: the 100 Hz leader
         # sampler ran at 30-60 Hz and served samples up to ~30 ms old (p99 29 ms; 21 ms

@@ -277,12 +277,21 @@ export function replayProgress(replay) {
   };
 }
 
-// What the operator does next in a live replay, by the lifecycle state.
+// What the operator does next in a live replay, by the lifecycle state; in simulation, with what the cube does.
 export function replayNote(state, replay) {
   if (!replay) return '';
+  if (replay.cube === 'own') return `${replayStep(state, replay)} ${CUBE_UNKNOWN}`;
+  return replayStep(state, replay);
+}
+
+const CUBE_UNKNOWN = 'The recording does not say where its cube was, so the arms may miss it.';
+
+function replayStep(state, replay) {
   if (replay.finished)
     return (
-      'Finished: the arms hold its last pose. Engage (T) replays it from the start; ' + 'Shutdown (X) lowers the arms.'
+      'Finished: the arms hold its last pose. Engage (T) replays it from the start' +
+      (replay.cube === 'recorded' ? ', with the cube back where it began; ' : '; ') +
+      'Shutdown (X) lowers the arms.'
     );
   if (state === 'TELEOP') return 'Replaying: the arms follow the recorded commands. Hold (T) pauses.';
   if (state === 'ENGAGING') return "Aligning: the arms move to the episode's pose at the alignment speed first.";

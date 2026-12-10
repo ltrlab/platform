@@ -32,13 +32,13 @@ A workcell may give its own look (`look`: `robot_grey`, `room_tone` and `floor_t
 
 A pickup requires force-bearing contacts on both opposing fingers of one gripper while the cube is above the table for at least 50 ms. A handoff requires simultaneous opposing contacts on both grippers followed by receiving-gripper support and giver release. Bucket placement requires the cube to be inside the bucket, contacting its bottom, released by both grippers and settled for 250 ms. A cube simply initialized or dropped into the bucket does not count as task success. A return to the table or floor after pickup records a dropped-cube failure. Forbidden penetration, of the table or bucket or of one arm into the other, also prevents success.
 
-`reset()` restores cube state, counters and events, generates a new run ID, and keeps the current robot pose. Position the arms clear of the table before resetting and recording. Reset during an active recording is refused so one episode cannot silently span multiple scenes.
+`reset()` restores cube state, counters and events, generates a new run ID, and keeps the current robot pose. `reset(cube={"position": ..., "quaternion": ...})` starts the cube there at that reset and later ones; a replay in `helm --sim` does, with the pose its episode's first frame recorded (`simulation/recorded_scene.py`). Position the arms clear of the table before resetting and recording. Reset during an active recording is refused so one episode cannot silently span multiple scenes.
 
 ## Process and capture interfaces
 
 `TaskSceneView(scene, joint_map, names, directory=..., metadata=..., viewer=True, camera_roles=("right_wrist", "head"), visual_mode="collision_proxy")` owns physics and capture commands in a separate subprocess. A second owned subprocess owns the visible MuJoCo window and renders one exact MuJoCo state at a time, returning pixels through a fixed shared-memory buffer. The controller sends only the latest paired motor sample; its callback never renders, serializes JSON or writes a pipe. A bounded sender thread and status reader handle IPC. The renderer cannot hold the controller or physics interpreter lock. Its interface is:
 
-- `show(q, qcmd=None, source_time=None, authority="human", command_valid=True, head=None)`: nonblocking latest paired receiver-snapshot mailbox. Coordinates use the supplied 14-axis arm motor order (the receiver’s) and joint map. Without a neck (below) the episode appends the neck's two axes at its zero; with one, `head` is the virtual head's latest reading (`HeadTeleop.sample()`) and the episode records it. The adapter must pass q, qcmd and time from the same receiver row and explicitly declare whether that receiver is armed and emitting valid commands. Loss of command validity during a recording aborts it, including a transient loss that might otherwise be overwritten in the latest-sample mailbox.
+- `show(q, qcmd=None, source_time=None, authority="human", command_valid=True, head=None, lifecycle=None, drives=None)`: nonblocking latest paired receiver-snapshot mailbox. Coordinates use the supplied 14-axis arm motor order (the receiver’s) and joint map. Without a neck (below) the episode appends the neck's two axes at its zero; with one, `head` is the virtual head's latest reading (`HeadTeleop.sample()`) and the episode records it. The adapter must pass q, qcmd and time from the same receiver row and explicitly declare whether that receiver is armed and emitting valid commands. Loss of command validity during a recording aborts it, including a transient loss that might otherwise be overwritten in the latest-sample mailbox. With driven grippers (`TaskSceneView(grippers=...)`), `drives` is the command each gripper's drive holds; the scene moves the jaws under it.
 - `command("reset" | "start_record" | "stop_record", payload=None)`: bounded asynchronous request with an ID. `snapshot()["last_command"]` reports pending, complete or failed.
 - `health()`: small callback status containing readiness, availability and recording errors; no geometry/events are copied.
 - `snapshot()`: cached task outcome, a bounded recent event tail (the complete history remains in the episode), capability manifest, capture readiness, camera timestamps, recording state and sticky failure information.
@@ -214,6 +214,19 @@ audit now works out, once an update, which pairs' bounds meet at any of its step
 alone. The same replay takes 0.35–0.41 throughout, 0.62 at most with the cube gripped (69 contacts). Every physics step
 (69,033) and every event match `455b501` bit for bit, and `tests/unit/test_task_scene_speed.py` checks that each step
 queries the same pairs.
+
+**Replays with driven grippers** (2026-12-10). A generated episode's gripper command closes about 1 rad past where the
+cube stops the drive. Posed jaws follow it through the cube and throw it, so a replay of one drives its grippers as the
+generator did (`step_driven`). One step at a time that took 1.3 times real time on that replay, 4.7 at worst.
+`step_driven(ahead=True)` works out the arms' motion once an update, as the posed scene does: 0.61, 0.96 at worst. Two
+things differ from taking each step as it comes. A jaw's surface velocity takes its slide where the update found it,
+and its audit takes in everywhere it can slide during the update (`_jaw_slack`). Recordings and generation take every
+step as it comes, with the values they took before.
+
+In `helm --sim` the scene still fell more than 250 ms behind at times, because Windows slows a process without a window.
+The scene's process now opts out (`prefer_responsive(priority=False)`): 363 µs a physics step with the cube gripped,
+against 400 and 474 in two runs before. Two 50 s replays in a row, at full speed with the MuJoCo window open, then stayed about
+0.1 s behind with no gap, and both ended with the cube handed over and in the bucket.
 
 Frames come on the scene's iterations, so the gaps alternate around the 67 ms period (median 60–70 ms). The relay
 delivered 6.0–6.2 frames a second per camera, and every frame recorded a head sample. A recorded frame now holds all

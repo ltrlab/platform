@@ -36,7 +36,7 @@ Helm refuses to start unless the episode is complete and its joints cover the re
   With the loop on this PC, it is read from Helm's local folders instead: `--episodes`, and in `helm --sim` the
   simulation's own recordings too, where the button reads **Replay on simulated Minerva**
   ([SIMULATE.md](../getting-started/SIMULATE.md#replaying-simulated-and-generated-runs)). Generated runs replay there
-  the same way.
+  the same way, and a simulated episode's cube starts where its recording had it.
 
 ## Rehearsal result (simulation)
 
