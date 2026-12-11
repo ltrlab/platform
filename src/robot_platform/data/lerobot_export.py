@@ -401,6 +401,59 @@ def hold_out(plans, every):
     return kept, [planned for index, planned in enumerate(plans) if index % every == every - 1]
 
 
+def in_memory():
+    """LeRobot's dataset, but an episode's pictures wait in memory for its videos. LeRobot writes each to a file of its
+    own and reads it back twice, and a virus scanner looks at every one: three quarters of the time an export took."""
+    from concurrent.futures import ThreadPoolExecutor
+    from unittest.mock import patch
+
+    from lerobot.common.datasets import compute_stats, lerobot_dataset  # openpi's pinned revision: format v2.1
+
+    class InMemory(lerobot_dataset.LeRobotDataset):
+        pictures = None
+
+        def _save_image(self, image, fpath):
+            if self.pictures is None:
+                self.pictures = {}
+            self.pictures[str(fpath)] = image
+
+        def save_episode(self, *args, **kwargs):
+            read = lambda path, dtype, channel_first: self.pictures[str(path)].transpose(2, 0, 1)  # noqa: E731
+            with patch.object(compute_stats, 'load_image_as_numpy', read):
+                super().save_episode(*args, **kwargs)
+            self.pictures = None
+
+        def encode_episode_videos(self, episode_index):
+            paths = {key: self.root / self.meta.get_video_file_path(episode_index, key) for key in self.meta.video_keys}
+
+            def encode(key):
+                first = self._get_image_file_path(episode_index=episode_index, image_key=key, frame_index=0).parent
+                ours = [image for path, image in self.pictures.items() if Path(path).parent == first]
+                encode_video(ours, paths[key], self.fps)
+
+            with ThreadPoolExecutor(len(paths)) as pool:
+                list(pool.map(encode, paths))
+            return {key: str(path) for key, path in paths.items()}
+
+    return InMemory
+
+
+def encode_video(images, path, fps):
+    """`images` (height, width, 3) as the video LeRobot's encode_video_frames makes of them."""
+    import av
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with av.open(str(path), 'w') as output:
+        stream = output.add_stream('libsvtav1', fps, options={'g': '2', 'crf': '30'})
+        stream.pix_fmt = 'yuv420p'
+        stream.height, stream.width = images[0].shape[:2]
+        for image in images:
+            for packet in stream.encode(av.VideoFrame.from_ndarray(image, format='rgb24')):
+                output.mux(packet)
+        for packet in stream.encode():
+            output.mux(packet)
+
+
 def write(plans, out, repo_id, fps, task, *, create=None, held_out=()):
     """Write the planned episodes as one LeRobot dataset under `out`, with the provenance sidecar: a LeRobot episode
     for each stretch (a teleop episode has one; a policy session's has one per stretch the policy or a correction
@@ -408,9 +461,7 @@ def write(plans, out, repo_id, fps, task, *, create=None, held_out=()):
     if not plans:
         raise ExportError('nothing to export: no episode is kept for training')
     if create is None:
-        from lerobot.common.datasets.lerobot_dataset import LeRobotDataset  # openpi's pinned revision: format v2.1
-
-        create = LeRobotDataset.create
+        create = in_memory().create
     out = Path(out)
     first = plans[0]
     dataset = create(
@@ -420,7 +471,6 @@ def write(plans, out, repo_id, fps, task, *, create=None, held_out=()):
         robot_type='minerva',
         features=features(first['joints'], first['roles'], first['image_shape'], first['exported_extras']),
         use_videos=True,
-        image_writer_threads=4,
     )
     provenance = []
     for number, planned in enumerate(plans, start=1):
