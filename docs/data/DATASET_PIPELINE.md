@@ -47,7 +47,9 @@ environment.
   `policy` or `correction`, [POLICY_MODE.md](../operator/POLICY_MODE.md)) exports as its stretches instead, one LeRobot
   episode per run of rows the policy or a correction drove while the arms followed, so none spans a hold or an
   alignment between drivers. A policy stretch the operator took over from loses its last `--pre-takeover-s` (1 s),
-  where it went wrong; stretches under `--min-stretch-s` (0.5 s) are left out.
+  where it went wrong; stretches under `--min-stretch-s` (0.5 s) are left out. A
+  [generated demonstration](../simulation/SIM_GENERATION.md) exports whole, from its first to its last valid action:
+  its rows say `policy` too, but no policy session recorded it, so nothing was held or taken over.
 - **Resampling.** Onto a fixed grid (15 fps) by the robot-clock timestamps: each grid time takes the latest recorded
   frame at or before it, so nothing comes from the future. A grid time more than `MAX_GAP_PERIODS` = 2.5 periods
   after its frame (two dropped frames in a row) refuses the episode; one dropped frame passes.
@@ -60,9 +62,10 @@ environment.
 - **Never mixed.** Episodes with different joints, cameras, image sizes or extras go into separate datasets; with
   `--joints`, the exported joints are compared. Format 8 and format 9 data are never combined, even for the same
   joints: format 9 carries effort and velocity that format 8 lacks. Whether old data is worth training alongside new
-  is an open question.
+  is an open question. The robot's episodes and the simulation's are never combined either (`data_source`).
 - **Provenance.** `meta/minerva_provenance.json` records the exported joints, and each exported episode's source file,
-  hash, review, recorded joints and kept span, who drove it (`human`, `policy` or `correction`), and the seconds trimmed before a take-over.
+  hash, review, recorded joints and kept span, whether it is real or simulated, who drove it (`human`, `policy`,
+  `correction`, or `demonstrator` for a generated one), and the seconds trimmed before a take-over.
 
 ## What was measured
 
