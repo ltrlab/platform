@@ -54,8 +54,12 @@ robot the operator raises the arms with the leaders and hands over ([LIVE_POLICY
   0.2 s. A chunk is followed only within 1 s of its observation; without a fresh one the source gives no target and the lifecycle
   does what it does for lost leaders: it holds the last bounded target, then drops to Hold. An unanswered request is given up
   after 1 s and asked again.
+- **How long a chunk is followed:** by default the next is asked for as soon as one arrives. A packaged policy may ask to be
+  followed for a while first (`replan_s` in its `minerva_policy.json`, under that 1 s); those from the training PC ask for
+  0.7 s. A policy that learned to pause and then move, asked again before the pause is over, never moves: the first one scored
+  0 of 10 in simulation asked every 0.2 s, and 4 of 10 asked every second.
 - **By lifecycle state:** Hold (after Enable) shows one preview chunk; Engage aligns to it; Teleop is the rollout, asking for a
-  new chunk whenever none is pending and holding the aligned row until the first arrives; Hold (T), a source loss or a fault ends
+  new chunk whenever none is pending (and the last has been followed for as long as the policy asks) and holding the aligned row until the first arrives; Hold (T), a source loss or a fault ends
   the rollout, and Engage aligns anew from a new preview. Engage before the preview has arrived is refused with a note to press T
   again.
 - **The worker** (`teleop/policy_worker.py`): the policy runs in its own subprocess off the control CPUs so the loop never waits

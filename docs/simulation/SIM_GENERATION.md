@@ -19,6 +19,8 @@ Each attempt is an evaluation trial: the native receiver, the armplant joints an
 - the receiver's measured and commanded motor coordinates and its efforts;
 - the head and both wrist cameras at `--camera-size` (default 320x240, as recorded), rendered with the full CAD visuals (`--visual-mode cad`).
 
+With `--wander RAD` the arms are pushed off their planned path on the way and the path is recorded as the command; with `--one-start` every demonstration begins with the left wrist turned alike ([SIM_DEMONSTRATOR.md](SIM_DEMONSTRATOR.md), "Wandering"). The training PC's `record` uses both (0.04 rad): they make better teachers.
+
 An attempt publishes its episode only if the scene's own events call it a success: pickup, then handoff, then the cube settled in the bucket, and eligible. Anything else is discarded, partial file included.
 
 `manifest.jsonl` lists every attempt: its grid seed, cube start, outcome, the episode it made (if any) and its frame count.

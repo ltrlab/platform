@@ -131,7 +131,7 @@ it got. The score is on The Kitchen's Policies page and in `status`.
 
 | What it does | Try |
 | --- | --- |
-| Stands still, or hovers | More demonstrations with fewer pauses |
+| Stands still, or hovers | More demonstrations with fewer pauses. Check its `minerva_policy.json` says `replan_s`: without it, Helm asks again at once and a policy can wait for ever |
 | Misses the cube the same way each time | Check the cameras have not moved since recording |
 | Works only where the cube usually was | More demonstrations with the cube elsewhere |
 | Goes wrong partway | Take over, put it right, and keep the recording: corrections are the best lessons |
