@@ -125,7 +125,10 @@ def test_a_wandering_demonstration_teaches_the_path_it_was_pushed_off(planned):
             if frame.push is None:
                 continue
             assert np.allclose(_bulge(frame.push, 0.0), 0) and np.allclose(_bulge(frame.push, 1.0), 0, atol=1e-9)
-            path = [point + _bulge(frame.push, s) for point, s in zip(frame.path, frame.arc / frame.arc[-1])]
+            path = [demo._pushed(point, frame.push, s) for point, s in zip(frame.path, frame.arc / frame.arc[-1])]
+            for point, pushed in zip(frame.path, path):  # Nearer a joint's end than its margin only as the plan is.
+                assert np.all(pushed >= np.minimum(context.lower + 0.1, point) - 1e-9)
+                assert np.all(pushed <= np.maximum(context.upper - 0.1, point) + 1e-9)
             assert demo._clearance(path)[0] > 0.001, frame.label  # As the plan's own moves.
             if frame.arm is not None:  # The arm that stays still is left alone.
                 other = demo.arms['right' if frame.arm == 'left' else 'left']

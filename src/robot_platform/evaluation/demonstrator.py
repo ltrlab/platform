@@ -142,6 +142,7 @@ GRIP_MIN, GRIP_SETTLE, GRIP_WAIT, GRIP_STILL = 0.3, 0.2, 3.0, 0.01  # s, s, s, r
 # near the table or the other gripper, is pushed this share of it; one that would come within WANDER_CLEARANCE of the
 # table, the bucket or the other arm is pushed half as far, and half again, up to WANDER_TRIES times, then not at all.
 WANDER_SLOW, WANDER_TRIES, WANDER_CLEARANCE = 0.3, 4, 0.004
+WANDER_MARGIN = 0.1  # rad: the left wrist works near the end of its range, where a push past it stops the receiver.
 
 
 def direction(azimuth, elevation):
@@ -704,15 +705,18 @@ class HandoffDemonstrator:
             push[1] /= 2
             along = frame.arc / frame.arc[-1] if frame.arc[-1] > 0 else np.zeros(len(frame.arc))
             for _ in range(WANDER_TRIES):
-                path = [point + _bulge(push, s) for point, s in zip(frame.path, along)]
-                inside = all(
-                    np.all(q[joints] >= self._ik.lower[joints]) and np.all(q[joints] <= self._ik.upper[joints])
-                    for q in path
-                )
-                if inside and self._clearance(path)[0] >= min(WANDER_CLEARANCE, self._clearance(frame.path)[0]):
+                path = [self._pushed(point, push, s) for point, s in zip(frame.path, along)]
+                if self._clearance(path)[0] >= min(WANDER_CLEARANCE, self._clearance(frame.path)[0]):
                     frame.push = push
                     break
                 push = push / 2
+
+    def _pushed(self, point, push, s):
+        """`point` of a move's path as it is pushed there: never nearer the end of a joint's range than WANDER_MARGIN,
+        or than the path itself goes."""
+        low = np.minimum(self._ik.lower + WANDER_MARGIN, point)
+        high = np.maximum(self._ik.upper - WANDER_MARGIN, point)
+        return np.clip(point + _bulge(push, s), low, high)
 
     def start_pose(self, context):
         return self.ready
@@ -792,7 +796,7 @@ class HandoffDemonstrator:
             span = frame.arc[k + 1] - frame.arc[k]
             w = 0.0 if span <= 0 else (arc - frame.arc[k]) / span
             command = frame.path[k] * (1 - w) + frame.path[k + 1] * w
-            pushed = None if frame.push is None else _bulge(frame.push, s)
+            pushed = None if frame.push is None else self._pushed(command, frame.push, s) - command
         else:
             pushed = None
             command = frame.target.copy()
