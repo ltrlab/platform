@@ -88,6 +88,12 @@ export function replayTelemetry(view, live, sequence) {
   };
 }
 
+// The recording a link names (#replay=<session>/<episode>), or null: The Kitchen's Policies page links to one this way.
+export function linkedEpisode(hash) {
+  const match = /^#replay=([A-Za-z0-9][A-Za-z0-9._-]{0,63})(?:\/|%2F)(task_episode_[0-9a-f]{32})$/.exec(hash || '');
+  return match ? `${match[1]}/${match[2]}` : null;
+}
+
 export class ReplayModel {
   constructor() {
     this.speed = 1;

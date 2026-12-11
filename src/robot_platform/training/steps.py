@@ -176,7 +176,7 @@ def lerobot_options(store, run, data, *, steps, batch, learn_from=None, workers=
         '--eval_freq=0',
         '--wandb.enable=false',
         '--job_name=act',
-        f'--output_dir={store.home / "checkpoints" / run}',
+        f'--output_dir={store.data / "checkpoints" / run}',
     ]
 
 
@@ -204,7 +204,7 @@ def check(job):
     back: everything training does but change a weight."""
     store, project = job.store, job.project
     data, run = need_dataset(store, project), f'{project["name"]}-untrained'
-    folder = store.home / 'checkpoints' / run
+    folder = store.data / 'checkpoints' / run
     shutil.rmtree(folder, ignore_errors=True)  # Only ever an earlier check's.
     start, _ = starting_policy(store, project)
     steps, batch = job.options.get('steps') or STEPS, job.options.get('batch') or 8
@@ -250,7 +250,7 @@ def train(job):
             config = store.copies(run)[-1][1] / 'pretrained_model/train_config.json'
             options += [f'--config_path={config}', '--resume=true', f'--steps={info["steps"]}']
         else:  # It stopped before its first copy: there is nothing to go on from.
-            shutil.rmtree(store.home / 'checkpoints' / run, ignore_errors=True)
+            shutil.rmtree(store.data / 'checkpoints' / run, ignore_errors=True)
             start = starting_policy(store, project)[0] if info.get('from') else None
             options += lerobot_options(store, run, data, steps=info['steps'], batch=info['batch'], learn_from=start)
     else:
@@ -268,7 +268,7 @@ def train(job):
             'started': iso(),
         }
         options += lerobot_options(store, run, data, steps=info['steps'], batch=info['batch'], learn_from=start)
-    folder = store.home / 'trainings' / run
+    folder = store.data / 'trainings' / run
     write_json(folder / 'run.json', info)
     job.title(f'Training {run}')
     progress = folder / 'progress.jsonl'
@@ -310,7 +310,7 @@ def package(job):
     if (out / 'minerva_policy.json').is_file():
         job.log(f'{out.name} is packaged already')
         return
-    data = store.home / 'datasets' / store.run(run)['dataset']
+    data = store.data / 'datasets' / store.run(run)['dataset']
     info = data / 'meta/info.json'
     if not info.is_file():
         raise StepFailed(f'{data.name}, the dataset it learned from, is gone')
@@ -358,7 +358,7 @@ def score(job):
         raise StepFailed('There is no packaged policy yet')
     policy, fixed = packaged[0], bool(job.options.get('fixed'))
     tries = min(job.options.get('tries') or 10, 10 if fixed else 200)
-    out = store.home / 'scores' / project['name'] / stamp()
+    out = store.data / 'scores' / project['name'] / stamp()
     job.title(f'Scoring {policy["run"]}, step {policy["step"]:,}')
     about = {
         'run': policy['run'],

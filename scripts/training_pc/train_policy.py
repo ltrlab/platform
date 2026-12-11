@@ -1,6 +1,7 @@
 """From demonstrations to a policy, on one Windows PC with an NVIDIA GPU: simulated ones first, then the robot's own.
 
     python scripts/training_pc/train_policy.py setup                  the training software, once (about 6 GB)
+    python scripts/training_pc/train_policy.py keep FOLDER            where to keep what it makes, if not on this drive
     python scripts/training_pc/train_policy.py new NAME               a project: what is taught, and how much of it
     python scripts/training_pc/train_policy.py status [NAME]          where everything is
     python scripts/training_pc/train_policy.py all NAME               every step left, one after another (hours)
@@ -73,6 +74,11 @@ def setup(store, args):
         'print("LeRobot datasets", CODEBASE_VERSION, "torch", torch.__version__, "GPU", torch.cuda.is_available())'
     )
     run(store.python, '-c', ready, env=store.environment())
+
+
+def keep(store, args):
+    store.keep_in(args.folder)
+    print(f'Recordings, datasets, trainings and scores go in {store.data}')
 
 
 def new(store, args):
@@ -166,6 +172,10 @@ def parse(argv=None):
         return each
 
     add('setup', setup, 'build the training environment (about 6 GB)', project=False)
+    each = add('keep', keep, 'keep recordings and trainings in another folder', project=False)
+    each.add_argument(
+        'folder', metavar='FOLDER', help='on a drive with room: 100 demonstrations and a training take 15 GB'
+    )
     each = add('new', new, 'make a project')
     each.add_argument('--title', help='what it is called (default: Cube handoff)')
     each.add_argument('--robot', action='store_true', help="it learns from the robot's recordings, not the simulator's")

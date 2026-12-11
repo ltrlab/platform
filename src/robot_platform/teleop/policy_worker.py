@@ -63,6 +63,9 @@ def serve(conn, policy, names, context=None, cameras=None):
             raise ValueError(f'The policy needs the cameras {", ".join(roles)}, and this session has none')
         # Seconds between chunk rows; by default the loop's period, as the evaluation runner defaults to its own.
         action_dt = float(getattr(policy, 'action_dt', None) or (context or {}).get('period_s') or 0)
+        # Where its demonstrations began, for a simulation to start it from (teleop.policy_source).
+        start = policy.start_pose(_context(context)) if hasattr(policy, 'start_pose') else None
+        start = None if start is None else [float(value) for value in start]
         if not math.isfinite(action_dt) or action_dt <= 0:
             raise ValueError('The policy does not say how far apart its chunk rows are (action_dt)')
     except Exception as exc:  # noqa: BLE001 - the loop reports why the policy could not start.
@@ -75,6 +78,7 @@ def serve(conn, policy, names, context=None, cameras=None):
             'name': name,
             'action_dt': action_dt,
             'camera_roles': list(roles),
+            'start_pose': start,
             'describe': policy.describe() if hasattr(policy, 'describe') else None,
         }
     )

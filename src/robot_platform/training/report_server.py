@@ -9,19 +9,19 @@ import asyncio
 import hmac
 import json
 import re
-from pathlib import Path
 
 from aiohttp import web
 
 from . import jobs
 from .report import Report
-from .store import NAME, StoreError, iso, read_json
+from .store import NAME, StoreError, iso
 
 PORT = 8796
 LOOPBACK = ('127.0.0.1', 'localhost', '::1')
 TRIES = ('success', 'dropped_cube', 'hit_something', 'timeout', 'stopped')
 REPORT = web.AppKey('report', Report)
 MAKING = web.AppKey('making', dict)
+ONE = web.AppKey('one', asyncio.Lock)  # One video is made at a time.
 MAX_BODY = 64 * 1024
 
 
@@ -115,7 +115,7 @@ async def made(request, path, make):
     if task is None:
 
         async def once():
-            async with request.app['one']:
+            async with request.app[ONE]:
                 if not path.is_file():
                     await off_loop(make, path)
 
@@ -137,7 +137,7 @@ async def demonstration_media(request):
     report, found = request.app[REPORT], project_of(request)
     source = report.episode(found['name'], request.match_info['id'])
     kind, suffix = (episode_video, '.mp4') if request.match_info['media'] == 'video' else (episode_still, '.jpg')
-    path = report.store.home / 'cache' / found['name'] / (source.stem + suffix)
+    path = report.store.data / 'cache' / found['name'] / (source.stem + suffix)
     return await made(request, path, lambda out: kind(source, out))
 
 
@@ -238,7 +238,7 @@ def note_try(report, project_, asked):
         'seconds': seconds,
         'note': note.strip(),
     }
-    path = report.store.home / 'tries' / f'{project_["name"]}.jsonl'
+    path = report.store.data / 'tries' / f'{project_["name"]}.jsonl'
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open('a', encoding='utf-8') as handle:
         handle.write(json.dumps(row) + '\n')
@@ -255,7 +255,7 @@ def application(report, *, host='127.0.0.1', port=PORT, token=None):
     if token is not None and len(token) < 16:
         raise StoreError('A token is at least 16 characters')
     app = web.Application(middlewares=[guard(host, port, token)], client_max_size=MAX_BODY)
-    app[REPORT], app[MAKING], app['one'] = report, {}, asyncio.Lock()
+    app[REPORT], app[MAKING], app[ONE] = report, {}, asyncio.Lock()
     one = '/v1/projects/{project}'
     app.add_routes(
         [
@@ -281,6 +281,3 @@ def serve(store, *, host='127.0.0.1', port=PORT, token=None, allow_start=False, 
         flush=True,
     )
     web.run_app(app, host=host, port=port, print=None)
-
-
-__all__ = ['PORT', 'application', 'note_try', 'serve', 'Path', 'read_json']

@@ -4,6 +4,7 @@ import {
   episodeOrigin,
   formatSeconds,
   groupEpisodes,
+  linkedEpisode,
   replayTelemetry,
   reviewCounts,
   sessionDate,
@@ -277,3 +278,10 @@ assert.ok(
 assert.equal(replayTelemetry({ ...view, mapping: null }, { model: 'minerva', urdf_sha256: 'abc' }, 8), null);
 assert.equal(replayTelemetry(view, null, 9), null); // No live model identity: nothing to pose.
 console.log('live replay checks passed');
+
+// A link to one recording, as The Kitchen's Policies page gives it: its session and name, and nothing else.
+const id = `task_episode_${'0af'.repeat(10)}12`;
+assert.equal(linkedEpisode(`#replay=20261211T043913Z-w0/${id}`), `20261211T043913Z-w0/${id}`);
+assert.equal(linkedEpisode(`#replay=live-20261210T120000Z%2F${id}`), `live-20261210T120000Z/${id}`);
+for (const hash of ['', '#', '#teleop', '#replay=', `#replay=../${id}`, `#replay=a/b/${id}`, '#replay=a/episode', null])
+  assert.equal(linkedEpisode(hash), null);

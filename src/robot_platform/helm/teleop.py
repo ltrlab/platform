@@ -1147,7 +1147,13 @@ class TeleopCore:
                 cameras=info['camera_roles'],
                 describe=info.get('describe'),
             )
-            return PolicySource(names, action_dt=info['action_dt'], policy=SimpleNamespace(name=info['name']))
+            return PolicySource(
+                names,
+                action_dt=info['action_dt'],
+                policy=SimpleNamespace(name=info['name']),
+                # The simulated arms only: on the robot Engage aligns to the policy's own first action, as ever.
+                start=info.get('start_pose') if self.simulation is not None else None,
+            )
         from robot_platform.teleop.episode_source import EpisodeSource
 
         spec = self.source_spec

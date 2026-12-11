@@ -1,7 +1,7 @@
 import { SettingsPanel } from './settings.js';
 import { LiveCameraView } from './camera_live.js';
 import { PedalControls, presentation, recordingLabel, recordingMode, StateOrder } from './pedals.js';
-import { LiveReplayCard, ReplayView, replayTelemetry } from './replay.js';
+import { LiveReplayCard, ReplayView, replayTelemetry, linkedEpisode } from './replay.js';
 import { driverText, HOLD_STILL, policyLabel, policyNote, policyOptions, policyStats, switchLabel } from './policy.js';
 import { GRIP_SETTINGS, gripLive, gripSettingText, gripSliderValue, gripView } from './grip.js';
 import { upsView } from './ups.js';
@@ -3711,6 +3711,16 @@ try {
 } catch {
   showTab('check');
 }
+// A link to one recording opens it in Replay, once: the address goes back to Helm's own.
+function openLinkedReplay() {
+  const episode = linkedEpisode(location.hash);
+  if (!episode) return;
+  history.replaceState(null, '', location.pathname + location.search);
+  showTab('replay');
+  replayView.load(episode);
+}
+addEventListener('hashchange', openLinkedReplay);
+openLinkedReplay();
 
 $('connect').onclick = () => {
   const viewing = last?.live_view ? last.live_view.enabled : last?.link?.running;

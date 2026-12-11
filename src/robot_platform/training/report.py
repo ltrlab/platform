@@ -242,7 +242,6 @@ class Report:
 
             try:
                 sampler = LayoutSampler(ROOT / steps.WORKCELL, ROOT / steps.RANDOMIZE)
-                cell = read_json(ROOT / steps.WORKCELL) or {}
                 from robot_platform.simulation.workcell import resolve
 
                 cell = resolve(ROOT / steps.WORKCELL)
@@ -287,7 +286,7 @@ class Report:
             return None
         run = runs[-1]
         info, copies = self.store.run(run), self.store.copies(run)
-        rows = [r for r in read_lines(self.store.home / 'trainings' / run / 'progress.jsonl') if 'step' in r]
+        rows = [r for r in read_lines(self.store.data / 'trainings' / run / 'progress.jsonl') if 'step' in r]
         total = info.get('steps') or STEPS
         step = max([rows[-1]['step'] if rows else 0, copies[-1][0] if copies else 0])
         running = bool(
@@ -415,7 +414,7 @@ class Report:
 
     def _on_the_robot(self, name):
         by_policy = {}
-        for row in read_lines(self.store.home / 'tries' / f'{name}.jsonl'):
+        for row in read_lines(self.store.data / 'tries' / f'{name}.jsonl'):
             by_policy.setdefault(row.get('policy') or 'unnamed', []).append(row)
         scores = []
         for policy, rows in by_policy.items():
@@ -458,7 +457,7 @@ class Report:
         """A try's video file, if there is one."""
         if not EPISODE.match(str(score)) or not re.match(r'^[0-9]{1,4}$', str(number)) or int(number) < 1:
             raise StoreError('There is no such try')
-        path = self.store.home / 'scores' / name / score / 'videos' / f'try-{int(number) - 1:02d}.mp4'
+        path = self.store.data / 'scores' / name / score / 'videos' / f'try-{int(number) - 1:02d}.mp4'
         if not path.is_file():
             raise StoreError('There is no video of that try')
         return path
@@ -618,7 +617,7 @@ class Report:
         return None
 
     def checks(self, name):
-        folder = self.store.home / 'checks' / name
+        folder = self.store.data / 'checks' / name
         found = [read_json(path) for path in sorted(folder.glob('*.json'), reverse=True)] if folder.is_dir() else []
         return [check for check in found if isinstance(check, dict)][:20]
 

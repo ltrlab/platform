@@ -120,3 +120,28 @@ def test_answers_are_matched_to_their_request_and_checked():
     for bad in ({'action_dt': 0}, {'action_dt': 0.1, 'max_age_s': -1}, {'action_dt': 0.1, 'blend_s': float('nan')}):
         with pytest.raises(ValueError):
             PolicySource(('a',), **bad)
+
+
+def test_a_simulated_policy_starts_where_its_demonstrations_did_the_first_time_only():
+    """The arms hang when a session opens: Engage raises them to the pose, and after that it plans from where they are."""
+    policy = source(start=[0.7, -0.7])
+    policy.target('IDLE', 0.0)
+    policy.target('HOLD', 1.0)
+    assert policy.wants('HOLD') is None  # It asks the policy nothing from the hanging pose.
+    assert positions(policy.target('HOLD', 1.1)) == [0.7, -0.7]
+    assert positions(policy.target('ENGAGING', 2.0)) == [0.7, -0.7]
+    assert positions(policy.target('TELEOP', 3.0)) == [0.7, -0.7] and policy.wants('TELEOP') == 'rollout'
+    policy.target('HOLD', 4.0)  # Held, perhaps with the cube in hand.
+    assert policy.wants('HOLD') == 'preview'
+    for wrong in ([0.7], [0.7, float('nan')]):
+        with pytest.raises(ValueError, match='position for each'):
+            source(start=wrong)
+
+
+def test_disabling_before_the_first_rollout_keeps_the_start():
+    policy = source(start=[0.7, -0.7])
+    policy.target('HOLD', 0.0)
+    policy.wants('HOLD')
+    policy.target('DISABLED', 1.0)
+    policy.target('HOLD', 2.0)
+    assert policy.wants('HOLD') is None and positions(policy.target('HOLD', 2.1)) == [0.7, -0.7]

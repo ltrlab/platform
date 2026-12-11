@@ -1,6 +1,7 @@
 """What the training PC keeps, and where: projects, recordings, datasets, trainings, policies, scores and jobs.
 
-Everything large lives in one folder, $MINERVA_TRAINING (default ~/minerva-training):
+The training software lives in one folder, $MINERVA_TRAINING (default ~/minerva-training), and so does everything
+else unless `keep_in` named another drive for it (data.json says which):
 
     projects/<project>.json                   what is being taught, and from which demonstrations
     recordings/<project>/<session>/           episodes/*.hdf5 and reviews.jsonl, generated here or copied off the robot
@@ -101,6 +102,8 @@ def home_folder():
 class Store:
     def __init__(self, home=None, policies=None):
         self.home = Path(home).resolve() if home else home_folder()
+        elsewhere = (read_json(self.home / 'data.json') or {}).get('folder')
+        self.data = Path(elsewhere) if elsewhere else self.home
         self.policies = Path(policies) if policies else ROOT / 'calibration_runs/policies'
 
     # -- the environment -------------------------------------------------------------------------------------
@@ -126,20 +129,30 @@ class Store:
     def free_gb(self):
         import shutil
 
-        self.home.mkdir(parents=True, exist_ok=True)
-        return shutil.disk_usage(self.home).free / 1e9
+        self.data.mkdir(parents=True, exist_ok=True)
+        return shutil.disk_usage(self.data).free / 1e9
+
+    def keep_in(self, folder):
+        """Keep the recordings and all that is made from them in `folder`, say on another drive. What is here already
+        stays where it is, so it is asked for before there is any."""
+        folder = Path(folder).expanduser().resolve()
+        if self.projects():
+            raise StoreError(f'There are projects in {self.data} already: move that folder by hand, then ask again')
+        folder.mkdir(parents=True, exist_ok=True)
+        write_json(self.home / 'data.json', {'folder': str(folder)})
+        self.data = folder
 
     # -- projects --------------------------------------------------------------------------------------------
 
     def projects(self):
-        found = [read_json(path) for path in sorted((self.home / 'projects').glob('*.json'))]
+        found = [read_json(path) for path in sorted((self.data / 'projects').glob('*.json'))]
         found = [p for p in found if isinstance(p, dict) and NAME.match(str(p.get('name')))]
         return sorted(found, key=lambda p: p.get('created') or '', reverse=True)
 
     def project(self, name):
         if not NAME.match(str(name)):
             raise StoreError('A project is named with small letters, numbers and dashes')
-        value = read_json(self.home / 'projects' / f'{name}.json')
+        value = read_json(self.data / 'projects' / f'{name}.json')
         if not isinstance(value, dict):
             raise StoreError(f'There is no project {name}: make it with `new {name}`')
         return value
@@ -149,7 +162,7 @@ class Store:
             raise StoreError('A project is named with small letters, numbers and dashes')
         if source not in SOURCES:
             raise StoreError('A project learns from simulation or from the robot')
-        if (self.home / 'projects' / f'{name}.json').exists():
+        if (self.data / 'projects' / f'{name}.json').exists():
             raise StoreError(f'There is a project {name} already')
         if wanted is None:
             wanted = 100 if source == 'simulation' else 50
@@ -168,13 +181,13 @@ class Store:
             'learn_from': learn_from,
             'created': iso(),
         }
-        write_json(self.home / 'projects' / f'{name}.json', value)
+        write_json(self.data / 'projects' / f'{name}.json', value)
         return value
 
     # -- recordings ------------------------------------------------------------------------------------------
 
     def recordings(self, name):
-        return self.home / 'recordings' / name
+        return self.data / 'recordings' / name
 
     def sessions(self, name):
         folder = self.recordings(name)
@@ -231,27 +244,27 @@ class Store:
         """The project's finished datasets, oldest first."""
         return [
             p
-            for p in self._numbered(self.home / 'datasets', name, 'd')
+            for p in self._numbered(self.data / 'datasets', name, 'd')
             if (p / 'meta/minerva_provenance.json').is_file()
         ]
 
     def new_dataset(self, name):
-        return self._next(self.home / 'datasets', name, 'd')
+        return self._next(self.data / 'datasets', name, 'd')
 
     def runs(self, name):
         """The project's trainings, oldest first."""
-        return [p.name for p in self._numbered(self.home / 'trainings', name, 'r')]
+        return [p.name for p in self._numbered(self.data / 'trainings', name, 'r')]
 
     def new_run(self, name):
-        return self._next(self.home / 'trainings', name, 'r').name
+        return self._next(self.data / 'trainings', name, 'r').name
 
     def run(self, run):
-        return read_json(self.home / 'trainings' / run / 'run.json', {})
+        return read_json(self.data / 'trainings' / run / 'run.json', {})
 
     def copies(self, run):
         """A training's saved copies, oldest first: [(step, folder)]. LeRobot's own `last` link is not relied on:
         Windows does not let it be made."""
-        folder = self.home / 'checkpoints' / run / 'checkpoints'
+        folder = self.data / 'checkpoints' / run / 'checkpoints'
         found = [p for p in folder.iterdir() if p.name.isdigit()] if folder.is_dir() else []
         return sorted((int(p.name), p) for p in found if (p / 'pretrained_model').is_dir())
 
@@ -269,7 +282,7 @@ class Store:
 
     def scores(self, name):
         """The project's finished scores, newest first."""
-        folder = self.home / 'scores' / name
+        folder = self.data / 'scores' / name
         found = (
             [p for p in folder.iterdir() if (p / 'report.json').is_file() and (p / 'score.json').is_file()]
             if folder.is_dir()

@@ -1,74 +1,72 @@
-"""Training on the simulation PC (scripts/training_pc): the commands it runs, without the training environment."""
+"""scripts/training_pc/train_policy.py: the commands a person types, without the training environment."""
 
 import importlib.util
-import json
 from pathlib import Path
+import sys
 
 import pytest
 
-from robot_platform.evaluation.__main__ import parser as evaluation_parser
+from robot_platform.training import jobs
+from robot_platform.training.store import Store
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 @pytest.fixture
 def training(tmp_path, monkeypatch):
-    """The script, with its folder under tmp_path and every command it would run kept in `.ran`."""
+    """The script, its folder under tmp_path, with each job it does kept in `.did` and each module it runs in `.ran`."""
     spec = importlib.util.spec_from_file_location('train_policy', ROOT / 'scripts/training_pc/train_policy.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     monkeypatch.setenv('MINERVA_TRAINING', str(tmp_path))
-    module.ran = []
-    monkeypatch.setattr(module, 'run', lambda *command, env=None: module.ran.append([str(part) for part in command]))
-    (tmp_path / 'datasets/handoff/meta').mkdir(parents=True)
-    (tmp_path / 'datasets/handoff/meta/info.json').write_text(json.dumps({'fps': 15}), encoding='utf-8')
+    monkeypatch.setattr(Store, 'python', property(lambda self: Path(sys.executable)))
+    module.did, module.ran = [], []
+    monkeypatch.setattr(jobs, 'perform', lambda store, *asked: module.did.append(asked) or True)
+    monkeypatch.setattr(module, 'environment', lambda store, *command: module.ran.append([str(p) for p in command]))
     return module
 
 
-def checkpoint(tmp_path, name, step):
-    folder = tmp_path / 'checkpoints' / name / 'checkpoints' / step
-    folder.mkdir(parents=True)
-    return folder
+def test_a_project_and_its_steps_are_asked_for_by_name(training, tmp_path, capsys):
+    assert training.main(['new', 'handoff', '--wanted', '20']) == 0 and (tmp_path / 'projects/handoff.json').is_file()
+    assert '20 demonstrations from simulation' in capsys.readouterr().out
+    assert training.main(['new', 'handoff']) == 1 and 'already' in capsys.readouterr().err
+    assert training.main(['record', 'handoff', '--episodes', '5']) == 0
+    assert training.main(['train', 'handoff', '--steps', '500', '--fresh']) == 0
+    assert training.main(['score', 'handoff']) == 0
+    assert training.did == [
+        ('handoff', 'record', {'episodes': 5}),
+        ('handoff', 'train', {'steps': 500, 'fresh': True}),
+        ('handoff', 'score', {}),
+    ]
 
 
-def test_the_newest_checkpoint_is_the_highest_step_and_never_lerobots_link(training, tmp_path):
-    for step in ('010000', '100000', '020000', 'last'):
-        checkpoint(tmp_path, 'handoff', step)
-    assert training.newest_checkpoint('handoff').name == '100000'
-    with pytest.raises(SystemExit, match='train it'):
-        training.newest_checkpoint('other')
+def test_every_step_a_job_can_be_is_a_command_with_its_options(training):
+    """What The Kitchen may start, a person may type."""
+    for step in jobs.STEPS:
+        args = training.parse([step, 'handoff'])
+        assert args.handler is training.step and all(hasattr(args, option) for option in jobs.LIMITS[step]), step
 
 
-def test_training_never_starts_over_a_run_and_resumes_from_its_newest_checkpoint(training, tmp_path):
-    assert training.main(['train', 'handoff', '--steps', '500']) == 0
+def test_helm_opens_on_the_simulated_arms_with_the_projects_demonstrations(training, tmp_path):
+    training.main(['new', 'handoff'])
+    training.main(['helm', 'handoff', '--port', '8761'])
     (command,) = training.ran
-    assert command[2] == 'train' and '--steps=500' in command and '--save_freq=500' in command
-    assert f'--dataset.root={tmp_path.resolve() / "datasets" / "handoff"}' in command
-    for step in ('000250', '000500'):
-        checkpoint(tmp_path, 'handoff', step)
-    with pytest.raises(SystemExit, match='add --resume'):
-        training.main(['train', 'handoff'])
-    training.main(['train', 'handoff', '--resume'])
-    config = tmp_path.resolve() / 'checkpoints/handoff/checkpoints/000500/pretrained_model/train_config.json'
-    assert f'--config_path={config}' in training.ran[-1] and '--resume=true' in training.ran[-1]
+    assert command[:5] == ['robot_platform', 'helm', '--sim', '--port', '8761']
+    assert command[command.index('--episodes') + 1] == str(tmp_path.resolve() / 'recordings' / 'handoff')
+    assert training.main(['helm', 'other']) == 1
 
 
-def test_a_check_saves_under_a_name_training_refuses(training, tmp_path):
-    kept = checkpoint(tmp_path, 'handoff', '010000')
-    earlier = checkpoint(tmp_path, 'handoff-untrained', '000000')
-    training.main(['check', 'handoff'])
-    (command,) = training.ran
-    assert command[2] == 'check' and command[-1].endswith('handoff-untrained')
-    assert kept.is_dir() and not earlier.exists()  # It clears only what an earlier check saved.
-    with pytest.raises(SystemExit, match='pick another name'):
-        training.main(['train', 'handoff-untrained', '--dataset', 'handoff'])
+def test_only_the_commands_that_say_so_reach_the_robot(training):
+    from robot_platform.training import robot_data
 
-
-def test_the_score_is_an_evaluation_as_the_demonstrations_were_recorded(training):
-    """The evaluator's own command line takes it, with the generator's grippers, cameras and bench."""
-    command = training.score_command('handoff', '0,3')
-    scored = evaluation_parser().parse_args(command[2:])
-    recorded = evaluation_parser().parse_args(['generate', '--episodes', '1'])
-    assert (scored.camera_size, scored.visual_mode) == (recorded.camera_size, recorded.visual_mode)
-    assert scored.grippers == 'driven' and (ROOT / scored.workcell).is_file() and scored.trials == '0,3'
-    assert scored.policy.startswith('lerobot:')
+    training.main(['fetch', 'real', '--session', 'live-20261210T120000Z', '--dry-run'])
+    training.main(['install', 'real', '--step', '100'])
+    training.main(['try', 'real', 'dropped_cube', '--pickup', '--note', 'slipped'])
+    module = 'robot_platform.training.robot_data'
+    assert training.ran == [
+        [module, 'fetch', 'real', '--session', 'live-20261210T120000Z', '--dry-run'],
+        [module, 'install', 'real', '--step', '100'],
+        [module, 'try', 'real', 'dropped_cube', '--note', 'slipped', '--pickup'],
+    ]
+    assert {'fetch', 'inspect', 'install', 'try'} == set(robot_data.DO)
+    assert not set(robot_data.DO) & set(jobs.STEPS)  # Nothing The Kitchen starts is one of them.

@@ -76,7 +76,7 @@ class _Lock:
 
 
 def _folder(store):
-    return store.home / 'jobs'
+    return store.data / 'jobs'
 
 
 def running(store):
