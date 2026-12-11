@@ -6,6 +6,7 @@ import argparse
 import csv
 import json
 from pathlib import Path
+import re
 import sys
 import time
 
@@ -67,6 +68,13 @@ def _summary(report):
     return '\n'.join(lines)
 
 
+def default_out(name, plant):
+    """Where a run's report goes unless --out says. A trained policy's name has colons (`lerobot:act:<folder>`), which
+    Windows allows in no folder's name."""
+    name = re.sub(r'[^A-Za-z0-9._-]+', '-', name)
+    return ROOT / 'build/eval' / (f'{name}-{plant}-' + time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()))
+
+
 def run(args):
     from .policies import load_policy
     from .plants import derive_stack
@@ -91,13 +99,7 @@ def run(args):
         disturbance_seed=args.disturbance_seed,
     )
     stack = derive_stack(profile=args.profile, directions=args.directions)
-    out = (
-        Path(args.out)
-        if args.out
-        else ROOT
-        / 'build/eval'
-        / (f'{getattr(policy, "name", "policy")}-{args.plant}-' + time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()))
-    )
+    out = Path(args.out) if args.out else default_out(getattr(policy, 'name', 'policy'), args.plant)
     report = evaluate(policy, config, out, stack=stack, progress=lambda line: print(line, flush=True))
     print(_summary(report))
     print(f'report: {out / "report.md"}')

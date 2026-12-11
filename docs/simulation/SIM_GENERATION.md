@@ -114,9 +114,9 @@ The refusal rates are the cost; the ranges were not shrunk to hide them. Weighti
 - the run configuration and git identity;
 - the trial's cube start.
 
-The writer leaves `training_promoted` and `sim2real_validated` false. The writer's `capture_eligible` only says that capture's own checks passed. Whether scripted simulation episodes may train a policy is the dataset contract's decision, not the generator's.
+The writer leaves `training_promoted` and `sim2real_validated` false. The writer's `capture_eligible` only says that capture's own checks passed. Scripted simulation episodes may train a policy (user decision, 2026-12-10): the LeRobot exporter takes them, apart from the robot's, and [scripts/training_pc](../../scripts/training_pc/README.md) trains on them ([TRAINING.md](../data/TRAINING.md#generated-data)).
 
-Today's training loader (`python/training/minerva_dataset.py`) trains on human and correction rows by default. It finds the episodes, then rejects them: "No valid training frames found". Allowing the policy authority explicitly (`allowed_authorities=('policy',)`) loads an episode with all three cameras and all its joints. `train_minerva.py` has no option for that, so using them stays an explicit decision.
+The in-house training loader (`python/training/minerva_dataset.py`) trains on human and correction rows by default. It finds the episodes, then rejects them: "No valid training frames found". Allowing the policy authority explicitly (`allowed_authorities=('policy',)`) loads an episode with all three cameras and all its joints. `train_minerva.py` has no option for that, so using them stays an explicit decision.
 
 ## Measured
 

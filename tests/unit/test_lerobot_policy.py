@@ -106,6 +106,29 @@ def test_load_policy_takes_an_exported_directory(tmp_path, monkeypatch):
     assert isinstance(policy, ExportedPolicy) and policy.describe()['camera_roles'] == META['camera_roles']
 
 
+def test_a_trial_starts_the_policy_where_its_demonstrations_began(tmp_path):
+    """By joint name, within the receiver's limits; a policy that does not say starts where the receiver does."""
+    receiver = tuple(JOINTS[:6] + JOINTS[7:13] + [JOINTS[6], JOINTS[13]])  # The grippers after both arms.
+    context = SimpleNamespace(joint_names=receiver, lower=np.full(14, -1.0), upper=np.full(14, 0.9))
+    for pose, expected in (
+        ([k / 10 for k in range(14)], [min(JOINTS.index(name) / 10, 0.9) for name in receiver]),
+        (None, None),
+    ):
+        policy, _ = exported(tmp_path, **({'start_pose': pose} if pose else {}))
+        policy.reset(context)
+        start = policy.start_pose(context)
+        assert start is None if expected is None else np.allclose(start, expected)
+    for bad in ([0.0] * 13, [0.0] * 13 + [float('nan')], 'hanging'):
+        with pytest.raises(ValueError, match='start pose'):
+            validate_meta(dict(META, start_pose=bad))
+
+
+def test_the_typical_start_is_one_a_demonstration_really_had():
+    """Generated demonstrations start with the left wrist turned half a turn either way; the mean has it at neither."""
+    starts = [[-3.14, 0.10], [3.14, 0.12], [3.14, 0.11], [3.14, 0.40]]
+    assert lerobot_policy.typical_start(starts) == [3.14, 0.12]
+
+
 def test_a_receiver_listing_the_joints_in_another_order_gets_each_command_by_name(tmp_path):
     policy, (runner,) = exported(tmp_path)
     receiver = tuple(JOINTS[:6] + JOINTS[7:13] + [JOINTS[6], JOINTS[13]])  # The grippers after both arms.

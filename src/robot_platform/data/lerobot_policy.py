@@ -48,7 +48,24 @@ def validate_meta(meta):
         raise ValueError('An exported policy takes RGB images of one size (3, H, W)')
     if type(fps) not in (int, float) or not math.isfinite(fps) or fps <= 0:
         raise ValueError('An exported policy says its chunk rate (fps)')
+    start = meta.get('start_pose')
+    if start is not None and (
+        not isinstance(start, list)
+        or len(start) != len(joints)
+        or not all(type(v) in (int, float) and math.isfinite(v) for v in start)
+    ):
+        raise ValueError("An exported policy's start pose is a position for each of its joints")
     return meta
+
+
+def typical_start(starts):
+    """The demonstration start pose nearest all the others (`starts`: one row of joint positions each): a pose one
+    really began at. Their mean can be one none did: a wrist turned either way round, half a turn from both."""
+    import numpy as np
+
+    starts = np.asarray(starts, dtype=float)
+    distances = np.abs(starts[:, None] - starts[None]).sum(axis=2).sum(axis=1)
+    return [float(v) for v in starts[int(distances.argmin())]]
 
 
 def torchscript_runner(path, device=None):
@@ -114,6 +131,17 @@ class ExportedPolicy:
             )
         self._to_policy = [names.index(joint) for joint in self.joints]
         self._to_receiver = [self.joints.index(name) for name in names]
+
+    def start_pose(self, context):
+        """Where an evaluation's trial starts this policy (evaluation.runner): where its demonstrations began
+        (`start_pose`, train_policy.py's `package`), within the receiver's limits and after `reset`. None, the
+        receiver's own start, for a policy whose description gives none."""
+        import numpy as np
+
+        pose = self.meta.get('start_pose')
+        if pose is None:
+            return None
+        return np.clip(np.asarray(pose, dtype=float)[self._to_receiver], context.lower, context.upper)
 
     def __call__(self, observation):
         import numpy as np

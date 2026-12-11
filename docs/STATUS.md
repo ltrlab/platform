@@ -55,9 +55,8 @@ These pass the offline gate and are not in the running release.
   policy with other joints. It fails closed. The exporter cuts a format 9 episode to the arms by name
   (`--joints left,right`) and policy mode takes such a policy's joints by name, but neither has run on real format 9
   data. Driving the head from a policy is future work ([training](data/TRAINING.md)).
-- **Generated episodes cannot be exported to LeRobot.** The generator marks every row authority `policy` and the
-  simulated task state has no lifecycle state, so the exporter refuses each one (reproduced 2026-11-08). Only
-  `train_minerva.py`, which reads the HDF5 files directly, trains on them ([generated data](data/TRAINING.md#generated-data)).
+- **No policy has been trained on generated episodes.** The simulation PC exports them, checks the training and runs an
+  untrained policy through packaging, the evaluator and Helm ([scripts/training_pc](../scripts/training_pc/README.md)).
 - **No collision checking in the production teleop profile, and no hardware emergency stop that covers every actuator.**
   [Safety](operator/SAFETY.md) says exactly what stops what.
 - **The install guides have not been followed on a fresh Jetson.** They were written from the code. The repository's
