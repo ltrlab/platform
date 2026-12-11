@@ -196,7 +196,10 @@ def starting_policy(store, project):
         copies = store.copies(run)
         if copies:
             return copies[-1][1] / 'pretrained_model', name
-    raise StepFailed(f'This is to start from {name}, which has not been trained yet')
+    raise StepFailed(
+        f'This is to start from the policy {name} learns, and {name} has not been trained yet: train it first, or make '
+        'a project with no --learn-from'
+    )
 
 
 def check(job):

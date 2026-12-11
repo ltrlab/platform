@@ -113,7 +113,14 @@ class Store:
         return self.home / 'venv' / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
 
     def environment(self):
-        """The steps' environment: this checkout's source, the weights `setup` fetched, and no network."""
+        """The steps' environment: this checkout's source, the weights `setup` fetched, and no network. With the data on
+        another drive, what they write for a while goes there too: this one may be full."""
+        elsewhere = {}
+        if self.data != self.home:
+            scratch = self.data / 'cache/scratch'
+            scratch.mkdir(parents=True, exist_ok=True)
+            elsewhere = dict.fromkeys(('TMP', 'TEMP', 'TMPDIR'), str(scratch))
+            elsewhere['HF_DATASETS_CACHE'] = str(self.data / 'cache/huggingface')
         return dict(
             os.environ,
             PYTHONPATH=str(ROOT / 'src'),
@@ -124,6 +131,7 @@ class Store:
             HF_HUB_OFFLINE='1',
             HF_HOME=str(self.home / 'huggingface'),
             WANDB_MODE='disabled',
+            **elsewhere,
         )
 
     def free_gb(self):

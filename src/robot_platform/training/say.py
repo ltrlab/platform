@@ -4,6 +4,7 @@ import argparse
 import os
 import sys
 
+from . import jobs
 from .report import Report, hours, when
 from .store import Store, StoreError
 
@@ -36,6 +37,10 @@ def words(report, name=None):
         for step in project['steps']:
             detail = f' ({step["detail"]})' if step['detail'] else ''
             yield f'  {MARKS[step["state"]]} {step["title"]}: {step["value"]}{detail}'
+        last = next(iter(jobs.listing(report.store, project['name'], limit=1)), None)
+        if last and last['state'] == 'failed':
+            yield f'  The last job failed. {last["title"]}: {last["message"]}'
+            yield f'  Its log: {report.store.data / "jobs" / last["id"] / "log.txt"}'
         if project['next']:
             yield f'  Next: {project["next"]["title"]}. {project["next"]["words"]}'
 

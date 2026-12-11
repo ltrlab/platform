@@ -155,6 +155,16 @@ def test_what_it_makes_can_be_kept_on_another_drive_but_never_half_moved(store, 
         again.keep_in(tmp_path / 'third')
 
 
+def test_with_the_data_on_another_drive_nothing_is_written_to_a_full_one(store, tmp_path):
+    """Found when the first drive filled up in the middle of the work (2026-12-10)."""
+    assert not Path(store.environment().get('TMP', '')).is_relative_to(store.data)
+    store.keep_in(tmp_path / 'other')
+    environment = store.environment()
+    for name in ('TMP', 'TEMP', 'TMPDIR', 'HF_DATASETS_CACHE'):
+        assert Path(environment[name]).is_relative_to(store.data)
+    assert Path(environment['TMP']).is_dir() and environment['MINERVA_TRAINING'] == str(store.home)
+
+
 def test_training_uses_every_simulated_demonstration_but_a_discarded_one_and_only_the_robots_kept_ones(store):
     for name, source in (('sim', 'simulation'), ('real', 'robot')):
         project = store.create(name, source=source)
@@ -548,6 +558,22 @@ def test_a_score_says_what_happened_in_each_try(store):
     with pytest.raises(StoreError):
         report.try_video('handoff', '../handoff', '1')
     assert title_of('timeout', {}) == 'Never picked it up' and title_of('dropped_cube', {}) == 'Dropped it'
+
+
+def test_the_status_says_why_the_last_job_failed_and_where_its_log_is(store, monkeypatch):
+    from robot_platform.training.say import words
+
+    store.create('handoff')
+    report = Report(store)
+    monkeypatch.setattr(report, '_gpu', lambda: None)
+    monkeypatch.setattr(report, '_helm', lambda: None)
+    assert any('Next: Record demonstrations' in line for line in words(report))
+    jobs.perform(store, 'handoff', 'dataset', echo=False)
+    said = list(words(report, 'handoff'))
+    assert any('failed. Making the dataset for handoff: There are no demonstrations yet' in line for line in said)
+    assert any(line.endswith('log.txt') for line in said)
+    with pytest.raises(StoreError, match='no project'):
+        list(words(report, 'other'))
 
 
 def test_a_training_that_stopped_says_so_and_what_to_do(store):
