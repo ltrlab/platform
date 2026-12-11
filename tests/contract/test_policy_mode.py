@@ -66,6 +66,7 @@ class ScriptedWorker:
         self.policy, self.delay, self.silent, self.closed = policy, delay, False, False
         policy.reset(SimpleNamespace(joint_names=tuple(names), index=0, **context))
         self.info = {'name': policy.name, 'action_dt': policy.action_dt, 'camera_roles': [], 'describe': None}
+        self.info['start_pose'] = [0.3] * len(names)  # Only a simulation starts from it (teleop.policy_source).
         self.queue = []
 
     def ready(self, timeout_s=None):
@@ -159,6 +160,7 @@ def test_enable_previews_engage_aligns_and_the_arms_follow_the_chunks_despite_la
     core, clock, sway = policy.core, policy.clock, policy.sway
     run(core, clock, 'I', until=lambda c: state(c) == 'IDLE')
     assert core.source.requests == 0  # Nothing asked before Enable.
+    assert core.source.start is None  # Off a simulation the arms align to the policy's own first action, as ever.
     run(core, clock, 'E', until=lambda c: state(c) == 'HOLD')
     run(core, clock, until=lambda c: c.source.aligned is not None, limit=20)  # Enable previews its first action.
     view = core.status_view()['policy']
