@@ -41,6 +41,11 @@ checkpoint needs torch in Helm's Python, which the development environment leave
 [scripts/training_pc](../../scripts/training_pc/README.md) builds one that has it and opens Helm in it. Only an untrained
 ACT policy has run in the simulation so far: it loads, reads the cameras and drives.
 
+A simulated session opens with the arms hanging, which a policy taught with them raised has never seen. So when a policy
+says where its demonstrations began (`start_pose`), the first Engage in simulation aligns the arms to that pose, and
+the policy plans from there. After that, and always on the robot, Engage aligns to the policy's own first action. On the
+robot the operator raises the arms with the leaders and hands over ([LIVE_POLICY_RUN.md](LIVE_POLICY_RUN.md)).
+
 ## How it works
 
 - **The source** (`teleop/policy_source.py`): a chunk answers an observation taken at `obs_time`; row k is meant for

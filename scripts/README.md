@@ -68,7 +68,7 @@ tools and the older AIZEE path.
 | `fiducials/` | Table tag labels: render, print (Brother QL-800, 300 dpi) and a synthetic decode check. See [TABLE_FIDUCIALS](../docs/operator/TABLE_FIDUCIALS.md). |
 | `splat/` | Gaussian-splat training for the headset (WSL2 on the operator station). Its headers name the station by hostname; see [HEADSET_3D_PLAN.md](../docs/architecture/HEADSET_3D_PLAN.md). |
 | `training_server/` | Scripts for the GPU training server, never run on the robot. See its [README](training_server/README.md). |
-| `training_pc/` | Train a policy on generated demonstrations on the simulation PC, and run it in the simulation. See its [README](training_pc/README.md). |
+| `training_pc/` | Teach a policy on one PC, from simulated demonstrations or the robot's, score it in simulation and report to The Kitchen. See its [README](training_pc/README.md). |
 | `maintenance/gs_usb/` | A candidate gs_usb driver backport for the USB-CAN adapters, one unit's investigation. See its README. |
 
 ## AIZEE (the earlier robot)

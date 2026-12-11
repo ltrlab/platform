@@ -1,11 +1,13 @@
 # What the training PC reports
 
 The training PC holds the demonstrations, the datasets, the training and the scores
-([scripts/training_pc](../../scripts/training_pc/README.md)). `scripts/training_pc/report_server.py` serves what is
-there as JSON, so a page elsewhere can show it: The Kitchen's **Policies** page reads it. The server knows the files;
-the page knows only this.
+([scripts/training_pc](../../scripts/training_pc/README.md)). `train_policy.py serve` gives what is there as JSON, so a
+page elsewhere can show it: The Kitchen's **Policies** page reads it. The server
+(`src/robot_platform/training/report_server.py`) knows the files; the page knows only this.
 
-- It listens on this computer only (`127.0.0.1:8796`) unless `--host` says otherwise, and then it needs a token.
+- It listens on this computer only (`127.0.0.1:8796`) unless `--host` says otherwise, and then it needs a token, in the
+  environment variable `MINERVA_REPORT_TOKEN`.
+- It answers programs, not web pages: a request that names the page it came from is refused.
 - It shows; it starts nothing, unless it was started with `--allow-start`.
 - Nothing it can start reaches a robot. Copying recordings from the robot, and copying a policy to it, are done at the
   training PC ([LIVE_POLICY_RUN.md](../operator/LIVE_POLICY_RUN.md)).
@@ -185,4 +187,4 @@ Refused (403) unless `starts.allowed`.
 | `POST /v1/projects/<project>/tries` | `{"outcome", "pickup": bool, "handoff": bool, "seconds": null, "note": ""}` | One try on the real arms, as a person saw it: 201 with the SCORE it went into. Robot projects only. `outcome`: `success`, `dropped_cube`, `hit_something`, `timeout` or `stopped`. |
 
 `options` by step, each optional: `record` `{"episodes": 98}`; `train` `{"steps": 100000}`; `score` `{"tries": 10}`.
-`project`, `id` and `name` match `[a-z0-9][a-z0-9-]{0,47}`, a demonstration's `id` and a score's `[A-Za-z0-9_-]{1,80}`.
+A new project may also take `learn_from`, the project whose policy its training starts from. `project`, `id` and `name` match `[a-z0-9][a-z0-9-]{0,47}`, a demonstration's `id` and a score's `[A-Za-z0-9_-]{1,80}`.

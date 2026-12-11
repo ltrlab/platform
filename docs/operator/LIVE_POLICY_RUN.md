@@ -1,0 +1,137 @@
+# From the robot's recordings to a policy on the robot
+
+How to record demonstrations on Minerva, teach a policy from them on the training PC, and try it on the real arms. The
+simulated half, which needs no robot, is in [scripts/training_pc](../../scripts/training_pc/README.md).
+
+**Status.** The steps on the training PC have run on simulated recordings and stand-ins only. Nothing on this page has
+run on the robot: no format 9 recording, and no policy has driven the arms ([Status](../STATUS.md)).
+
+Read [Safety](SAFETY.md) first. Every step marked **Robot** needs a person at the robot with the foot switch in reach.
+Commands run on the training PC, from the repository root. `real-1` is any name.
+
+## 1. Make a project
+
+```powershell
+python scripts/training_pc/train_policy.py new real-1 --robot
+```
+
+To start from a policy the simulation taught, name its project: `--learn-from handoff-1`. It begins knowing the
+motions and learns the real robot's from there. Simulated and real demonstrations are never mixed in one dataset.
+
+## 2. Record (Robot)
+
+1. Start Helm on Minerva, with all three cameras and the head live, and a session on **Live** and **Both**
+   ([task workflow](HELM_TASK_WORKFLOW.md)).
+2. **Record one demonstration of about 30 seconds first**, moving both arms and the head, and go through steps 3 and 4
+   with it before recording more. Format 9 has never been recorded on the robot, and this is its first check.
+3. Then record the task: pick the cube up with the left hand, pass it to the right, put it in the box. Pedal **A**
+   starts and stops each one.
+   - Begin each with the arms raised and still, in about the same pose. The policy will begin there too.
+   - Move the cube, and turn it, between demonstrations. Move the box now and then.
+   - Keep going through small mistakes; stop and start over after big ones.
+4. In **Replay**, mark the good ones **Keep** and the rest **Discard**. Only those marked Keep are ever used.
+
+About 50 is a reasonable first try. It is a guess: nobody has yet measured how many this task takes.
+
+## 3. Copy them here (Robot)
+
+End the session first. This reads from the robot and changes nothing there.
+
+```powershell
+python scripts/training_pc/train_policy.py fetch real-1
+```
+
+`--dry-run` says what it would copy, and `--address` names the robot when it is not on its USB tether. Each recording is
+several hundred megabytes. Asking again copies only what is new.
+
+## 4. Check them
+
+`fetch` ends with this, and it can be asked for again:
+
+```powershell
+python scripts/training_pc/train_policy.py inspect real-1
+```
+
+Every line should be marked `[x]`. `[!]` says what is wrong and in which recordings:
+
+| It says | Look at |
+| --- | --- |
+| Format 9, with all 16 joints | Helm's release on the robot: an older one records format 8 |
+| Steady, with no long gaps | The cameras: a wrist camera that stalls or drops off USB |
+| The arms' effort is there | The receiver's feedback |
+| The head is there, and fresh | The head was not live, or its pose feed is late |
+| All three cameras moving | A camera that froze |
+| Both arms moved | Fine, if that arm was not meant to move |
+| Training can read it | The reason given; that recording is left out |
+
+## 5. Teach it
+
+```powershell
+python scripts/training_pc/train_policy.py all real-1
+```
+
+This makes the dataset, checks it, trains (about 5 hours), packages the policy and checks it for step 6. It keeps the
+PC busy, so do not run it while the robot is driven from the same PC. With 10 or more recordings it keeps one in ten
+out of training, to check the policy on.
+
+## 6. Read the checks
+
+```powershell
+python scripts/training_pc/train_policy.py preflight real-1
+```
+
+They show the policy moments from the recordings and compare what it would do with what the person did. The most useful
+line is **It does what the person did**, on recordings it never saw: if holding still would have been closer, do not try
+it. Passing means it is worth a supervised try. It says nothing about safety.
+
+## 7. Copy it to the robot (Robot)
+
+```powershell
+python scripts/training_pc/train_policy.py install real-1
+```
+
+It shows the checks, asks, and adds one folder under `~/minerva/policies` on the robot. It starts nothing, and never
+replaces a policy that is there.
+
+## 8. Try it (Robot)
+
+**Before the arms:** in Helm on the Jetson, run the policy on the **virtual receiver** first. It should load, show
+"chunks" counting up and no errors, and answer in well under a second.
+
+**On the arms.** One person at Helm, one at the foot switch. Clear the table of everything but the cube and the box.
+The production profile has **no collision checking**: nothing but the operator stops an arm meeting the table, the box or
+the other arm.
+
+1. **Teleop > Mode: Policy**, choose the policy, and **Start**. The leaders connect too, so that you can take over.
+2. Press **O** so that **you** drive first. Then **Idle (I)**, **Enable (E)**, **Engage (T)**.
+3. With the leaders, raise the arms to where your demonstrations began, and hold still. A policy that starts with the
+   arms hanging starts from a pose it has never seen.
+4. Press **O** to hand over. The arms hold while the policy plans from there.
+5. **Hands clear.** Press **T**: the arms move slowly to the policy's first action, and then it drives.
+6. Stop it at any time:
+   - **O** or pedal **B**: the arms hold, and you take over with the leaders.
+   - **T**: the arms hold. **X**: they return. **H**: they disable and drop.
+   - The **foot switch** cuts power.
+
+Stop at the first thing that looks wrong. For the first tries keep a hand on **O** and let it run only a few seconds.
+
+Pedal **A** records a try. Frames the policy drove and frames you corrected are labelled, and once marked Keep they come
+back with `fetch` for the next training.
+
+Write down each try:
+
+```powershell
+python scripts/training_pc/train_policy.py try real-1 success --seconds 40
+```
+
+In place of `success`: `dropped_cube`, `hit_something`, `timeout` or `stopped`. Add `--pickup` or `--handoff` for how far
+it got. The score is on The Kitchen's Policies page and in `status`.
+
+## When it does badly
+
+| What it does | Try |
+| --- | --- |
+| Stands still, or hovers | More demonstrations with fewer pauses |
+| Misses the cube the same way each time | Check the cameras have not moved since recording |
+| Works only where the cube usually was | More demonstrations with the cube elsewhere |
+| Goes wrong partway | Take over, put it right, and keep the recording: corrections are the best lessons |

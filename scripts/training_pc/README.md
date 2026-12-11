@@ -1,13 +1,13 @@
-# Training on the simulation PC
+# Training on one PC
 
-From generated demonstrations to a policy that drives the simulated Minerva, on one Windows PC with an NVIDIA GPU. No
-robot, Jetson or training server is involved. The same path for real demonstrations, on the training server, is in
-[TRAINING.md](../../docs/data/TRAINING.md).
+From demonstrations to a policy, on one Windows PC with an NVIDIA GPU: simulated demonstrations first, then the
+robot's own. The robot's half is in [LIVE_POLICY_RUN.md](../../docs/operator/LIVE_POLICY_RUN.md); training on the
+training server instead is in [TRAINING.md](../../docs/data/TRAINING.md).
 
-**Status.** Every step but the training itself has run, with an untrained policy in place of a trained one. No policy
-has been trained this way yet.
+**Status.** Every step has run but a real training: no policy has been trained this way yet, and nothing here has run
+against the robot.
 
-## The steps
+## Start here
 
 Run these from the repository root, after `python scripts/dev.py setup` and building the simulated receiver
 ([SIMULATE.md](../../docs/getting-started/SIMULATE.md)). `handoff-1` is any name.
@@ -15,66 +15,88 @@ Run these from the repository root, after `python scripts/dev.py setup` and buil
 Once, build the training environment (about 6 GB, downloaded):
 
 ```powershell
-.venv-dev/Scripts/python.exe scripts/training_pc/train_policy.py setup
+python scripts/training_pc/train_policy.py setup
 ```
 
-Generate demonstrations, each with its own layout (about 2.4 minutes and 80 MB each):
+Once, if this drive is short of room, say where recordings and trainings go (100 demonstrations and a training take
+about 15 GB):
 
 ```powershell
-.venv-dev/Scripts/python.exe -m robot_platform.evaluation generate --episodes 100 --workcell config/devices/simulation/minerva-production-01-workcell.json --randomize config/devices/simulation/minerva-production-01-randomization.json --out build/generated/handoff-1
+python scripts/training_pc/train_policy.py keep G:\minerva-training
 ```
 
-Make them a dataset, and check it against the recordings (about 40 s a demonstration):
+Make a project:
 
 ```powershell
-.venv-dev/Scripts/python.exe scripts/training_pc/train_policy.py dataset handoff-1 build/generated/handoff-1
+python scripts/training_pc/train_policy.py new handoff-1
 ```
 
-Check everything training needs, in a minute, without training:
+Then everything, unattended: 100 demonstrations (one to two hours), their dataset, the training (about 5 hours), the
+packaged policy and its score (about 30 minutes):
 
 ```powershell
-.venv-dev/Scripts/python.exe scripts/training_pc/train_policy.py check handoff-1
+python scripts/training_pc/train_policy.py all handoff-1
 ```
 
-Train. `check` prints how long it will take. Ctrl+C stops it; `--resume` goes on from its last checkpoint, saved every
-10,000 steps:
+Ctrl+C stops it, and the same command goes on from where it stopped. Add `--background` to let it run with the window
+closed; `stop` ends it. It keeps the PC busy throughout, so do not run it while the robot is driven from the same PC.
 
 ```powershell
-.venv-dev/Scripts/python.exe scripts/training_pc/train_policy.py train handoff-1
+python scripts/training_pc/train_policy.py status
 ```
 
-Package the newest checkpoint, score it on the simulated task, and watch it in Helm:
+## One step at a time
+
+| Step | Does | Takes |
+| --- | --- | --- |
+| `record NAME` | Demonstrations, each on a table of its own, several at once. `--episodes N` makes N more | 2.4 minutes each, about 85 MB |
+| `dataset NAME` | Puts them in the form training reads (LeRobot), checked against the recordings | 40 seconds each |
+| `check NAME` | Everything training does but change the policy, and how long it will take | A minute |
+| `train NAME` | Trains ACT. A training that stopped goes on from its last copy, saved every 10,000 steps | 0.19 seconds a step |
+| `package NAME` | Makes the newest copy a policy that Helm and `score` run. `--step N` for an older copy | A minute |
+| `score NAME` | Tries it 10 times in simulation, each on a new table, and keeps a video of each | 3 minutes a try |
+
+## Looking at it
+
+**In The Kitchen**, on its Policies page, once this reports to it:
 
 ```powershell
-.venv-dev/Scripts/python.exe scripts/training_pc/train_policy.py package handoff-1
+python scripts/training_pc/train_policy.py serve --allow-start
 ```
+
+Without `--allow-start` the page only shows. To let another computer ask, set `MINERVA_REPORT_TOKEN` to a long random
+text, here and in The Kitchen's connector, and add `--host` with this PC's address. What it answers is in
+[PIPELINE_REPORT.md](../../docs/data/PIPELINE_REPORT.md).
+
+**In Helm**, on the simulated arms, with the policies to run and the project's demonstrations to replay:
 
 ```powershell
-.venv-dev/Scripts/python.exe scripts/training_pc/train_policy.py score handoff-1
+python scripts/training_pc/train_policy.py helm handoff-1
 ```
 
-```powershell
-.venv-dev/Scripts/python.exe scripts/training_pc/train_policy.py helm
-```
-
-In Helm, set up the task, then Teleop > **Mode: Policy** ([POLICY_MODE.md](../../docs/operator/POLICY_MODE.md)).
+Set up the task, then Teleop > **Mode: Policy** ([POLICY_MODE.md](../../docs/operator/POLICY_MODE.md)).
 
 ## Where things are
 
-`$MINERVA_TRAINING`, by default `~/minerva-training`, holds the environment (`venv/`), the datasets, the checkpoints and
-the ResNet weights ACT starts from. Keep it out of a synced folder. Packaged policies go to `calibration_runs/policies/`,
-where `helm --sim` lists them. Only `setup` uses the network: every other step runs LeRobot offline.
+`$MINERVA_TRAINING`, by default `~/minerva-training`, holds the environment (`venv/`) and the ResNet weights ACT starts
+from. The rest is there too, unless `keep` named another folder: `projects/`, `recordings/`, `datasets/`, `trainings/`,
+`checkpoints/`, `scores/` and `jobs/` (each job's log). Keep both out of a synced folder. Packaged policies go to
+`calibration_runs/policies/` in this checkout, where `helm --sim` lists them. Only `setup` uses the network, and only
+`fetch` and `install` reach the robot.
 
 ## What to know
 
-- **Joints.** The dataset keeps the arms and grippers (`left,right`), the 14 axes the simulation and Helm's policy mode
-  drive. A generated demonstration also has the head's two, fixed.
-- **Reviews.** Generated demonstrations are exported unreviewed, since the generator keeps only successes. One marked
-  Discard in Replay is left out.
-- **The start.** The demonstrations start with the arms raised, so `package` writes their start into the policy and
-  `score` starts there. In Helm, Engage aligns the arms to the policy's first action from wherever they are, a pose it
-  may never have seen.
-- **The score is on one bench.** `score` moves the cube over a grid on the measured bench. It does not draw the random
-  tables, buckets and blocks the demonstrations have.
-- **It is simulation.** A good score ranks policies; it does not say a policy works on the robot
+- **Joints.** A dataset keeps the arms and grippers (`left,right`), the 14 axes the simulation and Helm's policy mode
+  drive.
+- **What training uses.** Every simulated demonstration but those marked Discard; of the robot's recordings, only those
+  marked Keep.
+- **More demonstrations later.** `record` again, then `all`: it makes a new dataset and a new training, and keeps the
+  old ones.
+- **The score is on tables it has not seen.** Their layouts come from a seed no demonstration uses, each one the
+  scripted demonstrator can do, and the same for every policy. `--fixed` scores on the one measured bench instead. The
+  policy is asked again every 0.2 seconds, about as Helm asks it.
+- **The start.** The demonstrations start with the arms raised, so a policy does too: `score` and simulated Helm raise
+  them first. On the real robot the operator does, with the leaders.
+- **Ten tries say little.** 6 of 10 is anywhere from 31% to 83%. To choose between two policies, score more.
+- **It is simulation.** A good score ranks policies; it does not say one works on the robot
   ([SIM2REAL.md](../../docs/simulation/SIM2REAL.md)).

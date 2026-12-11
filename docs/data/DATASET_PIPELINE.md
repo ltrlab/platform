@@ -65,7 +65,9 @@ environment.
   is an open question. The robot's episodes and the simulation's are never combined either (`data_source`).
 - **Provenance.** `meta/minerva_provenance.json` records the exported joints, and each exported episode's source file,
   hash, review, recorded joints and kept span, whether it is real or simulated, who drove it (`human`, `policy`,
-  `correction`, or `demonstrator` for a generated one), and the seconds trimmed before a take-over.
+  `correction`, or `demonstrator` for a generated one), and the seconds trimmed before a take-over. With `--hold-out N`
+  one recording in N stays out, and `held_out` lists it: a policy can be checked on what it never saw
+  (`training/preflight.py`).
 
 ## What was measured
 
