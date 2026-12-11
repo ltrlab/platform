@@ -44,6 +44,7 @@ Calibration procedures, in the order [Calibration](operator/CALIBRATION.md) give
 - [Episode format](data/EPISODE_FORMAT.md): what a recording holds
 - [Dataset pipeline](data/DATASET_PIPELINE.md): steady capture, Replay review, export to LeRobot
 - [Training](data/TRAINING.md): from an exported dataset to a policy on the robot
+- [Reinforcement learning](data/RL.md): in simulation, starting from demonstrated motion
 - [Training server scripts](../scripts/training_server/README.md)
 - [Policy evaluation](simulation/MINERVA_EVAL.md): N-trial closed-loop runs, one report for simulation and the robot
 

@@ -378,7 +378,8 @@ REFERENCE = {
 
 def load_policy(spec):
     """A reference policy by name, 'checkpoint:<path>' (a MinervaPolicy .pt), 'lerobot:<dir>' (a LeRobot policy
-    exported by data.lerobot_policy: plain torch, no LeRobot), or 'package.module:factory'."""
+    exported by data.lerobot_policy: plain torch, no LeRobot), 'rl:<dir>' (what RL learned, told where the cube is:
+    rl.policy), or 'package.module:factory'."""
     if spec in REFERENCE:
         return REFERENCE[spec]()
     if spec.startswith('checkpoint:'):
@@ -387,6 +388,10 @@ def load_policy(spec):
         from robot_platform.data.lerobot_policy import ExportedPolicy
 
         return ExportedPolicy(Path(spec.partition(':')[2]).expanduser())
+    if spec.startswith('rl:'):
+        from robot_platform.rl.policy import RlPolicy
+
+        return RlPolicy(Path(spec.partition(':')[2]).expanduser())
     module, sep, attribute = spec.partition(':')
     if not sep:
         raise ValueError(

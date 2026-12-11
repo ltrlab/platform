@@ -154,6 +154,7 @@ CORE = [
     'tests/unit/test_training_pc.py',
     'tests/unit/test_training_pipeline.py',
     'tests/unit/test_training_report_server.py',
+    'tests/unit/test_rl_practice.py',
     'tests/unit/test_training_robot_data.py',
     'tests/unit/test_eval_layouts.py',
     'tests/unit/test_helm_policy_mode.py',

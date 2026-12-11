@@ -10,6 +10,7 @@ meant for k * action_dt seconds after the observation. Optional attributes:
 - `camera_roles`: cameras rendered into the observation, e.g. ('right_wrist', 'head');
 - `start_pose(context)`: where the trial starts, in motor coordinates (default: the receiver's
   initial pose, the arms hanging);
+- `privileged`: True for one that is told the scene's own state, as `scene` in its observation (rl.policy);
 - `reset(context)`: called before each trial;
 - `describe()`: a dict recorded in the report.
 
@@ -368,6 +369,8 @@ class TrialRunner:
             while True:
                 if pending is None and (chunk is None or t - chunk_t >= horizon * action_dt - 1e-9):
                     observation = dict(plant.observation(), t=t, joint_names=plant.names)
+                    if getattr(policy, 'privileged', False):
+                        observation['scene'] = scene.snapshot()  # Where the cube is: never a policy for the robot.
                     if roles:
                         observation['images'] = scene.render(roles)[0]
                     try:
