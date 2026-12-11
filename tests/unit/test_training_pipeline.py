@@ -218,6 +218,19 @@ def test_one_job_runs_at_a_time_and_says_how_it_went(store, monkeypatch):
     assert (failed['state'], failed['message']) == ('failed', 'There are no demonstrations yet')
 
 
+def test_a_letter_the_console_lacks_does_not_end_the_work(store, monkeypatch):
+    """Found on a Windows console: the trainer's progress bar ended the dataset it was making."""
+    import io
+
+    store.create('handoff')
+    console = io.TextIOWrapper(io.BytesIO(), encoding='cp1252')
+    monkeypatch.setattr(sys, 'stdout', console)
+    monkeypatch.setitem(steps.DO, 'score', lambda job: job.log('Map: \u2588\u258d 12%'))
+    assert jobs.perform(store, 'handoff', 'score')
+    (job,) = jobs.listing(store)
+    assert '\u2588' in (store.data / 'jobs' / job['id'] / 'log.txt').read_text(encoding='utf-8')
+
+
 def test_a_job_that_died_without_a_word_is_never_still_running(store):
     store.create('handoff')
     write_json(

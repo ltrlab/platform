@@ -262,7 +262,9 @@ class Job:
             self._log.write(line.rstrip('\n') + '\n')
             self._log.flush()
         if self.echo:
-            print(line.rstrip('\n'), flush=True)
+            # A Windows console has not every letter the trainer prints: one it lacks must not end the work.
+            coding = getattr(sys.stdout, 'encoding', None) or 'utf-8'
+            print(line.rstrip('\n').encode(coding, 'replace').decode(coding), flush=True)
 
     def title(self, words):
         self.record.update(title=words, progress=None, eta=None)

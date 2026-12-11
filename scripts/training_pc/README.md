@@ -31,7 +31,7 @@ Make a project:
 python scripts/training_pc/train_policy.py new handoff-1
 ```
 
-Then everything, unattended: 100 demonstrations (one to two hours), their dataset, the training (about 5 hours), the
+Then everything, unattended: 100 demonstrations (about two hours), their dataset, the training (about 5 hours), the
 packaged policy and its score (about 30 minutes):
 
 ```powershell

@@ -573,7 +573,7 @@ class Report:
                     usable,
                     wanted,
                 )
-            pace = left * 2.4 * 60 / 3  # Measured: 2.4 minutes each, several at once.
+            pace = left * 75  # Measured: four at once made 120 in two and a half hours.
             return say(
                 'record',
                 'Record more demonstrations' if usable else 'Record demonstrations',
