@@ -38,6 +38,14 @@ def _workcell(args):
     return resolve(getattr(args, 'workcell', None))
 
 
+def _sampler(args):
+    from robot_platform.simulation.layouts import LayoutSampler
+
+    if args.workcell in (None, 'synthetic'):
+        raise SystemExit('--randomize draws layouts around a workcell file: give --workcell <file>')
+    return LayoutSampler(args.workcell, args.randomize)
+
+
 def _grid(args):
     nx, ny = parse_counts(args.grid)
     options = dict(nx=nx, ny=ny, seed=args.seed, jitter=args.jitter, yaw=args.yaw, nominal=not args.no_nominal)
@@ -97,10 +105,27 @@ def run(args):
         actuator_spread=args.actuator_spread,
         appearance=APPEARANCE if args.vary_look else None,
         disturbance_seed=args.disturbance_seed,
+        replan_s=args.replan,
     )
+    layouts = planner = None
+    if args.randomize:
+        layouts, planner = _sampler(args), load_policy('handoff_demonstrator')
+    elif args.layouts is not None:
+        raise SystemExit('--layouts says how many --randomize draws: give --randomize <file>')
     stack = derive_stack(profile=args.profile, directions=args.directions)
     out = Path(args.out) if args.out else default_out(getattr(policy, 'name', 'policy'), args.plant)
-    report = evaluate(policy, config, out, stack=stack, progress=lambda line: print(line, flush=True))
+    report = evaluate(
+        policy,
+        config,
+        out,
+        stack=stack,
+        progress=lambda line: print(line, flush=True),
+        layouts=layouts,
+        planner=planner,
+        count=10 if args.layouts is None else args.layouts,
+        seed=args.layout_seed,
+        video=args.video,
+    )
     print(_summary(report))
     print(f'report: {out / "report.md"}')
     return 0
@@ -138,13 +163,7 @@ def generate(args):
             'camera_turn_deg': args.camera_turn,
         }
     )
-    layouts = None
-    if args.randomize:
-        from robot_platform.simulation.layouts import LayoutSampler
-
-        if args.workcell in (None, 'synthetic'):
-            raise SystemExit('--randomize draws layouts around a workcell file: give --workcell <file>')
-        layouts = LayoutSampler(args.workcell, args.randomize)
+    layouts = _sampler(args) if args.randomize else None
     made, attempts = run_generation(
         load_policy(args.policy),
         config,
@@ -252,6 +271,20 @@ def parser():
         help='what moves the object scene: the simulated joints (default) or receiver feedback',
     )
     r.add_argument('--latency', type=float, default=0.0, help='seconds before a chunk takes effect (default 0)')
+    r.add_argument(
+        '--replan',
+        type=float,
+        help="seconds between the policy's observations, as Helm asks it again as it drives (default: its whole chunk)",
+    )
+    r.add_argument(
+        '--randomize',
+        metavar='FILE',
+        help="score on layouts of its own each trial, drawn from this randomization file around --workcell's, in "
+        "place of the grid: ones the scripted demonstrator can do, and none of them a demonstration's",
+    )
+    r.add_argument('--layouts', type=int, help='with --randomize: how many layouts (default 10)')
+    r.add_argument('--layout-seed', type=int, help='with --randomize: another set of layouts')
+    r.add_argument('--video', action='store_true', help='keep a video of each trial (needs PyAV: scripts/training_pc)')
     r.add_argument(
         '--actuator-spread',
         type=float,

@@ -5,7 +5,7 @@ that LeRobot is installed, beside the episodes copied off the robot (docs/data/D
 
     python -m robot_platform.data.lerobot_export --evidence ~/minerva-episodes --out datasets/minerva-handoff \\
         --repo-id minerva/handoff [--joints left,right] [--fps 15] [--task TEXT] [--include-unreviewed]
-        [--pre-takeover-s 1] [--min-stretch-s 0.5] [--dry-run]
+        [--pre-takeover-s 1] [--min-stretch-s 0.5] [--hold-out 10] [--dry-run]
 
 Each episode, as recorded:
   - Only complete episodes reviewed Keep in Replay (the session's reviews.jsonl), unless --include-unreviewed.
@@ -390,7 +390,18 @@ def _sha256(path):
     return digest.hexdigest()
 
 
-def write(plans, out, repo_id, fps, task, *, create=None):
+def hold_out(plans, every):
+    """(the plans to train on, those kept back): one in `every`, spread over the recordings in order, so that the
+    same ones stay back when more are recorded after them. With fewer than `every` none is."""
+    if every is None:
+        return list(plans), []
+    if type(every) is not int or every < 2:
+        raise ExportError('--hold-out keeps back one recording in 2 or more')
+    kept = [planned for index, planned in enumerate(plans) if index % every != every - 1]
+    return kept, [planned for index, planned in enumerate(plans) if index % every == every - 1]
+
+
+def write(plans, out, repo_id, fps, task, *, create=None, held_out=()):
     """Write the planned episodes as one LeRobot dataset under `out`, with the provenance sidecar: a LeRobot episode
     for each stretch (a teleop episode has one; a policy session's has one per stretch the policy or a correction
     drove), its provenance saying which recorded rows it came from and who drove them."""
@@ -412,7 +423,7 @@ def write(plans, out, repo_id, fps, task, *, create=None):
         image_writer_threads=4,
     )
     provenance = []
-    for planned in plans:
+    for number, planned in enumerate(plans, start=1):
         digest = _sha256(planned['path'])
         for stretch in planned['stretches']:
             rows = stretch['rows']
@@ -436,6 +447,7 @@ def write(plans, out, repo_id, fps, task, *, create=None):
                     trimmed_s=stretch['trimmed_s'],
                 )
             )
+        print(f'wrote demonstration {number} of {len(plans)}', flush=True)
     meta = out / 'meta'
     meta.mkdir(parents=True, exist_ok=True)
     (meta / 'minerva_provenance.json').write_text(
@@ -450,6 +462,15 @@ def write(plans, out, repo_id, fps, task, *, create=None):
                 joints=first['joints'],
                 cameras=first['roles'],
                 episodes=provenance,
+                # Recordings kept out of the dataset, to check a policy on what it never saw.
+                held_out=[
+                    dict(
+                        source=f'{planned["path"].parent.parent.name}/{planned["path"].stem}',
+                        sha256=_sha256(planned['path']),
+                        collected_at=planned['collected_at'],
+                    )
+                    for planned in held_out
+                ],
             ),
             indent=1,
         )
@@ -492,6 +513,12 @@ def main(argv=None):
         default=MIN_STRETCH_S,
         help='the shortest policy or correction stretch kept (policy sessions)',
     )
+    parser.add_argument(
+        '--hold-out',
+        type=int,
+        metavar='N',
+        help='keep one recording in N out of the dataset and list it in the provenance, to check a policy on',
+    )
     parser.add_argument('--dry-run', action='store_true', help='show what would be exported; needs no LeRobot')
     args = parser.parse_args(argv)
     if not 1 <= args.fps <= 60:
@@ -510,6 +537,12 @@ def main(argv=None):
         pre_takeover_s=args.pre_takeover_s,
         min_stretch_s=args.min_stretch_s,
     )
+    try:
+        plans, held_out = hold_out(plans, args.hold_out)
+    except ExportError as exc:
+        parser.error(str(exc))
+    for planned in held_out:
+        print(f'held out {planned["path"].parent.parent.name}/{planned["path"].stem}')
     for planned in plans:
         for stretch in planned['stretches']:
             rows = stretch['rows']
@@ -529,7 +562,7 @@ def main(argv=None):
     if Path(args.out).exists():
         parser.error(f'{args.out} exists: LeRobot creates the dataset directory itself')
     try:
-        write(plans, args.out, args.repo_id, args.fps, args.task)
+        write(plans, args.out, args.repo_id, args.fps, args.task, held_out=held_out)
     except ExportError as exc:
         print(exc, file=sys.stderr)
         return 1

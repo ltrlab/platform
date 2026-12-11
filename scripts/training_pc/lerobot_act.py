@@ -6,10 +6,16 @@
 
 LeRobot marks a run's newest checkpoint with a symbolic link, which Windows refuses an ordinary user, and would end
 the training at its first checkpoint. Nothing needs the link: train_policy.py finds the newest by its step.
+
+`train` says how it is getting on in lines a program reads, `@train {"step": 100, "loss": 8.1}`, and drops the
+optimizer's state (two thirds of a saved copy) from each copy once a newer one is whole: only the newest is ever
+trained on from.
 """
 
 import json
+import logging
 from pathlib import Path
+import shutil
 import sys
 import time
 
@@ -23,6 +29,21 @@ def update_last_checkpoint(checkpoint_dir):
         make_link(checkpoint_dir)
     except OSError as exc:
         print(f'no `last` link to the checkpoint ({exc})', flush=True)
+    newest = Path(checkpoint_dir)
+    if (newest / 'pretrained_model').is_dir() and (newest / 'training_state').is_dir():
+        for older in newest.parent.iterdir():
+            if older.name.isdigit() and int(older.name) < int(newest.name):
+                shutil.rmtree(older / 'training_state', ignore_errors=True)
+
+
+class Progress(logging.Handler):
+    """The trainer logs its metrics as one object (MetricsTracker): say its step and loss for a program to read."""
+
+    def emit(self, record):
+        tracker = record.msg
+        if hasattr(tracker, 'steps') and 'loss' in (getattr(tracker, 'metrics', None) or {}):
+            values = tracker.to_dict()
+            print('@train ' + json.dumps({'step': values['steps'], 'loss': round(values['loss'], 5)}), flush=True)
 
 
 def check(cfg, batches=40, warm=15):
@@ -116,6 +137,7 @@ def main():
 
     init_logging()
     if command == 'train':
+        logging.getLogger().addHandler(Progress())
         train()
     elif command == 'check':
         # LeRobot's parser reads the options into what the function's annotation names.

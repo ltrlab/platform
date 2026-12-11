@@ -1,249 +1,244 @@
-"""From generated demonstrations to a policy the simulated Minerva runs, on one Windows PC with an NVIDIA GPU.
+"""From demonstrations to a policy, on one Windows PC with an NVIDIA GPU: simulated ones first, then the robot's own.
 
-    python scripts/training_pc/train_policy.py setup                     the training software, once
-    python scripts/training_pc/train_policy.py dataset NAME RUN          a generated run's folder -> a LeRobot dataset
-    python scripts/training_pc/train_policy.py check NAME                everything but the training
-    python scripts/training_pc/train_policy.py train NAME [--steps N]    train ACT (hours)
-    python scripts/training_pc/train_policy.py package NAME              its newest checkpoint -> a policy Helm lists
-    python scripts/training_pc/train_policy.py score NAME                that policy, closed loop in the simulation
-    python scripts/training_pc/train_policy.py helm                      Helm on the simulated arms, able to run it
+    python scripts/training_pc/train_policy.py setup                  the training software, once (about 6 GB)
+    python scripts/training_pc/train_policy.py new NAME               a project: what is taught, and how much of it
+    python scripts/training_pc/train_policy.py status [NAME]          where everything is
+    python scripts/training_pc/train_policy.py all NAME               every step left, one after another (hours)
 
-Run it from the repository root with any Python 3.12: it needs only the standard library, and runs each step in the
-training environment `setup` builds. Everything large lives in one folder, $MINERVA_TRAINING (default
-~/minerva-training): venv/, datasets/, checkpoints/ and torch/ (the ResNet weights ACT starts from). A policy is
-packaged into calibration_runs/policies/, where `helm --sim` looks for them. README.md says what each step does.
-Nothing here reaches a robot or the network, except `setup`.
+One step at a time:
+
+    record NAME       demonstrations, made in simulation (about 2.4 minutes each, several at once)
+    dataset NAME      the demonstrations as a LeRobot dataset
+    check NAME        everything but the training
+    train NAME        train ACT (about 5 hours); a training that was stopped goes on from its last copy
+    package NAME      the newest copy, as a policy Helm and `score` run
+    score NAME        that policy on the simulated task, on tables it has not seen
+
+To look at it:
+
+    serve             what The Kitchen's Policies page reads (--allow-start lets it start these steps too)
+    helm [NAME]       Helm on the simulated arms, able to run the policies and replay NAME's demonstrations
+
+From the robot (docs/operator/LIVE_POLICY_RUN.md). Only fetch and install reach it, over the pinned SSH of `deploy`:
+
+    fetch NAME        copy the recordings marked Keep off the robot; it changes nothing there
+    inspect NAME      check the recordings copied here, as EPISODE_FORMAT.md's first live check asks
+    preflight NAME    what can be checked of a policy before it drives the arms
+    install NAME      copy the packaged policy to the robot (asks first)
+    try NAME HOW      write down how a try on the real arms went
+
+Run it from the repository root with any Python 3.11 or newer: it needs only the standard library, and runs each step
+in the training environment `setup` builds. Everything large lives in one folder, $MINERVA_TRAINING (default
+~/minerva-training). README.md says what each step does.
 """
 
 import argparse
-import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT / 'src'))
+
+from robot_platform.training import jobs  # noqa: E402
+from robot_platform.training.store import Store, StoreError  # noqa: E402
+
 LEROBOT = 'lerobot @ git+https://github.com/huggingface/lerobot@0cf864870cf29f4738d3ade893e6fd13fbd7cdb5'
 TORCH = ['torch==2.6.0', 'torchvision==0.21.0']
 TORCH_INDEX = 'https://download.pytorch.org/whl/cu124'
-WORKCELL = 'config/devices/simulation/minerva-production-01-workcell.json'
-JOINTS = 'left,right'  # Both arms and their grippers: the 14 axes the simulation and Helm's policy mode drive.
-UNTRAINED = '-untrained'  # `check` saves the policy it built, before any training, under this name.
-
-
-def folder():
-    return Path(os.environ.get('MINERVA_TRAINING') or Path.home() / 'minerva-training').expanduser().resolve()
-
-
-def python():
-    return folder() / 'venv' / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
-
-
-def environment():
-    """The steps' environment: this checkout's source, the weights `setup` fetched, and no network."""
-    return dict(
-        os.environ,
-        PYTHONPATH=str(ROOT / 'src'),
-        PYTHONUTF8='1',
-        PYTHONUNBUFFERED='1',
-        TORCH_HOME=str(folder() / 'torch'),
-        HF_HUB_OFFLINE='1',
-        HF_HOME=str(folder() / 'huggingface'),
-        WANDB_MODE='disabled',
-    )
 
 
 def run(*command, env=None):
     command = [str(part) for part in command]
     print('>', subprocess.list2cmdline(command), flush=True)
-    subprocess.run(command, cwd=ROOT, env=env or environment(), check=True)
+    subprocess.run(command, cwd=ROOT, env=env, check=True)
 
 
-def need(path, hint):
-    if not path.exists():
-        raise SystemExit(f'no {path}: {hint}')
-    return path
-
-
-def dataset_folder(name):
-    return need(folder() / 'datasets' / name, f'make it with `dataset {name} <generated run>`')
-
-
-def newest_checkpoint(name):
-    """The run's latest checkpoint. LeRobot's own `last` link is not relied on: Windows does not let it be made."""
-    checkpoints = need(folder() / 'checkpoints' / name / 'checkpoints', f'train it with `train {name}`')
-    steps = [path for path in checkpoints.iterdir() if path.name.isdigit()]
-    if not steps:
-        raise SystemExit(f'no checkpoint in {checkpoints} yet')
-    return max(steps, key=lambda path: int(path.name))
-
-
-def lerobot_options(name, dataset, *, steps, batch, workers=4, save_every=10000):
-    """LeRobot's training options, as scripts/training_server/train_act.sh gives them, for this PC's GPU."""
-    return [
-        '--policy.type=act',
-        '--policy.device=cuda',
-        f'--dataset.repo_id=minerva/{dataset}',  # Only a label: the dataset is the folder below.
-        f'--dataset.root={folder() / "datasets" / dataset}',
-        '--dataset.video_backend=pyav',  # LeRobot's torchcodec has no Windows build.
-        f'--batch_size={batch}',
-        f'--steps={steps}',
-        f'--save_freq={min(save_every, steps)}',
-        '--log_freq=100',
-        '--seed=1000',
-        f'--num_workers={workers}',
-        '--eval_freq=0',
-        '--wandb.enable=false',
-        '--job_name=act',
-        f'--output_dir={folder() / "checkpoints" / name}',
-    ]
-
-
-def setup(args):
-    home = folder()
-    home.mkdir(parents=True, exist_ok=True)
-    if not python().exists():
-        run(sys.executable, '-m', 'venv', home / 'venv', env=dict(os.environ))
-    online = {key: value for key, value in environment().items() if not key.startswith('HF_HUB_OFFLINE')}
+def setup(store, args):
+    store.home.mkdir(parents=True, exist_ok=True)
+    if not store.python.exists():
+        run(sys.executable, '-m', 'venv', store.home / 'venv', env=dict(os.environ))
+    online = {key: value for key, value in store.environment().items() if key != 'HF_HUB_OFFLINE'}
     online.pop('PYTHONPATH')
-    pip = (python(), '-m', 'pip', 'install')
+    pip = (store.python, '-m', 'pip', 'install')
     run(*pip, '--upgrade', 'pip', 'wheel', env=online)
     run(*pip, *TORCH, '--index-url', TORCH_INDEX, env=online)
     run(*pip, LEROBOT, *TORCH, '-r', HERE / 'requirements.txt', env=dict(online, GIT_LFS_SKIP_SMUDGE='1'))
     weights = 'import torchvision; torchvision.models.resnet18(weights="ResNet18_Weights.IMAGENET1K_V1")'
-    run(python(), '-c', weights, env=online)
+    run(store.python, '-c', weights, env=online)
     ready = (
         'import torch; from lerobot.common.datasets.lerobot_dataset import CODEBASE_VERSION; '
         'print("LeRobot datasets", CODEBASE_VERSION, "torch", torch.__version__, "GPU", torch.cuda.is_available())'
     )
-    run(python(), '-c', ready)
+    run(store.python, '-c', ready, env=store.environment())
 
 
-def dataset(args):
-    source = need(args.run.resolve(), 'give a folder `python -m robot_platform.evaluation generate --out` made')
-    out = folder() / 'datasets' / args.name
-    if out.exists():
-        raise SystemExit(f'{out} exists: pick another name')
-    out.parent.mkdir(parents=True, exist_ok=True)
-    run(
-        *(python(), '-m', 'robot_platform.data.lerobot_export', '--evidence', source, '--out', out),
-        *('--repo-id', f'minerva/{args.name}', '--joints', JOINTS, '--include-unreviewed'),
+def new(store, args):
+    project = store.create(
+        args.name,
+        title=args.title,
+        source='robot' if args.robot else 'simulation',
+        wanted=args.wanted,
+        learn_from=args.learn_from,
     )
-    # The dataset, as LeRobot loads it, against the recording its first episode came from.
-    first = json.loads((out / 'meta/minerva_provenance.json').read_text(encoding='utf-8'))['episodes'][0]['source']
-    session, episode = first.split('/')
-    place = source if (source / 'episodes').is_dir() else source / session
-    checker = ROOT / 'scripts/training_server/check_lerobot_dataset.py'
-    run(python(), checker, out, place / 'episodes' / f'{episode}.hdf5')
+    origin = 'the robot' if project['source'] == 'robot' else 'simulation'
+    print(f'{project["name"]}: {project["title"]}, about {project["wanted"]} demonstrations from {origin}')
+    if project['learn_from']:
+        print(f'Its training starts from the policy {project["learn_from"]} learned.')
 
 
-def check(args):
-    """The dataset loaded, the policy built, its loss and gradients on real batches and a checkpoint saved and read
-    back: everything training does but change a weight."""
-    name = args.name + UNTRAINED
-    data = args.dataset or args.name
-    dataset_folder(data)
-    shutil.rmtree(folder() / 'checkpoints' / name, ignore_errors=True)  # Only ever an earlier check's.
-    options = lerobot_options(name, data, steps=args.steps, batch=args.batch)
-    run(python(), HERE / 'lerobot_act.py', 'check', *options)
+def step(store, args):
+    """Do one step here and now, as a job anyone looking can watch."""
+    if not store.python.exists():
+        raise StoreError('The training software is not set up here yet: run `setup`')
+    options = {key: getattr(args, key) for key in jobs.LIMITS[args.command] if getattr(args, key, None)}
+    if args.background:
+        job = jobs.start(store, args.name, args.command, options)
+        print(f'{job["title"]}, on its own: `status` says how it is getting on, `stop` ends it')
+        return 0
+    return 0 if jobs.perform(store, args.name, args.command, options) else 1
 
 
-def train(args):
-    data = args.dataset or args.name
-    dataset_folder(data)
-    if args.name.endswith(UNTRAINED):
-        raise SystemExit(f'{UNTRAINED} names what `check` saves: pick another name')
-    command = [python(), HERE / 'lerobot_act.py', 'train']
-    if args.resume:
-        config = newest_checkpoint(args.name) / 'pretrained_model/train_config.json'
-        command += [f'--config_path={config}', '--resume=true', f'--steps={args.steps}']
+def stop(store, args):
+    job = jobs.current(store)
+    if job is None:
+        print('Nothing is running')
     else:
-        if (folder() / 'checkpoints' / args.name).exists():
-            raise SystemExit(f'{args.name} has been trained: add --resume, or pick another name')
-        command += lerobot_options(args.name, data, steps=args.steps, batch=args.batch)
-    run(*command)
+        print(f'{jobs.stop(store, job["id"])["title"]}: stopped')
 
 
-def policy_folder(name):
-    return ROOT / 'calibration_runs/policies' / name  # What helm --sim lists (docs/operator/POLICY_MODE.md).
-
-
-def package(args):
-    data = dataset_folder(args.dataset or args.name)
-    checkpoint = newest_checkpoint(args.name)
-    info = data / 'meta/info.json'
-    fps = json.loads(info.read_text(encoding='utf-8'))['fps']
-    run(
-        *(python(), '-m', 'robot_platform.data.lerobot_policy', 'export', checkpoint / 'pretrained_model'),
-        *(policy_folder(args.name), '--dataset-info', info, '--fps', fps),
+def environment(store, *command):
+    """Run a module in the training environment, which has what it needs."""
+    if not store.python.exists():
+        raise StoreError('The training software is not set up here yet: run `setup`')
+    subprocess.run(
+        [str(part) for part in (store.python, '-m', *command)], cwd=ROOT, env=store.environment(), check=True
     )
-    run(python(), HERE / 'lerobot_act.py', 'start', data, policy_folder(args.name))
-    print(f'{args.name}, from step {int(checkpoint.name)}: in Helm, Teleop > Mode: Policy')
 
 
-def score_command(name, trials=None):
-    """The evaluator as the demonstrations were recorded: the measured bench, grippers that stall on the cube, and
-    the cameras' recorded size and look."""
-    command = ['-m', 'robot_platform.evaluation', 'run', '--policy', f'lerobot:{policy_folder(name)}']
-    command += ['--workcell', WORKCELL, '--grippers', 'driven', '--timeout', '90']
-    command += ['--camera-size', '320x240', '--visual-mode', 'cad']
-    return command if trials is None else command + ['--trials', trials]
+def status(store, args):
+    environment(store, 'robot_platform.training.say', *([args.name] if args.name else []))
 
 
-def score(args):
-    need(policy_folder(args.name) / 'policy.pt', f'make it with `package {args.name}`')
-    run(python(), *score_command(args.name, args.trials))
+def serve(store, args):
+    command = ['robot_platform.training.say', '--serve', '--host', args.host, '--port', args.port]
+    environment(store, *command, *(['--allow-start'] if args.allow_start else []))
 
 
-def helm(args):
+def helm(store, args):
     """Helm in the training environment: the development one has no torch, which a trained policy needs."""
     devices = 'config/devices/minerva-'
-    command = ['-m', 'robot_platform', 'helm', '--sim', '--port', args.port]
-    run(python(), *command, '--profile', f'{devices}joint-calibration.json', '--teleop', f'{devices}teleop-direct.json')
+    command = ['robot_platform', 'helm', '--sim', '--port', args.port]
+    if args.name:
+        store.project(args.name)
+        store.recordings(args.name).mkdir(parents=True, exist_ok=True)
+        command += ['--episodes', store.recordings(args.name)]
+    environment(
+        store, *command, '--profile', f'{devices}joint-calibration.json', '--teleop', f'{devices}teleop-direct.json'
+    )
+
+
+def robot(store, args):
+    """What reaches the robot, or is about what it recorded (training.robot_data)."""
+    command = ['robot_platform.training.robot_data', args.command, args.name]
+    command += [args.outcome] if args.command == 'try' else []
+    for key in ('address', 'session', 'note', 'seconds', 'step'):
+        value = getattr(args, key, None)
+        if value is not None:
+            command += [f'--{key}', value]
+    for key in ('unreviewed', 'yes', 'pickup', 'handoff', 'dry_run'):
+        if getattr(args, key, False):
+            command += ['--' + key.replace('_', '-')]
+    environment(store, *command)
 
 
 def parse(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    commands = parser.add_subparsers(dest='command', required=True)
-    commands.add_parser('setup', help='build the training environment (about 6 GB)').set_defaults(handler=setup)
-    step = commands.add_parser('dataset', help="turn a generated run's demonstrations into a dataset")
-    step.add_argument('name')
-    step.add_argument('run', type=Path, help="the run's folder (evaluation generate --out)")
-    step.set_defaults(handler=dataset)
-    for name, handler, text in (
-        ('check', check, 'everything but the training'),
-        ('train', train, 'train ACT on the dataset'),
+    commands = parser.add_subparsers(dest='command', required=True, metavar='STEP')
+
+    def add(name, handler, text, *, project=True):
+        each = commands.add_parser(name, help=text)
+        if project:
+            each.add_argument('name', metavar='NAME', help='the project')
+        each.set_defaults(handler=handler)
+        return each
+
+    add('setup', setup, 'build the training environment (about 6 GB)', project=False)
+    each = add('new', new, 'make a project')
+    each.add_argument('--title', help='what it is called (default: Cube handoff)')
+    each.add_argument('--robot', action='store_true', help="it learns from the robot's recordings, not the simulator's")
+    each.add_argument('--wanted', type=int, help='how many demonstrations (default 100, or 50 from the robot)')
+    each.add_argument('--learn-from', metavar='PROJECT', help="start its training from that project's policy")
+    for name, text in (
+        ('record', 'make demonstrations in simulation'),
+        ('dataset', 'make them a dataset'),
+        ('check', 'everything but the training'),
+        ('train', 'train ACT on the dataset'),
+        ('package', 'make the newest copy a policy Helm and `score` run'),
+        ('score', 'run that policy on the simulated task'),
+        ('preflight', 'check a policy before it drives the real arms'),
+        ('all', 'every step left, one after another'),
     ):
-        step = commands.add_parser(name, help=text)
-        step.add_argument('name')
-        step.add_argument('--dataset', help='the dataset, if not of the same name')
-        step.add_argument('--steps', type=int, default=100000, help="training steps (default 100000, LeRobot's)")
-        step.add_argument('--batch', type=int, default=8, help='frames a step (default 8)')
-        step.set_defaults(handler=handler)
-    step.add_argument('--resume', action='store_true', help='go on from the newest checkpoint')
-    step = commands.add_parser('package', help='make the newest checkpoint a policy Helm and `score` load')
-    step.add_argument('name')
-    step.add_argument('--dataset', help='the dataset it trained on, if not of the same name')
-    step.set_defaults(handler=package)
-    step = commands.add_parser('score', help='run the packaged policy on the simulated task')
-    step.add_argument('name')
-    step.add_argument('--trials', help='comma-separated trials (default: all ten)')
-    step.set_defaults(handler=score)
-    step = commands.add_parser('helm', help='open Helm on the simulated arms with the packaged policies')
-    step.add_argument('--port', type=int, default=8760)
-    step.set_defaults(handler=helm)
+        each = add(name, step, text)
+        each.add_argument('--background', action='store_true', help='on its own: it goes on when this window closes')
+        if name in ('record', 'all'):
+            each.add_argument('--episodes', type=int, help="how many (default: up to the project's number)")
+            each.add_argument('--workers', type=int, help='how many at once')
+        if name in ('check', 'train', 'all'):
+            each.add_argument('--steps', type=int, help='training steps (default 100000)')
+            each.add_argument('--batch', type=int, help='frames a step (default 8)')
+        if name == 'train':
+            each.add_argument('--fresh', action='store_true', help='start over, beside the training before')
+        if name == 'package':
+            each.add_argument('--step', type=int, help='the saved copy at this step (default: the newest)')
+        if name in ('score', 'all'):
+            each.add_argument('--tries', type=int, help='how many tries (default 10)')
+        if name == 'score':
+            each.add_argument('--fixed', action='store_true', help='on the one measured table, not a new one each try')
+    add('stop', stop, 'stop what is running', project=False)
+    each = add('status', status, 'where everything is', project=False)
+    each.add_argument('name', nargs='?', metavar='NAME')
+    each = add('serve', serve, 'report to The Kitchen', project=False)
+    each.add_argument('--host', default='127.0.0.1', help='other computers need this, and MINERVA_REPORT_TOKEN set')
+    each.add_argument('--port', type=int, default=8796)
+    each.add_argument('--allow-start', action='store_true', help='let it start and stop the steps above')
+    each = add('helm', helm, 'open Helm on the simulated arms', project=False)
+    each.add_argument('name', nargs='?', metavar='NAME', help='list its demonstrations in Replay')
+    each.add_argument('--port', type=int, default=8760)
+    each = add('fetch', robot, "copy the robot's recordings here")
+    each.add_argument('--address', help='the robot (default: over its USB tether)')
+    each.add_argument('--session', help='only this recording session (live-...)')
+    each.add_argument('--unreviewed', action='store_true', help='also those not marked yet')
+    each.add_argument('--dry-run', action='store_true', help='say what it would copy')
+    add('inspect', robot, 'check the recordings copied here')
+    each = add('install', robot, 'copy the packaged policy to the robot')
+    each.add_argument('--address', help='the robot (default: over its USB tether)')
+    each.add_argument('--step', type=int, help='the policy at this step (default: the newest)')
+    each.add_argument('--yes', action='store_true', help='do not ask first')
+    each = add('try', robot, 'write down a try on the real arms')
+    each.add_argument(
+        'outcome', metavar='HOW', choices=('success', 'dropped_cube', 'hit_something', 'timeout', 'stopped')
+    )
+    each.add_argument('--pickup', action='store_true', help='it picked the cube up')
+    each.add_argument('--handoff', action='store_true', help='it passed it over')
+    each.add_argument('--seconds', type=float)
+    each.add_argument('--note')
     return parser.parse_args(argv)
 
 
 def main(argv=None):
     args = parse(argv)
     try:
-        args.handler(args)
+        return args.handler(Store(), args) or 0
+    except StoreError as exc:
+        print(exc, file=sys.stderr)
+        return 1
     except subprocess.CalledProcessError as exc:
         return exc.returncode or 1
-    return 0
+    except KeyboardInterrupt:
+        return 130
 
 
 if __name__ == '__main__':

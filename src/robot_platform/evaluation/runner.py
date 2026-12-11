@@ -29,6 +29,7 @@ mapping clips its targets.
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+import json
 import math
 from pathlib import Path
 import subprocess
@@ -69,6 +70,10 @@ class RunConfig:
     )
     appearance: dict | None = None  # MinervaTaskScene.randomize_appearance bounds: lights, colours, camera places.
     disturbance_seed: int = 0
+    # Seconds between observations, whatever the chunk's length: Helm asks a policy again as soon as it has answered
+    # (teleop.policy_source), so a score that follows whole chunks says little of a rollout there. None: the policy's
+    # own `execute_steps`, else the whole chunk.
+    replan_s: float | None = None
 
     def __post_init__(self):
         if self.grippers not in GRIPPERS:
@@ -79,6 +84,8 @@ class RunConfig:
             raise ValueError('latency_s is in [0, 1] s')
         if not 0 <= self.actuator_spread < 1 or (self.actuator_spread and self.plant != 'armplant'):
             raise ValueError('actuator_spread is in [0, 1) and needs the armplant plant')
+        if self.replan_s is not None and not (math.isfinite(self.replan_s) and 0 < self.replan_s <= 60):
+            raise ValueError('replan_s is more than 0, and at most 60 s')
 
     def describe(self):
         return {
@@ -97,6 +104,7 @@ class RunConfig:
             'actuator_spread': self.actuator_spread,
             'appearance': self.appearance,
             'disturbance_seed': self.disturbance_seed,
+            'replan_s': self.replan_s,
         }
 
 
@@ -350,6 +358,8 @@ class TrialRunner:
                 recorder.start(scene, plant, context, policy)
             action_dt = float(getattr(policy, 'action_dt', None) or plant.period_s)
             execute = getattr(policy, 'execute_steps', None)
+            if config.replan_s is not None:
+                execute = max(1, round(config.replan_s / action_dt))
             roles = tuple(getattr(policy, 'camera_roles', None) or ())
             chunk, chunk_t, horizon = None, 0.0, 0
             pending = None  # One inference in flight: (chunk, observed at, takes effect at).
@@ -470,17 +480,19 @@ class TrialRunner:
 
     # -- a run -------------------------------------------------------------
 
-    def run(self, policy):
+    def run(self, policy, *, recorder=None, each=None):
         poses = cube_poses(self.config.grid)
         selected = poses if self.config.trials is None else [poses[i] for i in self.config.trials]
         records = []
         for pose in selected:
-            record = self.run_trial(policy, pose, pose['index'])
+            record = self.run_trial(policy, pose, pose['index'], recorder=recorder)
             self.progress(
                 f'trial {record["trial"]}: {record["outcome"]}'
                 + (f' ({record["detail"]})' if record.get('detail') else '')
             )
             records.append(record)
+            if each is not None:
+                each(record)
         return records
 
     def meta(self, policy):
@@ -517,20 +529,63 @@ class TrialRunner:
         }
 
 
-def evaluate(policy, config=None, out=None, *, stack=None, progress=None):
-    """Run every configured trial and write trials.jsonl, report.json and report.md under `out`."""
+def evaluate(
+    policy,
+    config=None,
+    out=None,
+    *,
+    stack=None,
+    progress=None,
+    layouts=None,
+    planner=None,
+    count=10,
+    seed=None,
+    video=False,
+):
+    """Run every configured trial and write trials.jsonl (a line as each ends), report.json and report.md under `out`.
+
+    With `layouts` (a simulation.layouts.LayoutSampler) it runs `count` trials instead of the grid's, each on a layout
+    of its own that `planner` can do (layout_trials). `video` keeps what the cameras saw of each, in `out`/videos."""
+    from .layout_trials import SEED, TrialVideo, run_layouts
+
     out = Path(out) if out else None
+    if video and out is None:
+        raise ValueError('a video needs a folder to go in')
     runner = TrialRunner(
         config or RunConfig(), stack=stack, directory=None if out is None else out / 'receiver', progress=progress
     )
+    recorder = TrialVideo(out / 'videos') if video else None
+    kept = None
+    if out is not None:
+        out.mkdir(parents=True, exist_ok=True)
+        kept = (out / 'trials.jsonl').open('w', encoding='utf-8')
+
+    def each(record):
+        if kept is not None:
+            kept.write(json.dumps(record, allow_nan=False) + '\n')
+            kept.flush()
+
     try:
-        records = runner.run(policy)
+        if layouts is None:
+            records = runner.run(policy, recorder=recorder, each=each)
+        else:
+            seed = SEED if seed is None else int(seed)
+            records = run_layouts(
+                runner, policy, layouts, count, planner=planner, seed=seed, recorder=recorder, each=each
+            )
         meta = runner.meta(policy)
+        if layouts is not None:
+            meta['protocol'].update(
+                cube_poses=[dict(r['cube_start'], index=r['trial']) for r in records],
+                grid=None,
+                layouts={'count': count, 'seed': seed, 'randomization': layouts.randomization.describe()},
+                workcell='a layout of its own each trial',
+            )
     finally:
+        if kept is not None:
+            kept.close()
         runner.close()
     report = reports.build_report(records, meta)
     if out is not None:
-        out.mkdir(parents=True, exist_ok=True)
-        trial_records.write_jsonl(out / 'trials.jsonl', records)
         reports.write(report, out)
     return report
