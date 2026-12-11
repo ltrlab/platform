@@ -39,8 +39,19 @@ def store(tmp_path):
     return Store(tmp_path / 'training', policies=tmp_path / 'policies')
 
 
-def record(store, name, session='20261210T000000Z-w0', rows=30, metadata=GENERATED, authority='policy'):
-    """A recording of `rows` frames in a project's session; its path."""
+def record(
+    store,
+    name,
+    session='20261210T000000Z-w0',
+    rows=30,
+    metadata=GENERATED,
+    authority='policy',
+    lifecycle=None,
+    command=None,
+):
+    """A recording of `rows` frames in a project's session; its path. `authority`: who drove every row, or a list of
+    who drove each; `lifecycle`: each row's lifecycle state, as a policy session records it; `command(i)`: row i's
+    command (default: every joint 0.01 rad further each row)."""
     writer = TaskEpisodeWriter(
         store.recordings(name) / session / 'episodes',
         ROSTER,
@@ -52,7 +63,7 @@ def record(store, name, session='20261210T000000Z-w0', rows=30, metadata=GENERAT
         t = 100.0 + i / 15
         writer.append(
             q=[0.01 * i + j / 100 for j in range(16)],
-            qcmd=[0.01 * (i + 1) + j / 100 for j in range(16)],
+            qcmd=command(i) if command else [0.01 * (i + 1) + j / 100 for j in range(16)],
             source_time=t,
             torques=[0.1] * 16,
             velocities=[0.15] * 16,
@@ -63,8 +74,9 @@ def record(store, name, session='20261210T000000Z-w0', rows=30, metadata=GENERAT
             task_state={
                 'head': {'age_at_cutoff_s': 0.02},
                 'events': [{'kind': 'reset', 'scene_time': 0.0}, {'kind': 'pickup', 'scene_time': 0.5}],
+                **({'lifecycle': lifecycle[i]} if lifecycle else {}),
             },
-            authority=authority,
+            authority=authority if isinstance(authority, str) else authority[i],
         )
     return Path(writer.finish())
 

@@ -299,6 +299,33 @@ def test_a_policy_that_leaps_or_stands_still_does_not(store):
     assert found["It stays inside the joints' limits"] is False
 
 
+def test_a_corrected_try_is_checked_on_what_the_person_did_alone(store):
+    """A round of corrections keeps back the last policy's tries: the policy drove until the operator took over. Only
+    the take-over is what a person did; the last policy's own moves (here, holding one pose) are not."""
+    project = ready(store)
+    drivers = ['policy'] * 45 + ['correction'] * 45
+    held = lambda i: [j / 100 for j in range(16)]  # noqa: E731
+    path = record(
+        store,
+        'real',
+        LIVE,
+        rows=90,
+        metadata=REAL,
+        authority=drivers,
+        lifecycle=['TELEOP'] * 90,
+        command=lambda i: held(i) if i < 45 else [0.01 * (i + 1) + j / 100 for j in range(16)],
+    )
+    write_json(
+        store.data / 'datasets/real/meta/minerva_provenance.json',
+        {'episodes': [], 'held_out': [{'source': f'{LIVE}/{path.stem}'}]},
+    )
+    assert preflight.driven(path, ARMS, 15.0) == [(45, 88)]  # The last row has no next command.
+    result, found = checks(store, project, forward)
+    assert found['It does what the person did'] is True, result
+    result, found = checks(store, project, lambda q: np.tile(q, (100, 1)))
+    assert found['It does what the person did'] is False  # Holding still, as the last policy did, is not.
+
+
 def test_a_policy_checked_on_what_it_trained_on_proves_nothing(store):
     result, found = checks(store, ready(store, held_out=False), forward)
     assert found['It does what the person did'] is None and result['ok']

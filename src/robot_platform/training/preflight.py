@@ -82,9 +82,22 @@ def kept_back(store, project, meta):
     return store.usable(project)[-RECORDINGS:], False
 
 
+def driven(path, joints, fps):
+    """The stretches of a recording a person drove, as its dataset takes them: [(first row, last row)]. A round of
+    corrections records the last policy's own moves, its holds and the take-overs too: none of them is what a
+    person did. A simulated demonstration is its demonstrator's. A recording the dataset refuses has none."""
+    from robot_platform.data import lerobot_export as export
+
+    try:
+        plan = export.plan_episode(path, fps, joints=joints)
+    except export.ExportError:
+        return []
+    return [(stretch['first'], stretch['last']) for stretch in plan['stretches'] if stretch['authority'] != 'policy']
+
+
 def compare(policy, episodes):
-    """The policy shown moments of `episodes` (task captures), beside what was done there: errors and how hard it
-    moves, in radians. Nothing it answers is followed: each moment is the recording's."""
+    """The policy shown moments of `episodes` (task captures), beside what a person did there (driven): errors and
+    how hard it moves, in radians. Nothing it answers is followed: each moment is the recording's."""
     import h5py
     import numpy as np
 
@@ -92,32 +105,38 @@ def compare(policy, episodes):
     ahead = max(1, int(round(LOOK_S * fps)))
     errors, still, jumps, jumps_there, speeds, speeds_there, rows, times = [], [], [], [], [], [], [], []
     for path in episodes:
+        spans = driven(path, joints, fps)
+        if not spans:
+            continue
         with h5py.File(path, 'r') as f:
             recorded = str(f.attrs['minerva_joints']).split(',')
             columns = [recorded.index(name) for name in joints]
-            telem = f['timestamps/telem'][:]
-            q = f['observations/qpos'][:][:, columns].astype(float)
-            actions = f['actions'][:][:, columns].astype(float)
-            jumps_there.append(np.abs(actions - q).max(axis=0))
-            step = np.diff(telem)[:, None]
-            speeds_there.append(np.abs(np.diff(actions, axis=0) / np.maximum(step, 1e-3)).max(axis=0))
-            at = telem[0]
-            while at < telem[-1] - LOOK_S:
-                row = int(np.searchsorted(telem, at))
-                images = {role: f[f'observations/images/{role}'][row] for role in policy.camera_roles}
-                started = time.perf_counter()
-                chunk = np.asarray(policy({'q': q[row], 'images': images}), dtype=float)
-                times.append(time.perf_counter() - started)
-                then = telem[row] + np.arange(min(ahead, len(chunk))) / fps
-                there = actions[np.clip(np.searchsorted(telem, then), 0, len(telem) - 1)]
-                errors.append(np.abs(chunk[: len(there)] - there).mean(axis=0))
-                still.append(np.abs(actions[row] - there).mean(axis=0))
-                jumps.append(np.abs(chunk[0] - q[row]))
-                speeds.append(
-                    np.abs(np.diff(chunk[: ahead + 1], axis=0) * fps).max(axis=0) if len(chunk) > 1 else 0 * q[row]
-                )
-                rows.append(chunk[: ahead + 1])
-                at += LOOK_S
+            all_telem = f['timestamps/telem'][:]
+            all_q = f['observations/qpos'][:][:, columns].astype(float)
+            all_actions = f['actions'][:][:, columns].astype(float)
+            for first, last in spans:
+                telem, q, actions = (values[first : last + 1] for values in (all_telem, all_q, all_actions))
+                jumps_there.append(np.abs(actions - q).max(axis=0))
+                if len(telem) > 1:
+                    step = np.diff(telem)[:, None]
+                    speeds_there.append(np.abs(np.diff(actions, axis=0) / np.maximum(step, 1e-3)).max(axis=0))
+                at = telem[0]
+                while at < telem[-1] - LOOK_S:
+                    row = int(np.searchsorted(telem, at))
+                    images = {role: f[f'observations/images/{role}'][first + row] for role in policy.camera_roles}
+                    started = time.perf_counter()
+                    chunk = np.asarray(policy({'q': q[row], 'images': images}), dtype=float)
+                    times.append(time.perf_counter() - started)
+                    then = telem[row] + np.arange(min(ahead, len(chunk))) / fps
+                    there = actions[np.clip(np.searchsorted(telem, then), 0, len(telem) - 1)]
+                    errors.append(np.abs(chunk[: len(there)] - there).mean(axis=0))
+                    still.append(np.abs(actions[row] - there).mean(axis=0))
+                    jumps.append(np.abs(chunk[0] - q[row]))
+                    speeds.append(
+                        np.abs(np.diff(chunk[: ahead + 1], axis=0) * fps).max(axis=0) if len(chunk) > 1 else 0 * q[row]
+                    )
+                    rows.append(chunk[: ahead + 1])
+                    at += LOOK_S
     if not errors:
         return None
     return {
