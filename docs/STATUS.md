@@ -55,10 +55,12 @@ These pass the offline gate and are not in the running release.
   policy with other joints. It fails closed. The exporter cuts a format 9 episode to the arms by name
   (`--joints left,right`) and policy mode takes such a policy's joints by name, but neither has run on real format 9
   data. Driving the head from a policy is future work ([training](data/TRAINING.md)).
-- **No policy has been trained, on generated episodes or the robot's.** One command on the training PC records, trains,
-  packages and scores a policy in simulation, and The Kitchen's Policies page shows how it is going
-  ([scripts/training_pc](../scripts/training_pc/README.md)). The path from the robot's recordings to a policy on the
-  robot is written and tested offline, and has never met the robot
+- **No policy does the handoff reliably yet, and none has run on the robot.** One command on the training PC records,
+  trains, packages and scores a policy in simulation, and The Kitchen's Policies page shows how it is going
+  ([scripts/training_pc](../scripts/training_pc/README.md)). The first one (2026-12-11, 100 simulated demonstrations)
+  won none of 10 tries as Helm then ran it, and 4 of the same 10 following each answer for 1 s in place of 0.2; a
+  second is in training. [RL from the demonstrations](data/RL.md) is being tried beside it. The path from the robot's
+  recordings to a policy on the robot is written and tested offline, and has never met the robot
   ([LIVE_POLICY_RUN.md](operator/LIVE_POLICY_RUN.md)).
 - **No collision checking in the production teleop profile, and no hardware emergency stop that covers every actuator.**
   [Safety](operator/SAFETY.md) says exactly what stops what.

@@ -4,8 +4,10 @@ From demonstrations to a policy, on one Windows PC with an NVIDIA GPU: simulated
 robot's own. The robot's half is in [LIVE_POLICY_RUN.md](../../docs/operator/LIVE_POLICY_RUN.md); training on the
 training server instead is in [TRAINING.md](../../docs/data/TRAINING.md).
 
-**Status.** Every step has run but a real training: no policy has been trained this way yet, and nothing here has run
-against the robot.
+**Status.** Every step has run, once through (2026-12-11): 100 demonstrations made a policy that won none of 10 tries,
+and 4 of the same 10 once each of its answers was followed for longer. What was wrong is fixed (the demonstrations now
+start alike and show the way back to the path) and a second policy is in training. Nothing here has run against the
+robot.
 
 ## Start here
 
@@ -31,8 +33,8 @@ Make a project:
 python scripts/training_pc/train_policy.py new handoff-1
 ```
 
-Then everything, unattended: 100 demonstrations (about two hours), their dataset, the training (about 5 hours), the
-packaged policy and its score (about 30 minutes):
+Then everything, unattended: 100 demonstrations (about two hours), their dataset (about one), the training (about 4
+hours), the packaged policy and its score (about 30 minutes):
 
 ```powershell
 python scripts/training_pc/train_policy.py all handoff-1
@@ -52,7 +54,7 @@ python scripts/training_pc/train_policy.py status
 | `record NAME` | Demonstrations, each on a table of its own, several at once. `--episodes N` makes N more | 2.4 minutes each, about 85 MB |
 | `dataset NAME` | Puts them in the form training reads (LeRobot), checked against the recordings | 40 seconds each |
 | `check NAME` | Everything training does but change the policy, and how long it will take | A minute |
-| `train NAME` | Trains ACT. A training that stopped goes on from its last copy, saved every 10,000 steps | 0.19 seconds a step |
+| `train NAME` | Trains ACT, 80,000 steps. A training that stopped goes on from its last copy, saved every 10,000 | 0.19 seconds a step |
 | `package NAME` | Makes the newest copy a policy that Helm and `score` run. `--step N` for an older copy | A minute |
 | `score NAME` | Tries it 10 times in simulation, each on a new table, and keeps a video of each | 3 minutes a try |
 
@@ -94,7 +96,7 @@ from. The rest is there too, unless `keep` named another folder: `projects/`, `r
   old ones.
 - **The score is on tables it has not seen.** Their layouts come from a seed no demonstration uses, each one the
   scripted demonstrator can do, and the same for every policy. `--fixed` scores on the one measured bench instead. The
-  policy is asked again every 0.2 seconds, about as Helm asks it.
+  policy is asked again every 0.7 seconds, as Helm asks it: asked more often, the first policy froze or drifted.
 - **The start.** The demonstrations start with the arms raised, so a policy does too: `score` and simulated Helm raise
   them first. On the real robot the operator does, with the leaders.
 - **Ten tries say little.** 6 of 10 is anywhere from 31% to 83%. To choose between two policies, score more.
