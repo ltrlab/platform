@@ -33,7 +33,9 @@ def words(report, name=None):
         yield 'There are no projects yet: make one with `new NAME`.'
     for project in found:
         yield ''
-        yield f'{project["name"]}: {project["title"]}, from {"the robot" if project["source"] == "robot" else "simulation"}'
+        origin = 'the robot' if project['source'] == 'robot' else 'simulation'
+        table = ', on the one fixed table' if project.get('table') == 'fixed' else ''
+        yield f'{project["name"]}: {project["title"]}, from {origin}{table}'
         for step in project['steps']:
             detail = f' ({step["detail"]})' if step['detail'] else ''
             yield f'  {MARKS[step["state"]]} {step["title"]}: {step["value"]}{detail}'

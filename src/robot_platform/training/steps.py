@@ -43,12 +43,18 @@ def room(store, gigabytes, what):
 # -- demonstrations ------------------------------------------------------------------------------------------------
 
 
-def generate_command(store, folder, episodes, seed, plant_seed):
+def generate_command(store, folder, episodes, seed, plant_seed, *, fixed=False):
+    """`fixed`: on the one measured table and box, the cube over its grid of places (jittered by `seed`), as a first
+    try on the robot would be recorded; else a new table, box and cube for every demonstration."""
     return [
         *(store.python, '-m', 'robot_platform.evaluation', 'generate', '--episodes', episodes, '--out', folder),
-        *('--workcell', WORKCELL, '--randomize', RANDOMIZE, '--seed', seed, '--plant-seed', plant_seed),
-        *('--one-start', '--wander', WANDER_RAD),
+        *('--workcell', WORKCELL, *(() if fixed else ('--randomize', RANDOMIZE))),
+        *('--seed', seed, '--plant-seed', plant_seed, '--one-start', '--wander', WANDER_RAD),
     ]
+
+
+def fixed_table(project):
+    return project.get('table') == 'fixed'
 
 
 def made(folder):
@@ -99,7 +105,8 @@ def _record(job, wanted, workers, done, folders, earlier, when):
             folders.append(folder)
             # Every session draws its layouts from a seed of its own: no two demonstrations are the same one.
             number = earlier + len(folders)
-            command = [str(part) for part in generate_command(store, folder, share, 1000 + 100 * number, number)]
+            seed, fixed = 1000 + 100 * number, fixed_table(job.project)
+            command = [str(part) for part in generate_command(store, folder, share, seed, number, fixed=fixed)]
             job.log('> ' + subprocess.list2cmdline(command))
             log = open(folder / 'log.txt', 'w', encoding='utf-8')
             process = subprocess.Popen(
@@ -397,7 +404,7 @@ def score(job):
     packaged = store.packaged(project['name'])
     if not packaged:
         raise StepFailed('There is no packaged policy yet')
-    policy, fixed = packaged[0], bool(job.options.get('fixed'))
+    policy, fixed = packaged[0], bool(job.options.get('fixed')) or fixed_table(project)
     tries = min(job.options.get('tries') or 10, 10 if fixed else 200)
     out = store.data / 'scores' / project['name'] / stamp()
     job.title(f'Scoring {policy["run"]}, step {policy["step"]:,}')

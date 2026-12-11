@@ -88,9 +88,11 @@ def new(store, args):
         source='robot' if args.robot else 'simulation',
         wanted=args.wanted,
         learn_from=args.learn_from,
+        table='fixed' if args.fixed_table else 'random',
     )
     origin = 'the robot' if project['source'] == 'robot' else 'simulation'
-    print(f'{project["name"]}: {project["title"]}, about {project["wanted"]} demonstrations from {origin}')
+    table = ', on the one fixed table' if project['table'] == 'fixed' else ''
+    print(f'{project["name"]}: {project["title"]}, about {project["wanted"]} demonstrations from {origin}{table}')
     if project['learn_from']:
         print(f'Its training starts from the policy {project["learn_from"]} learned.')
 
@@ -181,6 +183,11 @@ def parse(argv=None):
     each.add_argument('--robot', action='store_true', help="it learns from the robot's recordings, not the simulator's")
     each.add_argument('--wanted', type=int, help='how many demonstrations (default 100, or 50 from the robot)')
     each.add_argument('--learn-from', metavar='PROJECT', help="start its training from that project's policy")
+    each.add_argument(
+        '--fixed-table',
+        action='store_true',
+        help='record and score on the one measured table, the cube in a few places, as a first robot try would be',
+    )
     for name, text in (
         ('record', 'make demonstrations in simulation'),
         ('dataset', 'make them a dataset'),

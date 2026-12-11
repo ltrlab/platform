@@ -321,6 +321,23 @@ def test_every_recording_session_draws_its_own_layouts(store):
     assert len(seeds) == 8 and max(seeds) < SEED  # A score's layouts are none of them.
 
 
+def test_a_fixed_table_project_records_and_scores_on_the_measured_table(store):
+    """As a first try on the robot is recorded: one table and box, the cube over the grid's places."""
+    project = store.create('fixed', table='fixed')
+    assert steps.fixed_table(project) and not steps.fixed_table(store.create('random'))
+    assert not steps.fixed_table({'name': 'older'})  # A project from before there was a choice: a new table each.
+    with pytest.raises(StoreError, match='fixed table'):
+        store.create('other', table='round')
+    command = [str(p) for p in steps.generate_command(store, Path('out'), 25, 1100, 1, fixed=True)]
+    taken = evaluation_parser().parse_args(command[3:])
+    assert taken.randomize is None and Path(steps.ROOT / taken.workcell).is_file()
+    assert taken.seed == 1100 and taken.one_start and taken.wander == steps.WANDER_RAD
+    score = evaluation_parser().parse_args(
+        [str(p) for p in steps.score_command(store, Path('p'), Path('o'), fixed=True)][3:]
+    )
+    assert taken.seed != score.seed  # Its cube places are jittered unlike a score's.
+
+
 def worker(monkeypatch, plan):
     """Stand in for the recording workers: each makes as many of its share as `plan(session name, share)` says."""
     program = (
@@ -331,7 +348,7 @@ def worker(monkeypatch, plan):
     )
     asked = []
 
-    def command(store, folder, episodes, seed, plant_seed):
+    def command(store, folder, episodes, seed, plant_seed, fixed=False):
         asked.append((folder.name.rsplit('-', 1)[1], episodes, seed))
         return [sys.executable, '-c', program, folder, plan(asked[-1][0], episodes)]
 

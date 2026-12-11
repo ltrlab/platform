@@ -28,6 +28,7 @@ import re
 ROOT = Path(__file__).resolve().parents[3]
 NAME = re.compile(r'^[a-z0-9][a-z0-9-]{0,47}$')
 SOURCES = ('simulation', 'robot')
+TABLES = ('random', 'fixed')  # A new table for every demonstration and try, or the one measured table.
 TASK = 'Pick up the cube with the left hand, pass it to the right, and drop it in the box.'
 STEPS = 80_000  # Each of steps.BATCH frames.
 
@@ -165,11 +166,13 @@ class Store:
             raise StoreError(f'There is no project {name}: make it with `new {name}`')
         return value
 
-    def create(self, name, *, title=None, source='simulation', wanted=None, learn_from=None, task=TASK):
+    def create(self, name, *, title=None, source='simulation', wanted=None, learn_from=None, task=TASK, table='random'):
         if not NAME.match(str(name)):
             raise StoreError('A project is named with small letters, numbers and dashes')
         if source not in SOURCES:
             raise StoreError('A project learns from simulation or from the robot')
+        if table not in TABLES:
+            raise StoreError('A project is on a new table each time, or on the one fixed table')
         if (self.data / 'projects' / f'{name}.json').exists():
             raise StoreError(f'There is a project {name} already')
         if wanted is None:
@@ -187,6 +190,7 @@ class Store:
             'source': source,
             'wanted': wanted,
             'learn_from': learn_from,
+            'table': table,
             'created': iso(),
         }
         write_json(self.data / 'projects' / f'{name}.json', value)
