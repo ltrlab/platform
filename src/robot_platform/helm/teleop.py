@@ -1050,11 +1050,13 @@ class TeleopCore:
             # active; restore cyclic collection only after its resources close.
             self._gc_enabled_before_direct = gc.isenabled()
             gc.disable()
-        if self.simulation and hasattr(self.harness, 'advance'):
+        if self.simulation and hasattr(self.harness, 'catch_up'):
             # The simulated arms tick in real time from when their receiver opened, one plant step and harness
             # call per 2.5 ms tick. Catch them up now: building took longer than a cycle's budget, and the first
-            # cycle's exchange would otherwise simulate all of it (a 108 ms first cycle faulted a replay).
-            self.harness.advance()
+            # cycle's exchange would otherwise simulate all of it (a 108 ms first cycle faulted a replay). Until they
+            # are level: a trained policy takes 6 s to load, those 6 s took 2 s to simulate, and the first cycle had
+            # the 2 s still to do (0.4 s, which faulted every such session).
+            self.harness.catch_up()
         if self.head is not None and not self.head.fault and self.head_process:
             # The head's process placed itself and its service off the arms' CPUs; it takes the arms' actions as its
             # loop (post, pending), and closes with the head. This process still runs threads beside the arms' loop

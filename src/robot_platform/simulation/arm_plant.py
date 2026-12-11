@@ -179,6 +179,22 @@ class PlantReceiver:
         while (self.ticks + 1) * TICK_S * 1000 <= now_ms:
             self._tick()
 
+    def catch_up(self, within_s=2 * TICK_S):
+        """Tick up to the caller's clock as it is when this returns. `advance` goes up to its reading when it began, and
+        a long way back takes long enough to fall behind again: each pass makes up what the one before it took. Gives
+        up on a computer too slow for that (a pass that does not halve what is left). How far behind it ends (s)."""
+
+        def behind():
+            return self._now_ms() / 1000 - self.ticks * TICK_S
+
+        left = behind()
+        while left > within_s:
+            self.advance()
+            was, left = left, behind()
+            if left > was / 2:
+                break
+        return left
+
     def exchange(self, request):
         # One reading of the caller's clock. A real clock runs on while the plant ticks: read again afterwards, a
         # slow tick put the request past the next scheduled tick, which then stepped the receiver back

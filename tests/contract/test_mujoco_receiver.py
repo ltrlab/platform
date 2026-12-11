@@ -9,7 +9,7 @@ pytest.importorskip('mujoco')
 from hypothesis import given, settings, strategies as st
 
 from robot_platform.control.guarded import GuardedControllerClient
-from robot_platform.simulation.arm_plant import PlantReceiver
+from robot_platform.simulation.arm_plant import TICK_S, PlantReceiver
 from robot_platform.simulation.mujoco_plant import JointBinding, MujocoPlant
 
 FIXTURES = Path(__file__).resolve().parents[1] / 'fixtures/physics'
@@ -107,6 +107,30 @@ def test_a_request_never_steps_the_receiver_back_when_the_clock_runs_on_while_it
         except Exception as exc:
             raise AssertionError(receiver.last['status']) from exc
         assert receiver.last['status']['state'] == 'executing', receiver.last['status']
+    finally:
+        receiver.close()
+
+
+@pytest.mark.parametrize('cost', [0.25, 2.0])
+def test_a_receiver_left_behind_makes_up_the_time_that_took_too(tmp_path, cost):
+    # A trained policy loads for seconds while the simulated arms wait, and simulating those seconds takes time of its
+    # own: the session's first cycle found that much still to do, and missed its deadline (2026-12-10). `cost`: the
+    # seconds a simulated second takes; a computer slower than real time must give up, not go on for ever.
+    now = [100.0]
+    plant = MujocoPlant(FIXTURES / 'slider.xml', [JointBinding('motor', 'slide', 5.0)], position_step=0.0)
+    step = plant.step
+
+    def costly(commands, dt):
+        now[0] += cost * dt
+        step(commands, dt)
+
+    plant.step = costly
+    receiver = PlantReceiver(config(), plant, clock=lambda: now[0], directory=tmp_path)
+    try:
+        now[0] += 1.0
+        left = receiver.catch_up()
+        assert left == pytest.approx(now[0] - receiver.epoch - receiver.ticks * TICK_S)
+        assert left <= 2 * TICK_S if cost < 1 else left > 1.0
     finally:
         receiver.close()
 
