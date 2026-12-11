@@ -1158,6 +1158,7 @@ class TeleopCore:
                 policy=SimpleNamespace(name=info['name']),
                 # The simulated arms only: on the robot Engage aligns to the policy's own first action, as ever.
                 start=info.get('start_pose') if self.simulation is not None else None,
+                replan_s=info.get('replan_s'),
             )
         from robot_platform.teleop.episode_source import EpisodeSource
 
@@ -2462,7 +2463,7 @@ class TeleopCore:
                 source.failed(reply['request'], reply['error'])
             else:
                 source.receive(reply['request'], reply['chunk'], now, inference_ms=reply.get('inference_ms'))
-        purpose = source.wants(state)
+        purpose = source.wants(state, now)
         if purpose is None:
             return
         last = self.harness.last or {}

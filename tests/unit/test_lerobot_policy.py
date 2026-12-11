@@ -123,6 +123,17 @@ def test_a_trial_starts_the_policy_where_its_demonstrations_began(tmp_path):
             validate_meta(dict(META, start_pose=bad))
 
 
+def test_a_policy_says_how_long_to_follow_it_before_asking_again(tmp_path):
+    """In seconds for Helm, in rows for the evaluation, and always under the second Helm follows a chunk for."""
+    policy, _ = exported(tmp_path, replan_s=0.6)
+    assert (policy.replan_s, policy.execute_steps) == (0.6, round(0.6 * META['fps']))
+    policy, _ = exported(tmp_path)
+    assert policy.replan_s is None and not hasattr(policy, 'execute_steps')  # The whole chunk, as ever.
+    for bad in (0, 1.0, -0.5, float('nan'), '0.6', True):
+        with pytest.raises(ValueError, match='less than 1 s'):
+            validate_meta(dict(META, replan_s=bad))
+
+
 def test_the_typical_start_is_one_a_demonstration_really_had():
     """Generated demonstrations start with the left wrist turned half a turn either way; the mean has it at neither."""
     starts = [[-3.14, 0.10], [3.14, 0.12], [3.14, 0.11], [3.14, 0.40]]

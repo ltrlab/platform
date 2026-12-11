@@ -79,6 +79,7 @@ def serve(conn, policy, names, context=None, cameras=None):
             'action_dt': action_dt,
             'camera_roles': list(roles),
             'start_pose': start,
+            'replan_s': getattr(policy, 'replan_s', None),
             'describe': policy.describe() if hasattr(policy, 'describe') else None,
         }
     )

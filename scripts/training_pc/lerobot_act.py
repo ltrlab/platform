@@ -73,7 +73,8 @@ def check(cfg, batches=40, warm=15):
     started, times = time.perf_counter(), []
     for index, batch in enumerate(loader):
         batch = {k: v.to(cfg.policy.device) if isinstance(v, torch.Tensor) else v for k, v in batch.items()}
-        loss, _ = policy.forward(batch)
+        with torch.autocast('cuda', enabled=bool(cfg.policy.use_amp)):
+            loss, _ = policy.forward(batch)
         loss.backward()  # The gradients, for their memory and time; no optimizer step ever takes them.
         value = loss.item()
         finite = all(p.grad is None or bool(torch.isfinite(p.grad).all()) for p in policy.parameters())

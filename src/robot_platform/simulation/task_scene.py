@@ -8,6 +8,7 @@ No attachments, constraints or scripted success motions are used.
 from __future__ import annotations
 
 import copy
+import functools
 import hashlib
 import json
 import math
@@ -697,6 +698,15 @@ def _scene_xml(source, fk_model, fk_data, visual_mode='cad', workcell=SYNTHETIC,
     return ET.tostring(root, encoding='unicode'), bodies, collision_names, environment
 
 
+@functools.lru_cache(maxsize=1)
+def _fk_model(source, changed):
+    """The robot's own model, which every scene poses its bodies by and none ever writes to: read once a process. It
+    holds the full CAD (2.5 GB to read), and the generator and the evaluation build a scene or more for every layout."""
+    import mujoco
+
+    return mujoco.MjModel.from_xml_path(str(source))
+
+
 class MinervaTaskScene:
     """Single-thread-owned MuJoCo scene. q uses receiver motor coordinates/names."""
 
@@ -736,7 +746,7 @@ class MinervaTaskScene:
         self.width, self.height = int(width), int(height)
         if min(self.width, self.height) <= 0 or self.width > 1280 or self.height > 960:
             raise ValueError('camera dimensions exceed scene framebuffer')
-        self.fk_model = mujoco.MjModel.from_xml_path(str(scene))
+        self.fk_model = _fk_model(self.source, self.source.stat().st_mtime_ns)
         self.fk_data = mujoco.MjData(self.fk_model)
         self.pose = ModelPose(self.fk_model, joint_map, self.names)
         self.driven = grippers is not None

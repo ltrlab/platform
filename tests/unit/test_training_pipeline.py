@@ -314,6 +314,7 @@ def test_every_recording_session_draws_its_own_layouts(store):
         taken = evaluation_parser().parse_args(command[3:])
         assert (taken.command, taken.episodes) == ('generate', 25)
         assert Path(steps.ROOT / taken.workcell).is_file() and Path(steps.ROOT / taken.randomize).is_file()
+        assert taken.one_start and taken.wander == steps.WANDER_RAD
         seeds.add(taken.seed)
     from robot_platform.evaluation.layout_trials import SEED
 
@@ -504,6 +505,14 @@ def test_a_policy_is_packaged_whole_and_says_where_it_learned(store):
     again = Doing(store, project)
     steps.package(again)
     assert again.ran == [] and [path.name for path in store.policies.iterdir()] == ['handoff-100']
+
+
+def test_a_training_slows_down_to_its_end_and_one_that_starts_from_another_keeps_its_shape(store):
+    options = steps.lerobot_options(store, 'handoff', store.data / 'datasets/handoff', steps=5000, batch=32)
+    assert f'--policy.chunk_size={steps.CHUNK}' in options and '--scheduler.num_decay_steps=5000' in options
+    assert steps.CHUNK / 15 > steps.REPLAN_S  # A rollout never runs past a chunk's end.
+    again = steps.lerobot_options(store, 'real', 'd', steps=5000, batch=32, learn_from='copy/pretrained_model')
+    assert '--policy.path=copy/pretrained_model' in again and not any('chunk' in option for option in again)
 
 
 def test_the_score_is_an_evaluation_as_the_demonstrations_were_recorded(store):

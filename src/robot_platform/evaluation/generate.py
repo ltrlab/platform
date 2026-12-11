@@ -45,7 +45,7 @@ class EpisodeRecorder:
             raise ValueError('record rate must be in (0, 50] Hz')
         self.directory, self.hz, self.camera_roles = Path(directory), float(hz), tuple(camera_roles)
         self.metadata = dict(metadata or {})
-        self.appearance, self.seed, self.scene = appearance, int(seed), None
+        self.appearance, self.seed, self.scene, self.policy = appearance, int(seed), None, None
         self.trial_metadata = {}  # annotate(): this trial's own metadata (its drawn layout), cleared by finish().
         self.writer = None
         self.next_at = 0.0
@@ -59,7 +59,7 @@ class EpisodeRecorder:
     def start(self, scene, plant, context, policy):
         from robot_platform.data.task_capture import TaskEpisodeWriter
 
-        self.scene = scene
+        self.scene, self.policy = scene, policy
         looks = None
         if self.appearance is not None:
             cube = context.cube_start
@@ -109,8 +109,11 @@ class EpisodeRecorder:
         images, stamps = scene.render(self.camera_roles)
         snapshot = scene.snapshot()
         snapshot['events'] = snapshot['events'][-8:]  # The full history stays in the trial record.
+        # A demonstrator pushed off its path (its `wander`) teaches the path, not the push the arms were sent.
+        taught = getattr(self.policy, 'taught', None)
+        command = observation['qcmd'] if taught is None else plant.clip(taught)
         self.writer.append(
-            **with_fixed_head(dict(q=observation['q'], qcmd=observation['qcmd'], torques=observation['effort'])),
+            **with_fixed_head(dict(q=observation['q'], qcmd=command, torques=observation['effort'])),
             source_time=row[0] / 1000.0,
             scene_time=float(scene.data.time),
             images=images,

@@ -176,9 +176,12 @@ def test_a_worker_says_where_its_policys_demonstrations_began():
         def start_pose(self, context):
             return np.clip([0.5, 5.0], context.lower, context.upper)
 
-    for policy, start in ((Started(), [0.5, 1.0]), (Doubling(), None)):
+        replan_s = 0.6
+
+    for policy, start, replan in ((Started(), [0.5, 1.0], 0.6), (Doubling(), None, None)):
         worker = PolicyWorker(policy, NAMES, context=CONTEXT, in_process=True)
         try:
-            assert worker.ready(10.0)['start_pose'] == start
+            ready = worker.ready(10.0)
+            assert (ready['start_pose'], ready['replan_s']) == (start, replan)  # And how long to follow its answers.
         finally:
             worker.close()

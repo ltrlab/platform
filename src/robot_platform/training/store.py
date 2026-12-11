@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parents[3]
 NAME = re.compile(r'^[a-z0-9][a-z0-9-]{0,47}$')
 SOURCES = ('simulation', 'robot')
 TASK = 'Pick up the cube with the left hand, pass it to the right, and drop it in the box.'
-STEPS = 100_000  # LeRobot's own length for ACT.
+STEPS = 80_000  # Each of steps.BATCH frames.
 
 
 class StoreError(ValueError):

@@ -24,6 +24,7 @@ import math
 from pathlib import Path
 
 KIND = 'minerva_torchscript_policy'
+REPLAN_LIMIT_S = 1.0  # Helm follows no chunk older than this (teleop.policy_source, max_age_s).
 EXPORT_TOLERANCE_RAD = 1e-3  # GPU kernels of the traced graph differ from LeRobot's by ~1e-4 rad.
 
 
@@ -55,6 +56,9 @@ def validate_meta(meta):
         or not all(type(v) in (int, float) and math.isfinite(v) for v in start)
     ):
         raise ValueError("An exported policy's start pose is a position for each of its joints")
+    replan = meta.get('replan_s')
+    if replan is not None and (type(replan) not in (int, float) or not 0 < replan < REPLAN_LIMIT_S):
+        raise ValueError(f'An exported policy is followed for less than {REPLAN_LIMIT_S:g} s before it is asked again')
     return meta
 
 
@@ -101,6 +105,10 @@ class ExportedPolicy:
         self.joints, self.camera_roles = tuple(self.meta['joints']), tuple(self.meta['camera_roles'])
         self.action_dt = 1.0 / float(self.meta['fps'])
         self.image_shape = tuple(self.meta['image_shape_chw'][1:]) + (3,)
+        # How long each chunk is followed before the next is asked for: Helm takes it in seconds, the harness in rows.
+        self.replan_s = self.meta.get('replan_s')
+        if self.replan_s is not None:
+            self.execute_steps = max(1, round(self.replan_s / self.action_dt))
         self.name = f'lerobot:{self.meta.get("policy_type", "policy")}:{self.path.name}'
         self._run = runner(self.path / 'policy.pt', device)
         # reset matches the receiver's joints to these by name: positions into the policy's order, the chunk back out.
@@ -181,6 +189,7 @@ class ExportedPolicy:
                     'camera_roles',
                     'image_shape_chw',
                     'chunk_size',
+                    'replan_s',
                     'checkpoint_sha256',
                     'traced_max_abs_error',
                 )

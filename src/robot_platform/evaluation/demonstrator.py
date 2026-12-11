@@ -138,6 +138,10 @@ PACE_LAG, PACE_STOP, PACE_LEAD = 0.5, 1.0, 0.03
 # right had both jaws on the cube: the right needs more than 0.6 s to close from open at the receiver's gripper
 # gains. Position, not the speed reading, which carries the drives' noise.
 GRIP_MIN, GRIP_SETTLE, GRIP_WAIT, GRIP_STILL = 0.3, 0.2, 3.0, 0.01  # s, s, s, rad
+# `wander`: how far a demonstration is pushed off its planned path on the way (see HandoffDemonstrator). A slow move,
+# near the table or the other gripper, is pushed this share of it; one that would come within WANDER_CLEARANCE of the
+# table, the bucket or the other arm is pushed half as far, and half again, up to WANDER_TRIES times, then not at all.
+WANDER_SLOW, WANDER_TRIES, WANDER_CLEARANCE = 0.3, 4, 0.004
 
 
 def direction(azimuth, elevation):
@@ -193,18 +197,35 @@ class Segment:
     path: list | None = field(default=None, repr=False)
     slow: bool = False
     cartesian: bool = True  # False: the straight-line path failed, so the move interpolates its joints.
+    push: np.ndarray | None = field(default=None, repr=False)  # (2, joints) rad off the path on the way (_wander).
 
 
 class PlanningError(ValueError):
     """A keyframe the arms cannot reach from this cube start."""
 
 
+def _bulge(push, s):
+    """How far off its path a move pushed `push` is, `s` (0..1) of the way along: nothing at either end."""
+    return push[0] * math.sin(math.pi * s) + push[1] * math.sin(2 * math.pi * s)
+
+
 class HandoffDemonstrator:
+    """`one_start`: every demonstration starts alike. The start pose has an equal a turn of the left wrist away, and a
+    plan is made from whichever is the quicker; a policy taught from both, though, sees one picture with the wrist at
+    either end of its range, and what it learns of that joint is a third as fine as the others (2026-12-11).
+    `wander` (rad): the arms are pushed off each planned path on the way, smoothly and differently in every
+    demonstration, and what is taught (`taught`, which the recording keeps as the command) is still the planned path.
+    So the demonstrations show the way back from where a policy's own errors take it; without it none ever does."""
+
     name = 'handoff_demonstrator'
     execute_steps = 1  # Asked every control cycle: the commands close the loop on the receiver's feedback.
 
-    def __init__(self, *, seed=0, restarts=8):
+    def __init__(self, *, seed=0, restarts=8, one_start=False, wander=0.0):
         self.seed, self.restarts = seed, restarts
+        self.one_start, self.wander = bool(one_start), float(wander)
+        if not 0 <= self.wander <= 0.1:
+            raise ValueError('wander is in [0, 0.1] rad')
+        self.taught = None  # With `wander`, the command to learn from; the one returned is pushed off it.
         self._scene = self._ik = None
         self._key = self._samples_key = self._planned = None
         self.drop, self.grasp, self.notes = None, None, []
@@ -436,7 +457,7 @@ class HandoffDemonstrator:
         # Why each branch and drop failed, for the PlanningError (a generator counts and records its rejections).
         self.notes = notes = []
         heads = []
-        for ready in self._branches(q):
+        for ready in self._starts(q):
             try:
                 heads.append((ready, *self._to_handoff(ready, cube, yaw, top, grip, opened, closed, size)))
             except PlanningError as exc:
@@ -464,6 +485,7 @@ class HandoffDemonstrator:
                     self.grasp = {key: value for key, value in grasp.items() if key != 'stops'}
                     self.bias = np.zeros(len(names))
                     self._planned = key
+                    self._wander(context)
                     return None
                 notes.append(f'drop {drop["name"]}: {label}: {robot} comes {distance * 1000:.1f} mm from {other}')
         reasons = '; '.join(dict.fromkeys(notes))
@@ -473,6 +495,11 @@ class HandoffDemonstrator:
             f'no plan clears the table, the bucket and the other arm for the cube at '
             f'{np.round(cube, 3).tolist()} ({reasons})'
         )
+
+    def _starts(self, q):
+        """The start poses to plan from: `q`'s branches, or with `one_start` the same one of them every time."""
+        branches = self._branches(q)
+        return [max(branches, key=lambda branch: tuple(np.round(branch, 3)))] if self.one_start else branches
 
     def _branches(self, q):
         """`q` and its equals a turn apart on each joint whose range spans more than a turn, within the range."""
@@ -662,6 +689,31 @@ class HandoffDemonstrator:
         self.paced, self.ticked, self.planned = 0.0, 0.0, None  # The move's clock, the last call's time and command.
         self.log = []
 
+    def _wander(self, context):
+        """Push each of the plan's moves off its path by about `wander`, as far as it stays clear (Segment.push)."""
+        if not self.wander:
+            return
+        cube = [int(round(abs(float(context.cube_start.get(key, 0.0))) * 1e6)) for key in ('x', 'y', 'yaw')]
+        rng = np.random.default_rng([self.seed, *cube])
+        for frame in self.frames:
+            if frame.kind != 'move':
+                continue
+            joints = self.arms[frame.arm] if frame.arm else self.arms['left'] + self.arms['right']
+            push = np.zeros((2, len(self.names)))
+            push[:, joints] = rng.normal(size=(2, len(joints))) * self.wander * (WANDER_SLOW if frame.slow else 1.0)
+            push[1] /= 2
+            along = frame.arc / frame.arc[-1] if frame.arc[-1] > 0 else np.zeros(len(frame.arc))
+            for _ in range(WANDER_TRIES):
+                path = [point + _bulge(push, s) for point, s in zip(frame.path, along)]
+                inside = all(
+                    np.all(q[joints] >= self._ik.lower[joints]) and np.all(q[joints] <= self._ik.upper[joints])
+                    for q in path
+                )
+                if inside and self._clearance(path)[0] >= min(WANDER_CLEARANCE, self._clearance(frame.path)[0]):
+                    frame.push = push
+                    break
+                push = push / 2
+
     def start_pose(self, context):
         return self.ready
 
@@ -740,7 +792,9 @@ class HandoffDemonstrator:
             span = frame.arc[k + 1] - frame.arc[k]
             w = 0.0 if span <= 0 else (arc - frame.arc[k]) / span
             command = frame.path[k] * (1 - w) + frame.path[k + 1] * w
+            pushed = None if frame.push is None else _bulge(frame.push, s)
         else:
+            pushed = None
             command = frame.target.copy()
             if frame.kind == 'hold':
                 # Close the loop on the receiver's feedback: lean the held arm toward its pose.
@@ -752,6 +806,11 @@ class HandoffDemonstrator:
                 )
         self.planned = command.copy()
         command[arms] += self.bias[arms]
+        if self.wander:
+            self.taught = command.copy()
+            if pushed is not None:
+                self.planned = self.planned + pushed  # The pace is kept against where the arms were sent.
+                command = command + pushed
         return command[None, :]
 
     def describe(self):
@@ -766,6 +825,8 @@ class HandoffDemonstrator:
             'squeeze_rad': SQUEEZE_RAD,
             'cartesian_step_m': CART_STEP,
             'drops': [drop['name'] for drop in DROPS],
+            'one_start': self.one_start,
+            'wander_rad': self.wander,
             'planned_drop': None if self.drop is None else json.loads(json.dumps(self.drop)),
             'planned_grasp': None if self.grasp is None else json.loads(json.dumps(self.grasp)),
         }

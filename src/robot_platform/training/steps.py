@@ -20,8 +20,14 @@ RANDOMIZE = 'config/devices/simulation/minerva-production-01-randomization.json'
 JOINTS = 'left,right'  # Both arms and their grippers: the 14 axes the simulation and Helm's policy mode drive.
 EPISODE_GB, SPARE_GB, TRAINING_GB = 0.09, 5.0, 4.0  # Measured: a demonstration's size; a training's copies.
 POLL_S = 2.0  # How often a recording's progress is read.
+WANDER_RAD = 0.04  # How far a demonstration is pushed off its path on the way, to show the way back.
+BATCH = 32  # Frames a step: with 16-bit arithmetic the RTX 3080 learns from nearly three times as many a second as 8.
+CHUNK = 45  # How far ahead a policy plans, in frames: 3 s, of which a rollout follows under one (REPLAN_S).
+RATE, VISION_RATE, LAST_RATE = 3e-5, 1e-5, 3e-6  # Learning rates: the start, the cameras' network, the end.
 HOLD_OUT = 10  # Of the robot's recordings, one in this many is kept back, to check the policy on.
-REPLAN_S = 0.2  # A score asks the policy again this often, about as Helm's rollouts do.
+# How long a rollout follows each answer, in Helm (the packaged policy says so) and in a score. Asked again every
+# 0.2 s, the first policy stood still before its next move or wandered into the table, 0 of 10; every second, 4 of 10.
+REPLAN_S = 0.7
 LATENCY_S = 0.05  # And its answer takes this long, as on the robot's computer (about 37 ms) and a little over.
 
 
@@ -41,6 +47,7 @@ def generate_command(store, folder, episodes, seed, plant_seed):
     return [
         *(store.python, '-m', 'robot_platform.evaluation', 'generate', '--episodes', episodes, '--out', folder),
         *('--workcell', WORKCELL, '--randomize', RANDOMIZE, '--seed', seed, '--plant-seed', plant_seed),
+        *('--one-start', '--wander', WANDER_RAD),
     ]
 
 
@@ -176,10 +183,22 @@ def dataset(job):
 
 
 def lerobot_options(store, run, data, *, steps, batch, learn_from=None, workers=4, save_every=10000):
-    """LeRobot's training options, as scripts/training_server/train_act.sh gives them, for this PC's GPU."""
-    policy = ['--policy.type=act'] if learn_from is None else [f'--policy.path={learn_from}']
+    """LeRobot's training options for this PC's GPU. A training that starts from another's policy keeps its shape."""
+    policy = ['--policy.type=act', f'--policy.chunk_size={CHUNK}', f'--policy.n_action_steps={CHUNK}']
+    policy = policy if learn_from is None else [f'--policy.path={learn_from}']
     return policy + [
         '--policy.device=cuda',
+        '--policy.use_amp=true',
+        '--use_policy_training_preset=false',  # ACT's own never slows down; a slower end leaves it finer.
+        '--optimizer.type=adamw',
+        f'--optimizer.lr={RATE}',
+        '--optimizer.weight_decay=1e-4',
+        f'--policy.optimizer_lr_backbone={VISION_RATE}',
+        '--scheduler.type=cosine_decay_with_warmup',
+        '--scheduler.num_warmup_steps=500',
+        f'--scheduler.num_decay_steps={steps}',
+        f'--scheduler.peak_lr={RATE}',
+        f'--scheduler.decay_lr={LAST_RATE}',
         f'--dataset.repo_id=minerva/{Path(data).name}',  # Only a label: the dataset is the folder below.
         f'--dataset.root={data}',
         '--dataset.video_backend=pyav',  # LeRobot's torchcodec has no Windows build.
@@ -226,7 +245,7 @@ def check(job):
     folder = store.data / 'checkpoints' / run
     shutil.rmtree(folder, ignore_errors=True)  # Only ever an earlier check's.
     start, _ = starting_policy(store, project)
-    steps, batch = job.options.get('steps') or STEPS, job.options.get('batch') or 8
+    steps, batch = job.options.get('steps') or STEPS, job.options.get('batch') or BATCH
     try:
         job.run(
             *(store.python, HERE / 'lerobot_act.py', 'check'),
@@ -268,6 +287,8 @@ def train(job):
         if first:  # From its newest copy.
             config = store.copies(run)[-1][1] / 'pretrained_model/train_config.json'
             options += [f'--config_path={config}', '--resume=true', f'--steps={info["steps"]}']
+            if (read_json(config) or {}).get('scheduler'):
+                options += [f'--scheduler.num_decay_steps={info["steps"]}']  # It slows down towards the new end.
         else:  # It stopped before its first copy: there is nothing to go on from.
             shutil.rmtree(store.data / 'checkpoints' / run, ignore_errors=True)
             start = starting_policy(store, project)[0] if info.get('from') else None
@@ -281,7 +302,7 @@ def train(job):
             'dataset': data.name,
             'demonstrations': len(sources(data)),
             'steps': asked or STEPS,
-            'batch': job.options.get('batch') or 8,
+            'batch': job.options.get('batch') or BATCH,
             'method': 'ACT',
             'from': start_name,
             'started': iso(),
@@ -341,6 +362,7 @@ def package(job):
     job.run(store.python, HERE / 'lerobot_act.py', 'start', data, partial, cwd=ROOT)
     path = partial / 'minerva_policy.json'
     meta = json.loads(path.read_text(encoding='utf-8'))
+    meta['replan_s'] = REPLAN_S
     meta['learned_from'] = {
         'project': project['name'],
         'source': project['source'],

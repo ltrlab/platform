@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from robot_platform.evaluation.demonstrator import DROPS, HANDOFF, PACE_STOP, HandoffDemonstrator, across
+from robot_platform.evaluation.demonstrator import DROPS, HANDOFF, PACE_STOP, HandoffDemonstrator, _bulge, across
 from robot_platform.evaluation.plants import _Stack, derive_stack
 from robot_platform.simulation.workcell import Workcell, load_workcell
 
@@ -106,6 +106,49 @@ def test_a_move_waits_for_an_arm_that_falls_behind(planned):
         q = demo({'t': t, 'q': q})[0]
     assert demo.current == 1 and t - 5.0 <= first.duration + 0.02
     demo._timeline(demo.frames)
+
+
+def test_a_wandering_demonstration_teaches_the_path_it_was_pushed_off(planned):
+    """A policy's own errors take it off the path, where no demonstration without a push has ever been."""
+    _, context, _ = planned
+    demo = HandoffDemonstrator(one_start=True, wander=0.04)
+    try:
+        demo.reset(context)
+        # The wrist that could start at either end of its range starts at the upper one, whichever plan is quicker.
+        assert len(demo._branches(demo.ready)) > 1
+        assert np.allclose(demo._starts(demo.ready)[0], max(demo._branches(demo.ready), key=tuple))
+        assert np.allclose(demo.ready, demo._starts(demo.ready)[0])
+        moves = [frame for frame in demo.frames if frame.kind == 'move']
+        pushes = [frame.push for frame in moves]
+        assert sum(push is not None for push in pushes) > len(moves) / 2
+        for frame in moves:
+            if frame.push is None:
+                continue
+            assert np.allclose(_bulge(frame.push, 0.0), 0) and np.allclose(_bulge(frame.push, 1.0), 0, atol=1e-9)
+            path = [point + _bulge(frame.push, s) for point, s in zip(frame.path, frame.arc / frame.arc[-1])]
+            assert demo._clearance(path)[0] > 0.001, frame.label  # As the plan's own moves.
+            if frame.arm is not None:  # The arm that stays still is left alone.
+                other = demo.arms['right' if frame.arm == 'left' else 'left']
+                assert not frame.push[:, other].any()
+        # The arms follow the push; what is recorded as the command is the way back.
+        first, q, t, sent, taught = demo.frames[0], demo.ready.copy(), 0.0, [], []
+        while demo.current == 0 and t < first.duration + 1.0:
+            t += 0.01
+            q = demo({'t': t, 'q': q})[0]
+            sent.append(q.copy())
+            taught.append(demo.taught.copy())
+        off = np.abs(np.array(sent) - np.array(taught)).max(axis=1)
+        assert off[0] < 0.005 and off[-1] < 0.005 and 0.01 < off.max() < 0.3
+        steps = np.abs(np.diff(sent, axis=0)).max()
+        assert steps < 0.02  # And smoothly: no command jumps.
+        demo.reset(context)  # The same demonstration again is the same one.
+        assert all(
+            (again is None) == (before is None) and (before is None or np.array_equal(again, before))
+            for again, before in zip((f.push for f in demo.frames if f.kind == 'move'), pushes)
+        )
+    finally:
+        demo.close()
+    assert HandoffDemonstrator().taught is None  # Without it, the recording keeps the receiver's own command.
 
 
 def test_from_the_far_corner_the_arms_go_to_the_handoff_one_at_a_time(planned):

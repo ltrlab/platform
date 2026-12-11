@@ -164,8 +164,15 @@ def generate(args):
         }
     )
     layouts = _sampler(args) if args.randomize else None
+    policy = load_policy(args.policy)
+    if args.one_start or args.wander:
+        from .demonstrator import HandoffDemonstrator
+
+        if not isinstance(policy, HandoffDemonstrator):
+            raise SystemExit('--one-start and --wander are for the handoff demonstrator')
+        policy = HandoffDemonstrator(one_start=args.one_start, wander=args.wander)
     made, attempts = run_generation(
-        load_policy(args.policy),
+        policy,
         config,
         out,
         episodes=args.episodes,
@@ -345,6 +352,15 @@ def parser():
     n.add_argument('--profile', default='minerva-teleop-direct.json', help='collision-disabled teleop profile')
     n.add_argument('--directions', help="a Helm direction session's session.json (default: documented directions)")
     n.add_argument('--plant-seed', type=int, default=1, help='simulated feedback noise seed (default 1)')
+    n.add_argument('--one-start', action='store_true', help='start every demonstration with the wrists turned alike')
+    n.add_argument(
+        '--wander',
+        type=float,
+        default=0.0,
+        metavar='RAD',
+        help='push the arms off their planned path by about this much on the way, and record the path as the command: '
+        'what is taught is the way back (default 0)',
+    )
     _grid_arguments(n)
     n.set_defaults(handler=generate, seed=1000)
     m = sub.add_parser('report', help='report trials from a .jsonl or hand-logged .csv file')

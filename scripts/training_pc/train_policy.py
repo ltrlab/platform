@@ -197,8 +197,8 @@ def parse(argv=None):
             each.add_argument('--episodes', type=int, help="how many (default: up to the project's number)")
             each.add_argument('--workers', type=int, help='how many at once')
         if name in ('check', 'train', 'all'):
-            each.add_argument('--steps', type=int, help='training steps (default 100000)')
-            each.add_argument('--batch', type=int, help='frames a step (default 8)')
+            each.add_argument('--steps', type=int, help='training steps (default 80000)')
+            each.add_argument('--batch', type=int, help='frames a step (default 32)')
         if name == 'train':
             each.add_argument('--fresh', action='store_true', help='start over, beside the training before')
         if name == 'package':
