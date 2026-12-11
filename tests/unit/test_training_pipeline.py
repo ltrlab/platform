@@ -320,6 +320,50 @@ def test_every_recording_session_draws_its_own_layouts(store):
     assert len(seeds) == 8 and max(seeds) < SEED  # A score's layouts are none of them.
 
 
+def worker(monkeypatch, plan):
+    """Stand in for the recording workers: each makes as many of its share as `plan(session name, share)` says."""
+    program = (
+        'import json, sys; folder, count = sys.argv[1], int(sys.argv[2])\n'
+        "with open(folder + '/manifest.jsonl', 'w') as rows:\n"
+        "    rows.writelines(json.dumps({'episode': f'{k}.hdf5'}) + chr(10) for k in range(count))\n"
+        "print('Could not allocate memory') if not count else None\n"
+    )
+    asked = []
+
+    def command(store, folder, episodes, seed, plant_seed):
+        asked.append((folder.name.rsplit('-', 1)[1], episodes, seed))
+        return [sys.executable, '-c', program, folder, plan(asked[-1][0], episodes)]
+
+    monkeypatch.setattr(steps, 'generate_command', command)
+    monkeypatch.setattr(steps, 'POLL_S', 0.05)
+    return asked
+
+
+def test_what_a_dead_recorder_left_unmade_is_recorded_by_the_rest(store, monkeypatch):
+    """A worker that dies at its start, for want of memory, takes its share with it unless it is made again."""
+    project = store.create('handoff')
+    asked = worker(monkeypatch, lambda session, share: 0 if session == 'w1' else share)
+    job = Doing(store, project, {'episodes': 8, 'workers': 4})
+    steps.record(job)
+    assert [(name, share) for name, share, _ in asked] == [
+        ('w0', 2),
+        ('w1', 2),
+        ('w2', 2),
+        ('w3', 2),
+        ('w4', 1),
+        ('w5', 1),
+    ]
+    assert len({seed for _, _, seed in asked}) == len(asked)
+    assert job.reached == (8, 8, 'demonstrations') and job.lines[-1] == '8 demonstrations recorded'
+
+
+def test_recording_that_gets_nowhere_stops_and_says_why(store, monkeypatch):
+    asked = worker(monkeypatch, lambda session, share: 0)
+    with pytest.raises(jobs.StepFailed, match='Could not allocate memory'):
+        steps.record(Doing(store, store.create('handoff'), {'episodes': 4, 'workers': 2}))
+    assert len(asked) == 2
+
+
 def test_a_step_that_would_fill_the_disk_is_refused(store, monkeypatch):
     project = store.create('handoff')
     monkeypatch.setattr(Store, 'free_gb', lambda self: 6.0)

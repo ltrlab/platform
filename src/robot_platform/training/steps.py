@@ -19,6 +19,7 @@ WORKCELL = 'config/devices/simulation/minerva-production-01-workcell.json'
 RANDOMIZE = 'config/devices/simulation/minerva-production-01-randomization.json'
 JOINTS = 'left,right'  # Both arms and their grippers: the 14 axes the simulation and Helm's policy mode drive.
 EPISODE_GB, SPARE_GB, TRAINING_GB = 0.09, 5.0, 4.0  # Measured: a demonstration's size; a training's copies.
+POLL_S = 2.0  # How often a recording's progress is read.
 HOLD_OUT = 10  # Of the robot's recordings, one in this many is kept back, to check the policy on.
 REPLAN_S = 0.2  # A score asks the policy again this often, about as Helm's rollouts do.
 LATENCY_S = 0.05  # And its answer takes this long, as on the robot's computer (about 37 ms) and a little over.
@@ -59,37 +60,52 @@ def record(job):
         return
     room(store, wanted * EPISODE_GB, f'recording {wanted} demonstrations')
     workers = min(job.options.get('workers') or max(1, min(4, (os.cpu_count() or 4) // 3)), wanted)
-    earlier, when = len(store.sessions(project['name'])), stamp()
+    earlier, when, folders, done = len(store.sessions(project['name'])), stamp(), [], 0
+    job.progress(0, wanted, 'demonstrations')
+    while done < wanted:
+        if folders:
+            # One that died, for want of memory perhaps, has left its share unmade: the others' room may be enough.
+            workers = max(1, workers - 1)
+            job.log(f'{done} of {wanted} demonstrations recorded: recording the rest, {workers} at a time')
+        before = done
+        _record(job, wanted, min(workers, wanted - done), done, folders, earlier, when)
+        done = sum(made(folder) for folder in folders)
+        if done == before:
+            break  # None of them worked: another go would be the same.
+    job.progress(done, wanted, 'demonstrations')
+    job.log(f'{done} demonstrations recorded')
+    if not done:
+        words = [(folder / 'log.txt').read_text(encoding='utf-8', errors='replace') for folder in folders]
+        last = next((text.strip().splitlines()[-1] for text in words if text.strip()), 'nothing was printed')
+        raise StepFailed(f'No demonstration worked: {last[:300]}')
+
+
+def _record(job, wanted, workers, done, folders, earlier, when):
+    """Share what is left of `wanted` among this many workers, each with a new session in `folders`, until they end."""
+    store, name, left = job.store, job.project['name'], wanted - done
     processes = []
     try:
         for k in range(workers):
-            share = wanted // workers + (k < wanted % workers)
-            folder = store.recordings(project['name']) / f'{when}-w{k}'
+            share = left // workers + (k < left % workers)
+            folder = store.recordings(name) / f'{when}-w{len(folders)}'
             folder.mkdir(parents=True)
+            folders.append(folder)
             # Every session draws its layouts from a seed of its own: no two demonstrations are the same one.
-            number = earlier + k + 1
+            number = earlier + len(folders)
             command = [str(part) for part in generate_command(store, folder, share, 1000 + 100 * number, number)]
             job.log('> ' + subprocess.list2cmdline(command))
             log = open(folder / 'log.txt', 'w', encoding='utf-8')
             process = subprocess.Popen(
                 command, cwd=ROOT, env=store.environment(), stdin=subprocess.DEVNULL, stdout=log, stderr=log
             )
-            processes.append((folder, process, log))
-        job.progress(0, wanted, 'demonstrations')
-        while any(process.poll() is None for _, process, _ in processes):
-            time.sleep(2.0)
-            job.progress(sum(made(folder) for folder, _, _ in processes), wanted, 'demonstrations')
+            processes.append((process, log))
+        while any(process.poll() is None for process, _ in processes):
+            time.sleep(POLL_S)
+            job.progress(sum(made(folder) for folder in folders), wanted, 'demonstrations')
     finally:
-        for _, process, log in processes:
+        for process, log in processes:
             end(process)
             log.close()
-    done = sum(made(folder) for folder, _, _ in processes)
-    job.progress(done, wanted, 'demonstrations')
-    job.log(f'{done} demonstrations recorded')
-    if not done:
-        words = [(folder / 'log.txt').read_text(encoding='utf-8', errors='replace') for folder, _, _ in processes]
-        last = next((text.strip().splitlines()[-1] for text in words if text.strip()), 'nothing was printed')
-        raise StepFailed(f'No demonstration worked: {last[:300]}')
 
 
 # -- the dataset ---------------------------------------------------------------------------------------------------
