@@ -134,6 +134,57 @@ def test_an_arm_through_the_table_ends_the_try_and_the_table_does_not_hold_it_up
     assert ended[0] and info['how'][0] == 2 and reward[0] < -2 and not ended[1], (k, lowest)
 
 
+def test_a_failed_try_is_taken_up_again_from_shortly_before(demonstrations):
+    made = rl.Practice(demonstrations, 1, threads=1, trouble=1.0)
+    try:
+        made.begin(0, 0)
+        for _ in range(rl.KEPT_EVERY * 2):
+            made.step(still(made))
+        kept = {moment['age']: moment for moment in made.kept[0]}
+        assert set(kept) == {rl.KEPT_EVERY, rl.KEPT_EVERY * 2}
+        made.data[0].qpos[made.body.cube + 2] = 0.1  # The cube is on the floor.
+        _, _, _, ended, _, info = made.step(still(made))
+        assert ended[0] and info['how'][0] == 3
+        assert [moment['age'] for moment in made.troubles] == [rl.KEPT_EVERY]  # Not the last moment: too late.
+        assert made.age[0] == 0 and not made.full[0] and not made.kept[0]  # And it is back there.
+        assert made.cube[0, 2] > WORKCELL.table_top and np.allclose(made.command[0], kept[rl.KEPT_EVERY]['command'])
+        _, _, _, ended, _, _ = made.step(still(made))
+        assert not ended[0]
+    finally:
+        made.close()
+
+
+def test_a_scripted_demonstration_is_run_in_the_light_scene(demonstrations, tmp_path, monkeypatch):
+    """One that never gets to the box is no demonstration; several files of them are one."""
+    from robot_platform.rl import scripted
+
+    asked = []
+
+    class Waits:
+        taught = None
+
+        def start_pose(self, context):
+            return np.asarray(READY[7:] + READY[:7])
+
+        def __call__(self, observation):
+            asked.append(observation)
+            return np.asarray(READY[7:] + READY[:7])[None, :]
+
+    monkeypatch.setattr(scripted, 'LONGEST', 5)
+    context = SimpleNamespace(joint_names=rl.NAMES[7:] + rl.NAMES[:7], workcell=WORKCELL)
+    made = rl.Practice(demonstrations, 1, threads=1)
+    cube = np.array([*WORKCELL.cube_start[:2], WORKCELL.table_top + WORKCELL.cube_half, 1.0, 0.0, 0.0, 0.0])
+    try:
+        assert scripted.run(made, Waits(), context, cube) == (None, 'ran out of time')
+    finally:
+        made.close()
+    assert [round(o['t'] * 15) for o in asked] == list(range(5))
+    assert np.abs(asked[-1]['q'] - (READY[7:] + READY[:7])).max() < 0.02  # In the receiver's order.
+    both = rl.Demonstrations.join([demonstrations, demonstrations])
+    assert len(both.layouts) == 2 and sorted(set(both.arrays['demo'])) == [0, 1]
+    assert len(both.arrays['q']) == 2 * FRAMES
+
+
 def network(path, inputs, outputs, seed):
     rng = np.random.default_rng(seed)
     sizes = [inputs, 8, outputs]

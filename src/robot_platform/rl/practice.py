@@ -4,6 +4,7 @@ sees and does each step, and what it is paid for.
 A policy here sees the cube itself, where the cameras' policy must find it: it is a teacher, not one for the robot.
 """
 
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 import copy
 import json
@@ -33,6 +34,8 @@ LEAD = 0.15  # rad: a command further ahead of its joint than this is no faster.
 HANDOFF = np.array([0.0, -0.30, 0.12])  # About where the demonstrations hand over: x, y, and height over the table.
 DEEP_M = -0.0015  # This deep in the table, the box or the other arm ends a try (the task scene: 2 mm).
 OBSERVED = 89
+KEPT_EVERY, KEPT = 10, 6  # steps, and moments: each robot's last four seconds, to go back to when it fails.
+TROUBLES = 400
 
 STAGES = ('reach', 'hold', 'pass', 'drop')
 
@@ -83,6 +86,16 @@ class Demonstrations:
         path.parent.mkdir(parents=True, exist_ok=True)
         words = json.dumps({'layouts': self.layouts, 'scene': self.scene})
         np.savez_compressed(path, words=np.array(words), **self.arrays)
+
+    @classmethod
+    def join(cls, many):
+        """Several as one."""
+        arrays, layouts = {}, []
+        for each in many:
+            for key, value in each.arrays.items():
+                arrays.setdefault(key, []).append(value + len(layouts) if key == 'demo' else value)
+            layouts += list(each.layouts)
+        return cls({key: np.concatenate(value) for key, value in arrays.items()}, layouts, many[0].scene)
 
     @classmethod
     def load(cls, path):
@@ -220,10 +233,22 @@ def fresh_tables(count, seed, workcell, randomization):
 
 class Practice:
     """`count` robots practising at once, each from a moment of a demonstration (or its start), on its table, or, the
-    `fresh` share of the time, from the start on one of `tables` (fresh_tables)."""
+    `fresh` share of the time, from the start on one of `tables` (fresh_tables), or, the `trouble` share, from a
+    second or a few before one of them last failed."""
 
     def __init__(
-        self, demonstrations, count, *, threads=4, seed=0, starts=0.2, limit=300, body=None, tables=(), fresh=0.0
+        self,
+        demonstrations,
+        count,
+        *,
+        threads=4,
+        seed=0,
+        starts=0.2,
+        limit=300,
+        body=None,
+        tables=(),
+        fresh=0.0,
+        trouble=0.0,
     ):
         self.demos, self.count = demonstrations, int(count)
         self.body = body or Body(demonstrations.scene)
@@ -233,7 +258,8 @@ class Practice:
         self.tables = [Table(workcell_of({'workcell': layout})) for layout in demonstrations.layouts]
         self.known_tables, self.cubes = len(self.tables), [pose for _, pose in tables]
         self.tables += [table for table, _ in tables]
-        self.fresh = float(fresh) if tables else 0.0
+        self.fresh, self.trouble = float(fresh) if tables else 0.0, float(trouble)
+        self.kept, self.troubles = [deque(maxlen=KEPT) for _ in range(count)], deque(maxlen=TROUBLES)
         a = demonstrations.arrays
         left = a['steps'] - a['step']
         # Anywhere but the very end; a hand mid-grasp is a fine place to start.
@@ -264,25 +290,21 @@ class Practice:
 
     # -- starting ----------------------------------------------------------------------------------------------
 
-    def begin(self, i, row):
-        """Robot `i` at a demonstration's frame `row`, or (-1 and down) at the start on a fresh table."""
+    def begin(self, i, row, q=None):
+        """Robot `i` at a demonstration's frame `row`, or (-1 and down) at the start on a fresh table, or at a moment
+        kept (_keep). `q`: with its joints there instead."""
         a, mj, m, d = self.demos.arrays, self.mj, self.models[i], self.data[i]
+        self.kept[i].clear()
+        if isinstance(row, dict):
+            return self._back(i, row)
         demo, cube = int(a['demo'][row]), a['cube'][row]
         if row < 0:  # A fresh table, numbered from -1 down, from a demonstration's start.
             demo, cube, row = self.known_tables - 1 - row, self.cubes[-1 - row], self.firsts[0]
         table = self.tables[demo]
-        if self.where[i] != demo:
-            lay_out(m, table.workcell, table.environment)
-            self.where[i] = demo
-        mj.mj_resetData(m, d)
-        # No two robots' joints quite alike: up to VARIED quicker or slower, so that what is learned is not of one.
-        pace, speed = 1 + VARIED * self.rng.uniform(-1, 1, (2, len(NAMES)))
-        pace[GRIP], speed[GRIP] = 1.0, 1.0
-        gain, limit = self.body.gain * pace * speed, self.body.force * speed
-        m.actuator_gainprm[self.body.ctrl, 0], m.actuator_biasprm[self.body.ctrl, 1] = gain, -gain
-        m.actuator_forcerange[self.body.ctrl] = np.stack([-limit, limit], axis=1)
-        self.body.place(d, a['q'][row], cube)
-        self.command[i] = a['command'][max(0, row - 1)] if a['step'][row] else a['q'][row]
+        self._set_up(i, demo)
+        q = a['q'][row] if q is None else q
+        self.body.place(d, q, cube)
+        self.command[i] = a['command'][max(0, row - 1)] if a['step'][row] else q
         d.ctrl[self.body.ctrl] = self.body.offset + self.body.scale * self.command[i]
         mj.mj_forward(m, d)
         self.size[i], self.bucket[i], self.known[i] = table.size, table.bucket, table.known
@@ -294,12 +316,49 @@ class Practice:
         self._last_action[i] = 0
         self.worth[i] = self._worth(np.array([i]))[0]
 
+    def _set_up(self, i, demo):
+        m, d, table = self.models[i], self.data[i], self.tables[demo]
+        if self.where[i] != demo:
+            lay_out(m, table.workcell, table.environment)
+            self.where[i] = demo
+        self.mj.mj_resetData(m, d)
+        # No two robots' joints quite alike: up to VARIED quicker or slower, so that what is learned is not of one.
+        pace, speed = 1 + VARIED * self.rng.uniform(-1, 1, (2, len(NAMES)))
+        pace[GRIP], speed[GRIP] = 1.0, 1.0
+        gain, limit = self.body.gain * pace * speed, self.body.force * speed
+        m.actuator_gainprm[self.body.ctrl, 0], m.actuator_biasprm[self.body.ctrl, 1] = gain, -gain
+        m.actuator_forcerange[self.body.ctrl] = np.stack([-limit, limit], axis=1)
+
+    def _keep(self, i):
+        """This moment of robot `i`'s try, to begin again from."""
+        m, d, what = self.models[i], self.data[i], self.mj.mjtState.mjSTATE_INTEGRATION
+        state = np.empty(self.mj.mj_stateSize(m, what))
+        self.mj.mj_getState(m, d, state, what)
+        flags = {key: getattr(self, key)[i].copy() for key in ('demo', 'command', 'picked', 'passed', 'both')}
+        self.kept[i].append({'age': int(self.age[i]), 'state': state, **flags})
+
+    def _back(self, i, moment):
+        demo = int(moment['demo'])
+        self._set_up(i, demo)
+        m, d, table = self.models[i], self.data[i], self.tables[demo]
+        self.mj.mj_setState(m, d, moment['state'], self.mj.mjtState.mjSTATE_INTEGRATION)
+        self.mj.mj_forward(m, d)
+        for key in ('demo', 'command', 'picked', 'passed', 'both'):
+            getattr(self, key)[i] = moment[key]
+        self.size[i], self.bucket[i], self.known[i] = table.size, table.bucket, table.known
+        self.age[i], self.settled[i], self.top[i], self.full[i] = 0, 0, table.top, False
+        self._read(i)
+        self._last_action[i] = 0
+        self.worth[i] = self._worth(np.array([i]))[0]
+
     def reset(self):
         for i in range(self.count):
             self.begin(i, self._draw())
         return self.seen()
 
     def _draw(self):
+        if self.troubles and self.rng.random() < self.trouble:
+            return self.troubles[int(self.rng.integers(len(self.troubles)))]
         if self.rng.random() < self.fresh:
             return -1 - int(self.rng.integers(len(self.cubes)))
         return int(self.rng.choice(self.firsts if self.rng.random() < self.starts else self.places))
@@ -382,6 +441,13 @@ class Practice:
         how = np.where(won, 1, np.where(hit, 2, np.where(dropped | early | (self.lost > 0), 3, np.where(cut, 4, 0))))
         last = self.seen()
         stages, whole, started = self.stage(), self.full.copy(), ended | cut
+        if self.trouble:
+            for i in np.flatnonzero(failed & ~bad):
+                before = [moment for moment in self.kept[i] if moment['age'] <= self.age[i] - KEPT_EVERY]
+                if before:
+                    self.troubles.append(before[int(self.rng.integers(len(before)))])
+            for i in np.flatnonzero(~(ended | cut) & (self.age % KEPT_EVERY == 0)):
+                self._keep(int(i))
         for i in np.flatnonzero(ended | cut):
             self.begin(int(i), self._draw())
         again = self.seen() if (ended | cut).any() else last

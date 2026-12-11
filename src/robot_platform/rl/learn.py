@@ -20,6 +20,7 @@ from .practice import ARM, GRIP, JAWS_OPEN, JAWS_SHUT, OBSERVED, REACH
 
 ACTIONS = 14
 AHEAD, FOLLOW = 24, 15  # A plan's steps (at 15 a second), and how many are followed before the next.
+HOLD = 3  # Steps a nudge is kept for: of FOLLOW's, a whole number.
 PLAN_RAD = 0.1  # One unit of a plan is this far from where the joint was.
 HIDDEN = slice(12, 24)  # How far the command leads each joint: a plan that saw it would only copy its own last move.
 NUDGE = np.where(np.isin(np.arange(ACTIONS), GRIP), 0.6, 0.06)  # The most RL may add: rad, and of the jaws' range.
@@ -158,18 +159,31 @@ class Guided:
         return rows
 
     def step(self, nudge):
-        """As Practice.step, `nudge` (count, 14) in units of NUDGE, on top of the plan."""
+        """As Practice.step, HOLD steps at once, with `nudge` (count, 14), in units of NUDGE, on top of the plan. A
+        robot that has started again waits for the next nudge to count."""
         p, nudge = self.practice, np.clip(nudge, -1, 1)
-        wanted = self.planned(self.at)
-        wanted = wanted + NUDGE * nudge
-        action = np.empty_like(wanted)
-        action[:, ARM] = (wanted[:, ARM] - p.command[:, ARM]) / REACH
-        action[:, GRIP] = wanted[:, GRIP]
-        self.at += 1
-        _, _, reward, ended, cut, info = p.step(action)
-        self.at[ended | cut] = FOLLOW
-        reward = reward - 0.02 * np.square(nudge).mean(axis=1)
-        return self.watch(), reward, ended, cut, info
+        total, going = np.zeros(p.count), np.ones(p.count, dtype=bool)
+        ended, cut, whole = (np.zeros(p.count, dtype=bool) for _ in range(3))
+        how, stage = np.zeros(p.count, dtype=int), np.zeros(p.count, dtype=int)
+        for _ in range(HOLD):
+            if (self.at >= FOLLOW).any():
+                self.watch()
+            wanted = self.planned(self.at) + NUDGE * nudge * going[:, None]
+            action = np.empty_like(wanted)
+            action[:, ARM] = (wanted[:, ARM] - p.command[:, ARM]) / REACH
+            action[:, GRIP] = wanted[:, GRIP]
+            self.at += 1
+            _, _, reward, over, short, info = p.step(action)
+            total += going * (reward - 0.02 * np.square(nudge).mean(axis=1))
+            ended |= going & over
+            cut |= going & short
+            how, stage, whole = (
+                np.where(going, info[key], kept) for key, kept in (('how', how), ('stage', stage), ('whole', whole))
+            )
+            self.at[over | short] = FOLLOW
+            going &= ~(over | short)
+        self.at[~going] = FOLLOW
+        return self.watch(), total, ended, cut, {'how': how, 'stage': stage, 'whole': whole}
 
 
 def attempt(guided, nudge, rounds):
@@ -225,20 +239,24 @@ def improve(
     steps,
     folder,
     start=None,
-    horizon=64,
-    rate=2e-4,
-    gamma=0.995,
+    horizon=48,
+    rate=6e-5,
+    gamma=0.985,
     lam=0.95,
     clip=0.2,
     epochs=4,
     batch=1024,
-    spread=0.2,
+    spread=0.05,
     warm=8,
     trial=None,
     trial_every=40,
     say=print,
 ):
-    """PPO on the nudges for `steps` steps. The newest and the best go in `folder`; `trial(nudge)` scores one."""
+    """PPO on the nudges for `steps` steps. The newest and the best go in `folder`; `trial(nudge)` scores one.
+
+    What it tries is small (`spread`, in units of NUDGE: 3 mrad a joint): this is done within millimetres of the
+    table, and tries four times the size took four in five of the prior's wins from it (2026-12-11), so there was
+    nothing left to learn from."""
     folder, device = Path(folder), guided.device
     folder.mkdir(parents=True, exist_ok=True)
     watched = guided.reset()
@@ -254,7 +272,7 @@ def improve(
     optimizer = torch.optim.Adam([{'params': parameters, 'lr': rate}, {'params': critic.parameters(), 'lr': 1e-3}])
     count, done, best, began, iteration = guided.practice.count, 0, -1.0, time.time(), 0
     log = (folder / 'progress.jsonl').open('a', encoding='utf-8')
-    tally = {'won': 0, 'whole': 0}
+    tally = {'won': 0, 'whole': 0, 'ends': 0}
     while done < steps:
         optimizer.param_groups[0]['lr'] = rate * max(0.1, 1 - done / steps)
         S, A, P, R, E, C, V = ([] for _ in range(7))
@@ -270,6 +288,7 @@ def improve(
             finished = (ended | cut) & info['whole']
             tally['won'] += int((finished & (info['how'] == 1)).sum())
             tally['whole'] += int(finished.sum())
+            tally['ends'] = tally['ends'] + np.bincount(info['how'], minlength=5)
             # Cut short is not the end of the road: what the state was worth stands in for the rest.
             reward = torch.as_tensor(reward, device=device, dtype=torch.float32)
             reward = reward + gamma * value * torch.as_tensor(cut, device=device)
@@ -307,8 +326,8 @@ def improve(
                 nn.utils.clip_grad_norm_(critic.parameters(), 1.0)
                 optimizer.step()
                 with torch.no_grad():
-                    width.clamp_(math.log(0.05), math.log(0.4))
-        done += horizon * count
+                    width.clamp_(math.log(0.01), math.log(0.2))
+        done += HOLD * horizon * count
         iteration += 1
         row = {
             'steps': done,
@@ -325,7 +344,8 @@ def improve(
         if iteration % trial_every == 0 or done >= steps:
             save(actor, folder / 'newest.npz', steps=done)
             row['whole'] = f'{tally["won"]}/{tally["whole"]}'
-            tally = {'won': 0, 'whole': 0}
+            row['ends'] = [int(v) for v in tally['ends'][1:]]
+            tally = {'won': 0, 'whole': 0, 'ends': 0}
             if trial is not None:
                 row['trial'] = trial(actor)
                 watched = guided.reset()

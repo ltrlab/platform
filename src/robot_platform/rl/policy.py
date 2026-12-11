@@ -11,7 +11,7 @@ import numpy as np
 
 from .practice import ARM, GRIP, HZ, JAWS_OPEN, JAWS_SHUT, LEAD, NAMES, REACH, Body, Table, seen
 
-ACTIONS, AHEAD, FOLLOW, PLAN_RAD = 14, 24, 15, 0.1  # As rl.learn has them, which needs torch.
+ACTIONS, AHEAD, FOLLOW, HOLD, PLAN_RAD = 14, 24, 15, 3, 0.1  # As rl.learn has them, which needs torch.
 HIDDEN = slice(12, 24)
 NUDGE = np.where(np.isin(np.arange(ACTIONS), GRIP), 0.6, 0.06)
 
@@ -61,7 +61,7 @@ class RlPolicy:
         self.table = Table(context.workcell)
         lay_out(self.body.model, self.table.workcell, self.table.environment)
         self.limits = np.maximum(self.low, context.lower[self.mine]), np.minimum(self.high, context.upper[self.mine])
-        self.command, self.at = None, FOLLOW
+        self.command, self.at, self.push = None, FOLLOW, np.zeros(ACTIONS)
 
     def start_pose(self, context):
         return np.clip(self.start[self.theirs], context.lower, context.upper)
@@ -92,7 +92,7 @@ class RlPolicy:
             blind[:, HIDDEN] = 0.0
             self.rows, self.origin, self.at = self.plan(blind).reshape(AHEAD, ACTIONS), q, 0
         wanted, later = self._planned(self.at), self._planned(self.at + 8)
-        if self.nudge is not None:
+        if self.nudge is not None and self.at % HOLD == 0:
             watched = np.concatenate(
                 (
                     saw[0],
@@ -102,7 +102,8 @@ class RlPolicy:
                     [self.at / FOLLOW],
                 )
             )
-            wanted = wanted + NUDGE * np.clip(self.nudge(watched[None])[0], -1, 1)
+            self.push = NUDGE * np.clip(self.nudge(watched[None])[0], -1, 1)
+        wanted = wanted + self.push
         self.at += 1
         new = np.empty(ACTIONS)
         step = REACH * np.clip((wanted[ARM] - command[ARM]) / REACH, -1, 1)

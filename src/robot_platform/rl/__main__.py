@@ -35,6 +35,7 @@ def parser():
     p.add_argument('--steps', type=float, default=5e6, help='steps of practice, 15 to the second (default 5 million)')
     p.add_argument('--robots', type=int, default=64, help='robots practising at once (default 64)')
     p.add_argument('--threads', type=int, default=max(1, (os.cpu_count() or 4) // 3))
+    p.add_argument('--also', type=Path, nargs='*', default=(), help='more demonstrations to learn from (rl.scripted)')
     p.add_argument('--prior-only', action='store_true', help='make and try the prior, with no RL')
     p.add_argument('--out', type=Path, help='the folder to leave (default: rl/<project>-<time> in the training folder)')
     return p
@@ -56,15 +57,15 @@ def main(argv=None):
     out = args.out or store.data / 'rl' / f'{args.project}-{stamp()}'
     out.mkdir(parents=True, exist_ok=True)
     say = lambda line: print(line, flush=True)  # noqa: E731
-    say(f'{len(paths)} demonstrations: reading what each did')
-    demos = at.Demonstrations.read(paths)
+    say(f'{len(paths)} recordings: reading what each did')
+    demos = at.Demonstrations.join([at.Demonstrations.read(paths), *map(at.Demonstrations.load, args.also)])
     a, body = demos.arrays, at.Body(demos.scene)
     seen, _, rows = at.taught(demos, body)
     held = [k for k in range(len(demos.layouts)) if k % HELD_OUT == 0]
     mine = ~np.isin(a['demo'][rows], held)
     inputs, plans = learn.lessons(demos, seen, rows)
     plan = learn.teach(inputs[mine], plans[mine], say=say)
-    learn.save(plan, out / 'plan.npz', demonstrations=len(paths) - len(held))
+    learn.save(plan, out / 'plan.npz', demonstrations=len(demos.layouts) - len(held))
     files = str(ROOT / WORKCELL), str(ROOT / RANDOMIZE)
     test = at.Practice(
         demos,
@@ -97,8 +98,9 @@ def main(argv=None):
             threads=args.threads,
             body=body,
             tables=at.fresh_tables(400, PRACTICE_SEED, *files),
-            fresh=0.35,
+            fresh=0.5,
             starts=0.15,
+            trouble=0.4,
         )
         env.places = env.places[~np.isin(a['demo'][env.places], held)]
         try:
