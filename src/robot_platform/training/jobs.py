@@ -75,6 +75,17 @@ class _Lock:
             self._file = None
 
 
+def stay_awake():
+    """Ask Windows not to put the computer to sleep while this process lives: a training takes hours with nobody at
+    the keyboard. The screen may still go off, and nothing is changed for longer than the job. Whether it was asked."""
+    if os.name != 'nt':
+        return False
+    import ctypes
+
+    continuous, system_required = 0x80000000, 0x00000001
+    return bool(ctypes.windll.kernel32.SetThreadExecutionState(continuous | system_required))
+
+
 def _folder(store):
     return store.data / 'jobs'
 
@@ -339,6 +350,7 @@ class Job:
             self._log = open(self.folder / 'log.txt', 'a', encoding='utf-8')
             self.record.update(state='running', started=iso(), pid=os.getpid())
             self._save()
+            stay_awake()
             try:
                 steps.DO[self.record['step']](self)
             except KeyboardInterrupt:

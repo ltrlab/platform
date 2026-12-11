@@ -228,6 +228,15 @@ def test_one_job_runs_at_a_time_and_says_how_it_went(store, monkeypatch):
     assert (failed['state'], failed['message']) == ('failed', 'There are no demonstrations yet')
 
 
+def test_the_computer_is_kept_awake_while_a_job_runs(store, monkeypatch):
+    store.create('handoff')
+    asked = []
+    monkeypatch.setattr(jobs, 'stay_awake', lambda: asked.append(jobs.running(store)))
+    monkeypatch.setitem(steps.DO, 'score', lambda job: None)
+    jobs.perform(store, 'handoff', 'score', echo=False)
+    assert asked == [jobs.listing(store)[0]['id']]
+
+
 def test_a_letter_the_console_lacks_does_not_end_the_work(store, monkeypatch):
     """Found on a Windows console: the trainer's progress bar ended the dataset it was making."""
     import io
