@@ -7,6 +7,7 @@ import importlib.util
 import math
 from pathlib import Path
 import time
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -157,3 +158,23 @@ def test_a_simulated_episode_is_replayed_where_it_was_recorded(helm, tmp_path):
         assert core.source.finished and task()['run_id'] == before
     finally:
         core.close()
+
+
+def test_a_simulated_policys_grippers_stall_on_what_they_hold_and_it_feels_them_there(helm, tmp_path):
+    """As its demonstrations' did: posed grippers close through the cube and throw it. No other session's change."""
+    session = fixtures.sim_session(helm, tmp_path, 'minerva-teleop-direct.json', task_scene=True, workcell='synthetic')
+    bundle = session._bundle()
+    leaders = fixtures.Leaders(clock := fixtures.Clock())
+    plain = TeleopCore(dict(bundle), open_leaders=lambda _profile: leaders, clock=clock)
+    core = TeleopCore(dict(bundle, source={'kind': 'policy', 'policy': 'hold_still'}), clock=fixtures.Clock())
+    try:
+        assert plain.simulation.get('grippers') is None and core.simulation['grippers'] == 'driven'
+        told = [0.1, 0.2, 5.0]
+        names = ('left_arm_j1', 'left_gripper', 'right_gripper')
+        assert core._felt(names, told) == told  # No scene yet.
+        core.task_capture = SimpleNamespace(snapshot=lambda: {'task': {'grippers': {'left_gripper': {'q': 1.9}}}})
+        assert core._felt(names, told) == [0.1, 1.9, 5.0]
+    finally:
+        core.task_capture = None
+        core.close()
+        plain.close()

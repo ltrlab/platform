@@ -186,5 +186,6 @@ Refused (403) unless `starts.allowed`.
 | `POST /v1/projects/<project>/demonstrations/<id>/review` | `{"verdict": "keep" or "discard", "note": ""}` | 200 with the DEMONSTRATION. |
 | `POST /v1/projects/<project>/tries` | `{"outcome", "pickup": bool, "handoff": bool, "seconds": null, "note": ""}` | One try on the real arms, as a person saw it: 201 with the SCORE it went into. Robot projects only. `outcome`: `success`, `dropped_cube`, `hit_something`, `timeout` or `stopped`. |
 
-`options` by step, each optional: `record` `{"episodes": 98}`; `train` `{"steps": 100000}`; `score` `{"tries": 10}`.
-A new project may also take `learn_from`, the project whose policy its training starts from. `project`, `id` and `name` match `[a-z0-9][a-z0-9-]{0,47}`, a demonstration's `id` and a score's `[A-Za-z0-9_-]{1,80}`.
+`options` by step, each optional: `record` `{"episodes": 98}`; `train` `{"steps": 100000}`; `score` `{"tries": 10}`. A
+new project may also take `learn_from`, the project whose policy its training starts from. `project` and `name` match
+`[a-z0-9][a-z0-9-]{0,47}`; the `id` of a demonstration, a score or a job matches `[A-Za-z0-9_-]{1,80}`.

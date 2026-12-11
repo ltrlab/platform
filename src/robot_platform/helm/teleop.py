@@ -530,6 +530,10 @@ class TeleopCore:
         self._recorded_cube = self._cube_start = None
         if self.simulation is not None and self.simulation.get('task_scene') and self._source_kind == 'episode':
             self._take_recorded_scene()
+        elif self.simulation is not None and self.simulation.get('task_scene') and self._source_kind == 'policy':
+            # A policy learned from grippers that stall on the cube, recorded or generated. Posed ones would close
+            # through it, as far as they are told, and throw it.
+            self.simulation = dict(self.simulation, grippers='driven')
         if bundle.get('head') is not None:
             from .head_teleop import HeadTeleop
 
@@ -636,7 +640,8 @@ class TeleopCore:
             live=self.simulation.get('live'),  # Where Helm's camera relay finds the cameras (helm.cli, --sim).
             neck=self._simulated_neck(),
             capture=self.simulation.get('capture'),
-            grippers=self.simulation.get('grippers'),  # A replay's, as recorded (_take_recorded_scene).
+            # A replay's, as recorded (_take_recorded_scene); a policy's own; else posed where they are told.
+            grippers=self.simulation.get('grippers'),
         )
         self.scheduling['receiver'] = prefer_responsive(receiver.harness.process.pid)
         return receiver
@@ -2442,6 +2447,13 @@ class TeleopCore:
             return dict(loading=True)
         return self.source.snapshot(self.clock())
 
+    def _felt(self, names, positions):
+        """The simulated arms' positions as a recording has them: a driven gripper's is the scene's, stalled on what it
+        holds. The receiver reads its own joint instead, closed as far as it was told."""
+        capture = getattr(self, 'task_capture', None)
+        grippers = ((capture.snapshot().get('task') or {}).get('grippers') if capture is not None else None) or {}
+        return [float(grippers[n]['q']) if n in grippers else q for n, q in zip(names, positions)]
+
     def _policy_exchange(self, state, now):
         """Collect the worker's answers, then hand it this cycle's observation if the source wants a chunk."""
         source = self.source
@@ -2466,6 +2478,8 @@ class TeleopCore:
             'effort': [feedback[n].get('effort') for n in source.names],
             'qcmd': [commands[n]['position'] for n in source.names],
         }
+        if self.simulation is not None:
+            observation['q'] = self._felt(source.names, observation['q'])
         self._policy_requests += 1
         self.policy_worker.ask(self._policy_requests, now, observation)
         source.asked(self._policy_requests, now, purpose)

@@ -332,6 +332,30 @@ def _holding(terms, scale):
     return lambda pose: scale * gravity_effort(terms, pose)
 
 
+def gripper_drives(config, specs, nominal=None):
+    """What a scene's driven grippers need (MinervaTaskScene(grippers=...)): each gripper joint's ArmPlant values
+    (`specs`) and the receiver's torque limit for it."""
+    rows = {row['name']: row for row in config['joints']}
+    drives = {}
+    for spec in specs:
+        name = spec['name']
+        if not name.endswith('_gripper'):
+            continue
+        guessed = (nominal or {}).get(name) or []
+        drives[name] = dict(
+            inertia=spec['inertia'],
+            friction=spec['friction'],
+            viscous=spec.get('viscous', 0.0),
+            max_effort=float(rows[name]['max_effort']),
+            source=(
+                'ArmPlant joint values'
+                + (f' (nominal, unmeasured: {", ".join(guessed)})' if guessed else '')
+                + "; torque limit: the receiver configuration's max_effort"
+            ),
+        )
+    return drives
+
+
 def open_simulation(
     derived,
     *,
@@ -362,8 +386,9 @@ def open_simulation(
     `live`: the task scene's live camera endpoints (simulation.live_cameras), where Helm's relay finds its
     pictures. `neck` (simulation.neck.neck_spec): the task scene draws the neck and puts the head camera on it, posed
     from the head's readings (SimulatedReceiver.head_sample). `grippers` (MinervaTaskScene's): the task scene drives
-    the grippers itself, under the receiver's commands, so they stall on what they hold. Only the scene feels that: the
-    receiver reads the simulated arms' own gripper joints, which close as commanded."""
+    the grippers itself, under the receiver's commands, so they stall on what they hold; 'driven' drives them with
+    these joints' own values. Only the scene feels that: the receiver reads the simulated arms' own gripper joints,
+    which close as commanded."""
     config = derived['config']
     names = [joint['name'] for joint in config['joints']]
     terms = gravity_model(model, directions, [m for m in motors if m['name'] in names], (servo or {}).get('gravity'))
@@ -371,6 +396,8 @@ def open_simulation(
     specs, nominal = joint_specs(names, servo, calibrated)
     for spec, q in zip(specs, derived['initial']):
         spec['q'] = float(q)
+    if grippers == 'driven':
+        grippers = gripper_drives(config, specs, nominal)
     plant = ArmPlant(
         specs,
         gravity={n: _holding(terms[n], calibrated.get(n, {}).get('gravity_scale', 1.0)) for n in names if n in terms},
