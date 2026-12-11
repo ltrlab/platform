@@ -166,17 +166,20 @@ class Store:
             raise StoreError(f'There is no project {name}: make it with `new {name}`')
         return value
 
-    def create(self, name, *, title=None, source='simulation', wanted=None, learn_from=None, task=TASK, table='random'):
+    def create(self, name, *, title=None, source='simulation', wanted=None, learn_from=None, task=TASK, table=None):
+        """A new project. From the robot it starts as others have shown a first try should: about 100 recordings on
+        one fixed table (docs/operator/LIVE_POLICY_RUN.md)."""
         if not NAME.match(str(name)):
             raise StoreError('A project is named with small letters, numbers and dashes')
         if source not in SOURCES:
             raise StoreError('A project learns from simulation or from the robot')
+        table = table or ('fixed' if source == 'robot' else 'random')
         if table not in TABLES:
             raise StoreError('A project is on a new table each time, or on the one fixed table')
         if (self.data / 'projects' / f'{name}.json').exists():
             raise StoreError(f'There is a project {name} already')
         if wanted is None:
-            wanted = 100 if source == 'simulation' else 50
+            wanted = 100
         if type(wanted) is not int or not 1 <= wanted <= 10000:
             raise StoreError('A project wants between 1 and 10,000 demonstrations')
         if learn_from is not None:

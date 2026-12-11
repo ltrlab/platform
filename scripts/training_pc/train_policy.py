@@ -88,7 +88,7 @@ def new(store, args):
         source='robot' if args.robot else 'simulation',
         wanted=args.wanted,
         learn_from=args.learn_from,
-        table='fixed' if args.fixed_table else 'random',
+        table='fixed' if args.fixed_table else None,
     )
     origin = 'the robot' if project['source'] == 'robot' else 'simulation'
     table = ', on the one fixed table' if project['table'] == 'fixed' else ''
@@ -181,12 +181,12 @@ def parse(argv=None):
     each = add('new', new, 'make a project')
     each.add_argument('--title', help='what it is called (default: Cube handoff)')
     each.add_argument('--robot', action='store_true', help="it learns from the robot's recordings, not the simulator's")
-    each.add_argument('--wanted', type=int, help='how many demonstrations (default 100, or 50 from the robot)')
+    each.add_argument('--wanted', type=int, help='how many demonstrations (default 100)')
     each.add_argument('--learn-from', metavar='PROJECT', help="start its training from that project's policy")
     each.add_argument(
         '--fixed-table',
         action='store_true',
-        help='record and score on the one measured table, the cube in a few places, as a first robot try would be',
+        help='record and score on the one measured table, the cube in a few places (from the robot: always)',
     )
     for name, text in (
         ('record', 'make demonstrations in simulation'),

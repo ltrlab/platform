@@ -7,7 +7,8 @@ training server instead is in [TRAINING.md](../../docs/data/TRAINING.md).
 **Status.** Every step has run, once through (2026-12-11): 100 demonstrations made a policy that won none of 10 tries,
 and 4 of the same 10 once each of its answers was followed for longer. What was wrong is fixed (the demonstrations now
 start alike and show the way back to the path) and a second policy is in training. Nothing here has run against the
-robot.
+robot. The robot's own demonstrations come next ([the order](../../docs/operator/LIVE_POLICY_RUN.md#the-order)):
+simulation here checks the pipeline and tries what a dataset can teach; it does not stand in for them.
 
 ## Start here
 

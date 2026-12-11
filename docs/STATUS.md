@@ -59,9 +59,10 @@ These pass the offline gate and are not in the running release.
   trains, packages and scores a policy in simulation, and The Kitchen's Policies page shows how it is going
   ([scripts/training_pc](../scripts/training_pc/README.md)). The first one (2026-12-11, 100 simulated demonstrations)
   won none of 10 tries as Helm then ran it, and 4 of the same 10 following each answer for 1 s in place of 0.2; a
-  second is in training. [RL from the demonstrations](data/RL.md) is being tried beside it. The path from the robot's
+  second is in training. [RL from the demonstrations](data/RL.md) is paused: no gain yet. The path from the robot's
   recordings to a policy on the robot is written and tested offline, and has never met the robot
-  ([LIVE_POLICY_RUN.md](operator/LIVE_POLICY_RUN.md)).
+  ([LIVE_POLICY_RUN.md](operator/LIVE_POLICY_RUN.md)). It is next: one fixed table, about 100 demonstrations, then
+  rounds of corrections, the order others have shown works.
 - **No collision checking in the production teleop profile, and no hardware emergency stop that covers every actuator.**
   [Safety](operator/SAFETY.md) says exactly what stops what.
 - **The install guides have not been followed on a fresh Jetson.** They were written from the code. The repository's

@@ -4,12 +4,12 @@ RL on the cube handoff that starts from what the demonstrations did and only cor
 learns is told where the cube is, so it is a teacher for a policy that sees, never one for the robot (Helm refuses it
 on the arms).
 
-**Status (2026-12-11): no gain yet, and no run going.** The prior, taught from 276 demonstrations, won 2 of 10 unseen tables
+**Status (2026-12-11): paused.** It comes after a policy works on the robot, in the order the
+[live run](../operator/LIVE_POLICY_RUN.md) follows. The prior, taught from 276 demonstrations, won 2 of 10 unseen tables
 in the task scene (3 drops, 4 hands into the table or box, 1 out of time). The best RL run so far (4 million steps)
 won 50 of 76 practice tries against the prior's 48, and 3 of the same 10 task-scene tables: it dropped the cube less
 and crashed more, and on the 4 tables where the prior hits the table it hits it too, at the same moment. Ten tries
-cannot tell 3 from 2. The camera policy's training has the PC meanwhile; 580 more practice demonstrations are kept in
-`rl/` (`--also`) for the next run.
+cannot tell 3 from 2. 580 more practice demonstrations are kept in `rl/` (`--also`) for the next run.
 
 ## Run it
 

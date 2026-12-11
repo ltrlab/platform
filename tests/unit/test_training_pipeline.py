@@ -154,7 +154,7 @@ def test_a_project_is_made_once_and_named_plainly(store):
     with pytest.raises(StoreError, match='no project'):
         store.create('handoff-2', learn_from='other')
     robot = store.create('handoff-robot', source='robot', learn_from='handoff-1')
-    assert (robot['wanted'], robot['learn_from']) == (50, 'handoff-1')
+    assert (robot['wanted'], robot['learn_from'], robot['table']) == (100, 'handoff-1', 'fixed')
 
 
 def test_what_it_makes_can_be_kept_on_another_drive_but_never_half_moved(store, tmp_path):
