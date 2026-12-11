@@ -33,7 +33,7 @@ Make a project:
 python scripts/training_pc/train_policy.py new handoff-1
 ```
 
-Then everything, unattended: 100 demonstrations (about two hours), their dataset (about one), the training (about 4
+Then everything, unattended: 100 demonstrations (about two hours), their dataset (about one), the training (about 6
 hours), the packaged policy and its score (about 30 minutes):
 
 ```powershell
@@ -97,6 +97,10 @@ from. The rest is there too, unless `keep` named another folder: `projects/`, `r
 - **The score is on tables it has not seen.** Their layouts come from a seed no demonstration uses, each one the
   scripted demonstrator can do, and the same for every policy. `--fixed` scores on the one measured bench instead. The
   policy is asked again every 0.7 seconds, as Helm asks it: asked more often, the first policy froze or drifted.
+- **One fixed table.** `new NAME --fixed-table` makes a project whose demonstrations are all on the measured table and
+  box, the cube over a grid of 9 places, each moved a little, and whose score is on that table too. That is how a first
+  try on the robot is set up ([LIVE_POLICY_RUN.md](../../docs/operator/LIVE_POLICY_RUN.md)), so it shows in
+  simulation what such a dataset can teach before anyone records one.
 - **The start.** The demonstrations start with the arms raised, so a policy does too: `score` and simulated Helm raise
   them first. On the real robot the operator does, with the leaders.
 - **Ten tries say little.** 6 of 10 is anywhere from 31% to 83%. To choose between two policies, score more.

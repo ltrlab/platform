@@ -4,9 +4,12 @@ RL on the cube handoff that starts from what the demonstrations did and only cor
 learns is told where the cube is, so it is a teacher for a policy that sees, never one for the robot (Helm refuses it
 on the arms).
 
-**Status.** New on 2026-12-11. The practice scene and the prior work; a first short run raised unseen tables won
-from 18 to 23-25 of 48 there. Its first score in the task scene was 0 of 8, every try a hand into the table: the
-practice table held the arm up then, and no longer does. No later run is scored there yet.
+**Status (2026-12-11): no gain yet, and no run going.** The prior, taught from 276 demonstrations, won 2 of 10 unseen tables
+in the task scene (3 drops, 4 hands into the table or box, 1 out of time). The best RL run so far (4 million steps)
+won 50 of 76 practice tries against the prior's 48, and 3 of the same 10 task-scene tables: it dropped the cube less
+and crashed more, and on the 4 tables where the prior hits the table it hits it too, at the same moment. Ten tries
+cannot tell 3 from 2. The camera policy's training has the PC meanwhile; 580 more practice demonstrations are kept in
+`rl/` (`--also`) for the next run.
 
 ## Run it
 
@@ -32,9 +35,11 @@ says at the end how to score it in the task scene (`--policy rl:<folder>`,
 - **The prior** (`rl/learn.py`, `teach`): a network that plans the next 1.6 s of demonstrated motion and is followed
   for a second of it. Asked every step instead, it waits where a demonstration paused, for ever: following each plan
   for 0.27, 0.53 and 1 s won 1, 36 and 79 of 86 tables it had learned from.
-- **The RL** (`improve`): PPO on a second, small network that nudges the plan every step by at most 0.06 rad a joint,
-  and is charged for nudging. It starts by nudging nothing, so it starts as good as the prior. It practises from any
-  moment of any demonstration, and from the start on tables nobody demonstrated.
+- **The RL** (`improve`): PPO on a second, small network that nudges the plan by at most 0.06 rad a joint, each nudge
+  held for 3 steps, and is charged for nudging. It starts by nudging almost nothing (3 mrad of spread), so it starts
+  as good as the prior: wider exploration wrecked the prior's wins. It practises from any moment of any demonstration,
+  from the start on tables nobody demonstrated, and, 4 tries in 10, from a moment it kept shortly before an earlier
+  try failed.
 - **What it is paid for**: getting further (hand to cube, cube to the handoff, the other hand to it, over the box, in
   the box), less time, jerks, nudges and near misses; 6 for the cube in the box, -3 for a crash or a drop.
 

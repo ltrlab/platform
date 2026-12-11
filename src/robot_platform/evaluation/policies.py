@@ -395,6 +395,6 @@ def load_policy(spec):
     module, sep, attribute = spec.partition(':')
     if not sep:
         raise ValueError(
-            f"policy is one of {sorted(REFERENCE)}, 'checkpoint:<path>', 'lerobot:<dir>', or 'module:factory'"
+            f"policy is one of {sorted(REFERENCE)}, 'checkpoint:<path>', 'lerobot:<dir>', 'rl:<dir>', or 'module:factory'"
         )
     return getattr(importlib.import_module(module), attribute)()
