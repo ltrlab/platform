@@ -120,3 +120,23 @@ def test_the_trainers_ply_is_read_written_and_cleaned_of_the_robot_and_the_air_o
     keep, why = s.clean(splat, np.eye(4), w)
     assert keep.tolist() == [True, False, False, True]
     assert (why['over_table'], why['robot'], why['kept']) == (1, 1, 2)
+
+
+def test_a_gaussian_beside_the_camera_and_out_of_view_does_not_smear_across_the_picture(monkeypatch):
+    # A wall's Gaussian 30 cm to the side of a camera, 10 cm ahead: far out of view. Its projection's Jacobian is
+    # taken at a direction clamped to the view (gsplat's and 3DGS's); unclamped, it covered a room scan's pictures.
+    from robot_platform.real2sim import splat as s
+
+    beside = s.Gaussians(
+        means=np.array([[0.3, 0.0, 0.1]], np.float32),
+        quats=np.array([[1.0, 0.0, 0.0, 0.0]], np.float32),
+        scales=np.array([[0.05, 0.05, 0.05]], np.float32),
+        opacity=np.array([0.9], np.float32),
+        colors=np.array([[1.0, 0.0, 0.0]], np.float32),
+    )
+    k = np.array([[60.0, 0.0, 31.5], [0.0, 60.0, 23.5], [0.0, 0.0, 1.0]])
+    _, _, covered = s.Renderer(beside, 'numpy').render(np.eye(4), k, 64, 48)
+    assert covered.max() < 0.05
+    monkeypatch.setattr(s, 'FOV_MARGIN', 1e9)  # No clamp: it smears.
+    _, _, covered = s.Renderer(beside, 'numpy').render(np.eye(4), k, 64, 48)
+    assert covered.min() > 0.03  # Over every pixel of the picture.

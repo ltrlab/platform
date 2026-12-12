@@ -117,3 +117,44 @@ def test_the_evaluator_shows_a_policy_the_scanned_room(tmp_path):
     assert policy.seen and str(room).replace('\\', '\\\\') in json.dumps(report, default=str)
     head = policy.seen[0].astype(int)
     assert ((head[..., 1] > 150) & (head[..., 0] < 80)).mean() > 0.2
+
+
+def test_a_splat_is_drawn_from_frames_it_did_not_train_on_and_an_unplaced_one_is_not_cleaned(tmp_path, capsys):
+    from PIL import Image
+
+    from robot_platform.real2sim import geometry as g
+    from robot_platform.real2sim.views import HOLD_OUT
+    from robot_platform.simulation.workcell import load_workcell
+
+    room = table_splat(tmp_path / 'room.ply', load_workcell(MEASURED))
+    centre = np.mean(s.load(room).means, axis=0)
+    renderer = s.Renderer(s.load(room), 'numpy')
+    k = np.array([[60.0, 0.0, 31.5], [0.0, 60.0, 23.5], [0.0, 0.0, 1.0]])
+    down = np.array([[1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0]])  # OpenCV axes looking down
+    scene = tmp_path / 'scene'
+    (scene / 'color').mkdir(parents=True)
+    frames = []
+    for i in range(HOLD_OUT):
+        pose = np.eye(4)
+        pose[:3, :3], pose[:3, 3] = down, centre + (0.05 * i - 0.2, 0.0, 0.6)
+        rgb, _, _ = renderer.render(pose, k, 64, 48)
+        Image.fromarray((rgb * 255).round().astype(np.uint8)).save(scene / 'color' / f'{i}.png')
+        frames.append(
+            {'color': f'color/{i}.png', 'pose': g.pose_list(pose), 'color_intrinsics': g.intrinsics_dict(k, 64, 48)}
+        )
+    document = {'kind': 'phone_scene', 'world': 'rectangle', 'frames': frames}
+    (scene / 'scene.json').write_text(json.dumps(document))
+    out = tmp_path / 'views.png'
+    assert main(['views', str(room), str(scene), '--out', str(out), '--backend', 'numpy', '--width', '64']) == 0
+    assert np.asarray(Image.open(out)).shape == (96, 64, 3)  # The held-out picture above, the splat below.
+    (score,) = json.loads(out.with_suffix('.json').read_text())['views']
+    assert score['picture'] == f'color/{HOLD_OUT - 1}.png' and score['psnr_db'] > 40 and score['covered'] > 0.9
+    # A scene in another world than the splat's is refused; an unplaced splat or scene is neither cleaned nor checked.
+    (scene / 'scene.json').write_text(json.dumps(dict(document, world='phone')))
+    with pytest.raises(SystemExit, match='world'):
+        main(['views', str(room), str(scene), '--out', str(out), '--backend', 'numpy'])
+    with pytest.raises(SystemExit, match='not placed'):
+        main(['check', str(scene)])
+    room.with_suffix('.json').write_text(json.dumps({'world': 'phone'}))
+    with pytest.raises(SystemExit, match='not placed'):
+        main(['clean', str(room), '--out', str(tmp_path / 'clean.ply')])

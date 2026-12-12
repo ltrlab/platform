@@ -22,6 +22,7 @@ NEAR = 0.02  # m: Gaussians nearer the camera are not drawn.
 BATCH = 64  # Gaussians per tile composited at once.
 DONE = 1e-4  # A pixel with this little left to fill is finished.
 BLUR = 0.3  # px^2, gsplat's.
+FOV_MARGIN = 0.3  # gsplat's: the Jacobian's direction is clamped to the field of view and this much of it more.
 MIN_ALPHA = 1 / 255
 MAX_ALPHA = 0.99
 
@@ -348,8 +349,13 @@ class Renderer:
         mc = [[sum(float(r[i, a]) * self.factor[a][j] for a in range(3)) for j in range(3)] for i in range(3)]
         u = fx * x / zs + cx
         v = fy * y / zs + cy
-        j0 = [fx / zs * mc[0][j] - fx * x / (zs * zs) * mc[2][j] for j in range(3)]
-        j1 = [fy / zs * mc[1][j] - fy * y / (zs * zs) * mc[2][j] for j in range(3)]
+        # The projection's Jacobian at the Gaussian, its direction clamped to a little outside the picture, as gsplat
+        # and 3DGS do: unclamped, a Gaussian beside the camera and just out of view smears across the whole picture.
+        margin_x, margin_y = FOV_MARGIN * 0.5 * width / fx, FOV_MARGIN * 0.5 * height / fy
+        tx = zs * ops.clip(x / zs, -(cx / fx + margin_x), (width - cx) / fx + margin_x)
+        ty = zs * ops.clip(y / zs, -(cy / fy + margin_y), (height - cy) / fy + margin_y)
+        j0 = [fx / zs * mc[0][j] - fx * tx / (zs * zs) * mc[2][j] for j in range(3)]
+        j1 = [fy / zs * mc[1][j] - fy * ty / (zs * zs) * mc[2][j] for j in range(3)]
         a = sum(q * q for q in j0) + BLUR
         b = sum(p * q for p, q in zip(j0, j1))
         c = sum(q * q for q in j1) + BLUR

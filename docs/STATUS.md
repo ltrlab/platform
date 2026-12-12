@@ -38,7 +38,8 @@ this page.
   driven the arms.
 - [Real to sim](simulation/REAL2SIM.md): workcell values from the bench and a fingertip touch-off, a phone scan placed
   on the table's tags and drawn behind the simulator's robot, real demonstrations replayed in the simulator, and the
-  simulator's ranking checked against the robot's. Tested on synthetic captures; no real capture or recording yet.
+  simulator's ranking checked against the robot's. One real iPhone scan of Minerva's new room, without tags (no table
+  yet), was read and trained into a splat that redraws held-out views at 22.7 dB; none placed on tags, no recording yet.
 
 ### Merged, not on the robot
 
@@ -63,7 +64,8 @@ These pass the offline gate and are not in the running release.
   ([scripts/training_pc](../scripts/training_pc/README.md)). The first one (2026-12-11, 100 simulated demonstrations)
   won none of 10 tries as Helm then ran it, and 4 of the same 10 following each answer for 1 s in place of 0.2. The
   second (300 demonstrations) won 7 of 20 on new tables; 10 of its losses touched the table on the way down. A third, on
-  the one fixed table, is in training. [RL from the demonstrations](data/RL.md) is paused: no gain yet. The path from
+  the one fixed table, was stopped at about 45,000 of 80,000 steps (2026-12-12): simulated policies wait for real
+  demonstrations from Minerva. [RL from the demonstrations](data/RL.md) is paused: no gain yet. The path from
   the robot's recordings to a policy on the robot is written and tested offline, and has never met the robot
   ([LIVE_POLICY_RUN.md](operator/LIVE_POLICY_RUN.md)). It is next: one fixed table, about 100 demonstrations, then
   rounds of corrections, the order others have shown works.

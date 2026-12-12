@@ -1,8 +1,8 @@
 # From the real workcell to the simulated one
 
-**Status (2026-12-12): built and tested offline on synthetic captures and simulated pictures. Nothing here has run on
-a real phone capture, a real recording or the robot.** The tag detector and the video reader were checked on the
-simulator's own head picture and a written video, not on an iPhone's.
+**Status (2026-12-12): built and tested offline. One real iPhone capture has been read, imported without tags and
+trained into a splat ([the first real scan](#the-first-real-scan)); none has yet been placed on the table's tags, and
+nothing here has run on a real recording or the robot.**
 
 The simulator's workcell is a hand-measured file ([SIM_WORKCELL.md](SIM_WORKCELL.md)), several of whose values are
 still placeholders, and its cameras show MuJoCo's flat colours in front of a painted room. This page is how the real
@@ -104,6 +104,17 @@ each tag's error and each tag's when left out, the phone's scale against the tag
 a fit worse than 10 mm is refused. The scene is written in the tags' rectangle, not the robot's frame, so it stays
 right when the rectangle's place is measured.
 
+**A room without the tags** (before its table is set up) can be imported with `--no-tags`. It is not placed: it stays
+in the phone's own world, turned upright (ARKit's world is level), in the phone's own metres. Its camera axes are told
+by carrying each kept picture onto the next by its LiDAR depth under either axes: under the right ones the pictures
+agree several times better. A splat trained from it can be compared with the phone's pictures (`views`), but `clean`,
+`check`, `preview` and the evaluator refuse it, since where it stands relative to the robot is not known.
+
+What a real iPhone capture showed (Stray Scanner, 2026-12-12): its poses are in OpenCV's camera axes; its HEVC video
+hides its first frame (pts -1, behind an edit list), so the picture shown at pts p is odometry row p + 1 and row 0 has
+none (the pictures' motion between frames fits the rows' turns best at that offset); and FFmpeg's default slice threads
+stall decoding it, so the reader uses frame threads.
+
 ## Render
 
 ```powershell
@@ -113,10 +124,12 @@ python -m robot_platform.real2sim preview room.ply --out preview.png
 ```
 
 `train` runs [the splat trainer](../../scripts/splat/train_head_scene.py) in this PC's WSL (gsplat), or directly on
-Linux. `--also <scene>` adds another capture in the same world. `clean` removes what stands where the robot does (a box
-around it: where the robot stands relative to the tags is itself still a placeholder), anything over the table top
-(only MuJoCo's box and cube belong there), and faint or huge Gaussians. `preview` draws the three cameras with MuJoCo's
-room and with the scan.
+Linux. It trains on all but every eighth frame and scores those with gsplat. `views <map> <scene> --out views.png` draws
+them again with the renderer the simulator uses (base colour only) beside the phone's pictures, with each one's PSNR:
+what the simulator's cameras would get. `--also <scene>` adds another capture in the same world. `clean` removes what
+stands where the robot does (a box around it: where the robot stands relative to the tags is itself still a
+placeholder), anything over the table top (only MuJoCo's box and cube belong there), and faint or huge Gaussians.
+`preview` draws the three cameras with MuJoCo's room and with the scan.
 
 In the simulator the splat draws the room, the table top included; MuJoCo draws the robot, cube and box, and keeps its
 table, floor and table tags in the physics but out of the pictures. Each pixel shows whichever is nearer. The renderer
@@ -165,18 +178,40 @@ python scripts/real2sim/rehearse_capture.py <capture>
 python -m robot_platform.real2sim import <capture> --out <scene>
 ```
 
-renders the simulated workcell from a phone's path around the table and writes it as Stray Scanner would, its phone
-world turned, moved and 1.2 % out of scale, with the truth beside it (`truth.json`). On 2026-12-12 (120 frames, the
+renders the simulated workcell from a phone's path around the table and writes it as Stray Scanner does (with ARKit's
+camera axes, where the real app's turned out to be OpenCV's: `import` tells them apart either way), its phone world
+turned, moved and 1.2 % out of scale, with the truth beside it (`truth.json`). On 2026-12-12 (120 frames, the
 real tag detector): placed on all six tags at 0.5 mm RMS, the phone's scale found as 1.0120, within 0.6 mm of the truth;
 `check` read the table's centre within 0.2 mm, its size within 0.5 mm, the floor 4 mm off, and the robot's place
 relative to the tags within 0.4 mm and 0.13 degrees. A real phone adds what a renderer does not: blur, drift, LiDAR
 on black.
 
+## The first real scan
+
+On 2026-12-12 a 44-second Stray Scanner capture of the room Minerva now stands in (an iPhone 17 Pro; 2,660 rows,
+1920 x 1440 HEVC at 60 Hz) went through every step that does not need the tags. The room had no table or tags yet, so
+it was imported with `--no-tags`:
+
+- Read: 2,659 pictures (row 0 has none); 331 frames kept for moving 5 cm or turning 5 degrees, 75 of them too blurred,
+  256 used.
+- Camera axes: OpenCV's. The depth carried each picture onto the next 3.7 times better under them than under ARKit's
+  (254 pairs); the same rule finds the rehearsal capture's ARKit axes 5.5 times better than OpenCV's.
+- Upright and to scale: its LiDAR points put the floor in one band 0.21 degrees from level, the ceiling 2.59 m above
+  it, and the phone 1.26 to 1.77 m above the floor.
+- Splat: 7,000 steps in 9 minutes on the RTX 3080, 2.0 million Gaussians. Its 32 held-out frames score 24.7 dB PSNR
+  with gsplat (every harmonic); `views` drew four of them at 22.7 dB with the simulator's renderer (base colour only),
+  and 21.3 dB on the one where gsplat with base colour alone also gives 21.3. Plain white walls come out blotchy and
+  the far doorways soft: a longer capture, slower, at more heights, fills them in.
+- It found two faults the synthetic tests had not: the video reader's (above), and the renderer's, which smeared
+  Gaussians beside the camera and out of view across the whole picture (11 dB) until it clamped the projection's
+  direction to the view as gsplat does.
+
+Not done with it: placing it, `check`, `clean`, and the simulator's cameras with it behind the robot. A capture with
+the tags in view, once the table is in, does those.
+
 ## What is not verified
 
-- A real iPhone capture through `import`: the format and the camera axes come from Stray Scanner's documentation and
-  its visualizer's code, and the axes are told apart at import.
-- The splat trainer on a phone scene: its loader and starting points are tested; training needs this PC's GPU.
-- The torch renderer on the GPU: it matches numpy to 1e-7 on the CPU.
+- A real capture placed on the tags: [the first real scan](#the-first-real-scan) had none in view. Its reading,
+  camera axes, splat and renderer are verified; the tag detector has seen only the simulator's pictures.
 - A touch-off, a replay or a colour fit on a real recording.
 - Whether the simulator ranks policies as the robot does: that is what `rank` is for.

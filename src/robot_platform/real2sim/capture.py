@@ -96,6 +96,41 @@ def _picture(folder, index):
     raise CaptureError(f'no picture for frame {index} in {folder}')
 
 
+def frame_number(pts, first, time_base, rate):
+    """The odometry row of a video frame shown at `pts`: rows count from the stream's first packet, `first`."""
+    return round(float((pts - first) * time_base * rate))
+
+
+def shown_numbers(packet_pts, start, time_base, rate):
+    """The odometry rows the video has a picture for. A packet before the stream's start (an iPhone's first frame,
+    at pts -1, which an edit list hides) is a row with no picture: the rows after it keep their own numbers."""
+    first = min(packet_pts)
+    return first, {frame_number(pts, first, time_base, rate) for pts in packet_pts if pts >= start}
+
+
+def _video_stream(container):
+    stream = container.streams.video[0]
+    # The decoder's default slice threads stall on an iPhone's HEVC (PyAV 14, a 1920 x 1440 Stray Scanner video,
+    # 2026-12-12); frame threads read it whole in seconds.
+    stream.thread_type = 'FRAME'
+    return stream
+
+
+def _video_layout(path):
+    """(first packet's pts, the rows with a picture, time base, rate)."""
+    import av
+
+    with av.open(str(path)) as container:
+        stream = container.streams.video[0]
+        packets = [packet.pts for packet in container.demux(stream) if packet.size and packet.pts is not None]
+        if not packets:
+            raise CaptureError(f'{path} has no pictures')
+        start = stream.start_time if stream.start_time is not None else min(packets)
+        rate = stream.average_rate or stream.guessed_rate
+        first, shown = shown_numbers(packets, start, stream.time_base, rate)
+        return first, shown, stream.time_base, rate
+
+
 def _video_frames(path, wanted):
     if not path.exists():
         raise CaptureError(f'{path.parent} has neither rgb.mp4 nor rgb/')
@@ -103,16 +138,18 @@ def _video_frames(path, wanted):
         import av
     except ImportError as exc:  # The training PC's environment has PyAV (scripts/training_pc).
         raise CaptureError('reading rgb.mp4 needs PyAV: run this in the training environment') from exc
-    left = list(wanted)
+    first, _, time_base, rate = _video_layout(path)
+    left = set(wanted)
     with av.open(str(path)) as container:
-        for number, frame in enumerate(container.decode(video=0)):
+        for frame in container.decode(_video_stream(container)):
             if not left:
                 return
-            if number == left[0]:
-                left.pop(0)
+            number = frame_number(frame.pts, first, time_base, rate)
+            if number in left:
+                left.discard(number)
                 yield number, frame.to_ndarray(format='rgb24')
     if left:
-        raise CaptureError(f'{path} ends before frame {left[0]}')
+        raise CaptureError(f'{path} has no picture for frame {min(left)}')
 
 
 def _video_size(path):
@@ -171,6 +208,10 @@ def read_capture(folder):
             size = picture.size
     else:
         size = _video_size(folder / 'rgb.mp4')
+        _, shown, _, _ = _video_layout(folder / 'rgb.mp4')
+        frames = [frame for frame in frames if frame.index in shown]  # An iPhone's first row has none.
+        if not frames:
+            raise CaptureError(f'{folder / "rgb.mp4"} has a picture for none of the odometry rows')
     width, height = size
     cx, cy = frames[0].k[0, 2], frames[0].k[1, 2]
     if abs(cx - (width - 1) / 2) > 0.1 * width or abs(cy - (height - 1) / 2) > 0.1 * height:

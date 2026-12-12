@@ -4,8 +4,10 @@
   measure tilt DEGREES                  the friction a tilt test gives
   touchoff RECORDING --tags 0,1,2,3     the tag rectangle's place and the table top from fingertip touches
   import CAPTURE --out SCENE            a phone capture placed on the table's tags, as the splat trainer reads it
+                                        (--no-tags: not placed, in the phone's own world, upright)
   check SCENE                           a placed scan against the workcell file: table, floor, robot
   train SCENE MAP.ply                   the splat, trained on this PC's WSL (gsplat) or here on Linux
+  views MAP.ply SCENE --out VIEWS.png   the splat from frames it did not train on, beside the phone's pictures
   clean MAP.ply --out ROOM.ply          the splat without the robot and the air over the table
   preview ROOM.ply --out PREVIEW.png    the three cameras with the scanned room behind the robot
   replay RECORDING... --out DIR         the real demonstrations played open-loop in the simulator
@@ -90,10 +92,11 @@ def touchoff(args):
 def import_(args):
     from .register import import_capture
 
-    import_capture(
+    report = import_capture(
         args.capture,
         args.workcell,
         args.out,
+        tags=not args.no_tags,
         step_m=args.step_m,
         step_deg=args.step_deg,
         limit=args.limit,
@@ -102,7 +105,21 @@ def import_(args):
     print(
         f'scene: {Path(args.out) / "scene.json"}; train it: python -m robot_platform.real2sim train {args.out} MAP.ply'
     )
+    if not report['placed']:
+        print(
+            f'then compare it with the pictures: python -m robot_platform.real2sim views MAP.ply {args.out} --out V.png'
+        )
     return 0
+
+
+def _placed(world, what, path):
+    from .register import WORLD
+
+    if world != WORLD:
+        raise SystemExit(
+            f"{path} is not placed on the table's tags (world {world!r}): {what} needs a scan placed on them "
+            '(import without --no-tags)'
+        )
 
 
 def check(args):
@@ -112,6 +129,8 @@ def check(args):
 
     from . import scan_check as c
 
+    scene = json.loads((Path(args.scene) / 'scene.json').read_text(encoding='utf-8'))
+    _placed(scene.get('world'), '`check`', args.scene)
     workcell = load_workcell(args.workcell)
     points = c.scene_points(args.scene)
     report = {'points': len(points), 'table': c.table_top(points), 'workcell_table': c.workcell_table(workcell)}
@@ -162,18 +181,38 @@ def clean(args):
     from . import splat as s
     from .register import rectangle_frame
 
+    report_in = Path(args.map).with_suffix('.json')
+    report = json.loads(report_in.read_text(encoding='utf-8')) if report_in.exists() else {}
+    _placed(report.get('world'), '`clean`', args.map)
     workcell = load_workcell(args.workcell)
     data = s.read_ply(args.map)
     keep, why = s.clean(s.gaussians(data), rectangle_frame(workcell), workcell)
     s.write_ply(args.out, data[keep])
-    report_in = Path(args.map).with_suffix('.json')
-    report = json.loads(report_in.read_text(encoding='utf-8')) if report_in.exists() else {}
     report['cleaned'] = dict(why, from_map=Path(args.map).name, workcell=Path(args.workcell).name)
     Path(args.out).with_suffix('.json').write_text(json.dumps(report, indent=1) + '\n', encoding='utf-8')
     print(
         f'kept {why["kept"]} of {why["of"]}: {why["robot"]} on the robot, {why["over_table"]} over the table, '
         f'{why["faint"]} faint, {why["huge"]} huge'
     )
+    return 0
+
+
+def views(args):
+    from PIL import Image
+
+    from .views import compare
+
+    try:
+        sheet, scores = compare(args.map, args.scene, count=args.count, width=args.width, backend=args.backend)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+    Image.fromarray(sheet).save(args.out)
+    for score in scores:
+        print(f'{score["picture"]}: PSNR {score["psnr_db"]:.1f} dB, {score["covered"] * 100:.0f}% covered')
+    mean = sum(score['psnr_db'] for score in scores) / len(scores)
+    print(f"{args.out}: the phone's pictures above, the splat below, from frames it did not train on ({mean:.1f} dB)")
+    report = Path(args.out).with_suffix('.json')
+    report.write_text(json.dumps({'map': str(args.map), 'scene': str(args.scene), 'views': scores}, indent=1) + '\n')
     return 0
 
 
@@ -275,6 +314,7 @@ def parser():
     i.add_argument('--step-deg', type=float, default=5.0, help='or turned this far (degrees)')
     i.add_argument('--limit', type=int, default=400, help='frames kept, at most')
     i.add_argument('--max-width', type=int, default=960, help='pictures for the trainer, at most this wide')
+    i.add_argument('--no-tags', action='store_true', help="not placed: the phone's own world, for a room without tags")
 
     c = add('check', check, 'a placed scan against the workcell file')
     c.add_argument('scene')
@@ -285,6 +325,14 @@ def parser():
     tr.add_argument('out', help='the map, a .ply')
     tr.add_argument('--also', action='append', default=[], help='another scene in the same world (repeatable)')
     tr.add_argument('--steps', type=int, default=7000)
+
+    vw = add('views', views, "the splat from frames it did not train on, beside the phone's pictures")
+    vw.add_argument('map')
+    vw.add_argument('scene')
+    vw.add_argument('--out', required=True)
+    vw.add_argument('--count', type=int, default=4, help='frames drawn, at most')
+    vw.add_argument('--width', type=int, default=480, help='drawn about this wide')
+    vw.add_argument('--backend', default='auto', choices=('auto', 'numpy', 'torch'))
 
     cl = add('clean', clean, 'the splat without the robot and the air over the table')
     cl.add_argument('map')
