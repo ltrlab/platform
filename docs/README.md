@@ -77,6 +77,8 @@ Calibration procedures, in the order [Calibration](operator/CALIBRATION.md) give
 - The simulated task: [the handoff](simulation/SIM_TRACK_HANDOFF.md), [scripted demonstrator](simulation/SIM_DEMONSTRATOR.md),
   [generated demonstrations](simulation/SIM_GENERATION.md), [randomized layouts](simulation/SIM_RANDOMIZED_LAYOUTS.md),
   [workcell](simulation/SIM_WORKCELL.md), [driven grippers](simulation/SIM_GRIPPERS.md), [how it looks](simulation/SIM_ROOM_LOOK.md)
+- [From the real workcell to the simulated one](simulation/REAL2SIM.md): measured values, a phone scan of the room,
+  replaying real demonstrations, ranking policies against the robot's
 
 ## Develop
 

@@ -42,7 +42,8 @@ works on the robot (see The order). Simulated and real demonstrations are never 
    (sections 3 and 4) before recording more. Format 9 has never been recorded on the robot, and this is its first check.
 3. **Fix the setup.** Tape where the box stands, and 10 spots for the cube over the part of the table the left hand
    reaches easily. Leave the cameras, the table and the box where they are for the whole project, the tries on the
-   robot included.
+   robot included. While the table is set, measure what the simulator still guesses about it: the blocks, the box
+   and where the tags stand relative to the robot ([REAL2SIM.md](../simulation/REAL2SIM.md#measure)).
 4. Then record the task: pick the cube up with the left hand, pass it to the right, put it in the box. Pedal **A**
    starts and stops each one.
    - About 10 on each spot, turning the cube a little each time. Go round the spots rather than doing one spot's 10

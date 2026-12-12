@@ -101,6 +101,9 @@ The area is kinematically reachable. An IK sweep over the table (`evaluation.rea
 
 A 10-trial robot gate distinguishes only large effects (3/10 vs 7/10 gives p = 0.07). Run the many-trial ablations in simulation, and size robot gates with `power`.
 
+A scanned room behind the robot, cube and box: `run` and `generate` take `--backdrop <splat>` and `--colours <fit>`
+on the fixed table ([REAL2SIM.md](REAL2SIM.md#render)).
+
 ## Real-robot trials
 
 1. `python -m robot_platform.evaluation grid --template > robot-<date>.csv` gives one row per trial with the cube position (task-scene table coordinates). Use the same `--grid/--seed` as the simulated run you will compare with.

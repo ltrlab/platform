@@ -105,6 +105,9 @@ from. The rest is there too, unless `keep` named another folder: `projects/`, `r
   box, the cube over a grid of 9 places, each moved a little, and whose score is on that table too. That is how a first
   try on the robot is set up ([LIVE_POLICY_RUN.md](../../docs/operator/LIVE_POLICY_RUN.md)), so it shows in
   simulation what such a dataset can teach before anyone records one.
+- **Simulated demonstrations mixed in.** `new NAME --robot --co-train SIMPROJECT --sim-share 0.5` makes a robot
+  project whose dataset also holds an even pick of a simulation project's demonstrations, that share of the whole.
+  It comes after the correction rounds ([REAL2SIM.md](../../docs/simulation/REAL2SIM.md#co-train)).
 - **The start.** The demonstrations start with the arms raised, so a policy does too: `score` and simulated Helm raise
   them first. On the real robot the operator does, with the leaders.
 - **Ten tries say little.** 6 of 10 is anywhere from 31% to 83%. To choose between two policies, score more.

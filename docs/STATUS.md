@@ -36,6 +36,9 @@ this page.
 
 - Replay driving the arms, and policy mode. An exported 14-axis ACT policy loads and answers on the Jetson; none has
   driven the arms.
+- [Real to sim](simulation/REAL2SIM.md): workcell values from the bench and a fingertip touch-off, a phone scan placed
+  on the table's tags and drawn behind the simulator's robot, real demonstrations replayed in the simulator, and the
+  simulator's ranking checked against the robot's. Tested on synthetic captures; no real capture or recording yet.
 
 ### Merged, not on the robot
 
