@@ -35,6 +35,8 @@ def words(report, name=None):
         yield ''
         origin = 'the robot' if project['source'] == 'robot' else 'simulation'
         table = ', on the one fixed table' if project.get('table') == 'fixed' else ''
+        if project.get('co_train'):
+            table += f', {project["co_train"]["share"]:.0%} mixed in from {project["co_train"]["project"]}'
         yield f'{project["name"]}: {project["title"]}, from {origin}{table}'
         for step in project['steps']:
             detail = f' ({step["detail"]})' if step['detail'] else ''

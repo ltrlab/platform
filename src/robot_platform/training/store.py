@@ -166,9 +166,22 @@ class Store:
             raise StoreError(f'There is no project {name}: make it with `new {name}`')
         return value
 
-    def create(self, name, *, title=None, source='simulation', wanted=None, learn_from=None, task=TASK, table=None):
+    def create(
+        self,
+        name,
+        *,
+        title=None,
+        source='simulation',
+        wanted=None,
+        learn_from=None,
+        task=TASK,
+        table=None,
+        co_train=None,
+        sim_share=None,
+    ):
         """A new project. From the robot it starts as others have shown a first try should: about 100 recordings on
-        one fixed table (docs/operator/LIVE_POLICY_RUN.md)."""
+        one fixed table (docs/operator/LIVE_POLICY_RUN.md). `co_train` mixes a simulation project's demonstrations
+        into its dataset, `sim_share` of them (docs/simulation/REAL2SIM.md, Co-train)."""
         if not NAME.match(str(name)):
             raise StoreError('A project is named with small letters, numbers and dashes')
         if source not in SOURCES:
@@ -184,6 +197,11 @@ class Store:
             raise StoreError('A project wants between 1 and 10,000 demonstrations')
         if learn_from is not None:
             self.project(learn_from)
+        if co_train is not None:
+            if source != 'robot' or self.project(co_train)['source'] != 'simulation':
+                raise StoreError("A robot project mixes in a simulation project's demonstrations")
+            if type(sim_share) not in (int, float) or not 0 < sim_share <= 0.95:
+                raise StoreError('The simulated share of its demonstrations is more than 0 and at most 0.95')
         title = ' '.join(str(title or 'Cube handoff').split())[:80]
         value = {
             'name': name,
@@ -194,6 +212,7 @@ class Store:
             'wanted': wanted,
             'learn_from': learn_from,
             'table': table,
+            'co_train': None if co_train is None else {'project': co_train, 'share': float(sim_share)},
             'created': iso(),
         }
         write_json(self.data / 'projects' / f'{name}.json', value)

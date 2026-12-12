@@ -75,6 +75,10 @@ class RunConfig:
     # (teleop.policy_source), so a score that follows whole chunks says little of a rollout there. None: the policy's
     # own `execute_steps`, else the whole chunk.
     replan_s: float | None = None
+    # A splat trained in the tags' rectangle (real2sim): the scanned room behind the robot, cube and box in every
+    # camera, and its colour fit per camera (real2sim.color); None: MuJoCo's own room.
+    backdrop: str | None = None
+    colour_fit: str | None = None
 
     def __post_init__(self):
         if self.grippers not in GRIPPERS:
@@ -106,6 +110,7 @@ class RunConfig:
             'appearance': self.appearance,
             'disturbance_seed': self.disturbance_seed,
             'replan_s': self.replan_s,
+            **({'backdrop': str(self.backdrop), 'colour_fit': self.colour_fit} if self.backdrop else {}),
         }
 
 
@@ -208,6 +213,13 @@ class TrialRunner:
         if self.scene is None:
             width, height = self.config.camera_size
             drives = self._open_plant().gripper_drives() if self.config.grippers == 'driven' else None
+            backdrop = None
+            if self.config.backdrop:
+                from robot_platform.real2sim.backdrop import Backdrop
+
+                backdrop = Backdrop(
+                    self.config.backdrop, resolve_workcell(self.config.workcell), color_fit=self.config.colour_fit
+                )
             self.scene = MinervaTaskScene(
                 self.stack['derived']['joint_map'],
                 self.stack['names'],
@@ -216,6 +228,7 @@ class TrialRunner:
                 visual_mode=self.config.visual_mode,
                 workcell=self.config.workcell,
                 grippers=drives,
+                backdrop=backdrop,
             )
         return self.scene
 

@@ -1,0 +1,119 @@
+"""The real-to-sim steps as commands (python -m robot_platform.real2sim), and the evaluator drawing a scanned room."""
+
+import json
+from pathlib import Path
+import shutil
+import sys
+
+import numpy as np
+import pytest
+
+from robot_platform.real2sim import splat as s
+from robot_platform.real2sim.__main__ import main
+
+ROOT = Path(__file__).resolve().parents[2]
+MEASURED = ROOT / 'config/devices/simulation/minerva-production-01-workcell.json'
+sys.path.insert(0, str(Path(__file__).parent))
+from test_real2sim_backdrop import table_splat  # noqa: E402
+
+
+def test_a_bench_value_and_a_tilt_test_from_the_command_line(tmp_path, capsys):
+    workcell = tmp_path / 'workcell.json'
+    shutil.copy(MEASURED, workcell)
+    assert (
+        main(
+            [
+                'measure',
+                'set',
+                'cube.friction',
+                '[0.62, 0.005, 0.0001]',
+                '--source',
+                'tilt 31.8 deg',
+                '--workcell',
+                str(workcell),
+            ]
+        )
+        == 0
+    )
+    assert json.loads(workcell.read_text())['cube']['friction']['value'] == [0.62, 0.005, 0.0001]
+    assert main(['measure', 'tilt', '45']) == 0
+    assert 'friction 1.000' in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        main(['measure', 'set', 'cube.mass', 'heavy', '--source', 'x', '--workcell', str(workcell)])
+
+
+def test_a_map_is_cleaned_and_keeps_its_report(tmp_path, capsys):
+    from robot_platform.simulation.workcell import load_workcell
+
+    room = table_splat(tmp_path / 'room.ply', load_workcell(MEASURED))
+    data = s.read_ply(room)
+    lifted = data.copy()
+    lifted['z'] += 0.2  # The same Gaussians again, over the table: they go.
+    s.write_ply(room, np.concatenate([data, lifted]))
+    assert main(['clean', str(room), '--out', str(tmp_path / 'clean.ply')]) == 0
+    assert len(s.read_ply(tmp_path / 'clean.ply')) == len(data)
+    report = json.loads((tmp_path / 'clean.json').read_text())
+    assert report['world'] == 'rectangle' and report['cleaned']['over_table'] == len(data)
+
+
+def test_ranks_from_the_command_line(tmp_path, capsys):
+    pairs = []
+    for i, (sim, real) in enumerate([(2, 1), (8, 5), (15, 12)]):
+        for name, source, count in (('sim', 'simulation', sim), ('real', 'real', real)):
+            folder = tmp_path / f'{name}{i}'
+            folder.mkdir()
+            document = {'source': source, 'policy': f'p{i}', 'success': {'count': count}, 'trials': {'counted': 20}}
+            (folder / 'report.json').write_text(json.dumps(document))
+        pairs += ['--pair', str(tmp_path / f'sim{i}'), str(tmp_path / f'real{i}')]
+    assert main(['rank', *pairs]) == 0
+    assert 'not yet: 3 policies' in capsys.readouterr().out
+
+
+def test_the_preview_shows_mujocos_room_above_and_the_scanned_one_below(tmp_path):
+    from PIL import Image
+
+    from robot_platform.simulation.workcell import load_workcell
+
+    room = table_splat(tmp_path / 'room.ply', load_workcell(MEASURED))
+    assert main(['preview', str(room), '--size', '64x48', '--out', str(tmp_path / 'preview.png')]) == 0
+    picture = np.asarray(Image.open(tmp_path / 'preview.png'))
+    assert picture.shape == (96, 192, 3)
+    top, bottom = picture[:48].astype(int), picture[48:].astype(int)
+    green = lambda image: ((image[..., 1] > 150) & (image[..., 0] < 80)).mean()  # noqa: E731
+    assert green(bottom) > 0.2 > green(top)
+
+
+class LooksAtTheHead:
+    """Holds still and keeps what the head camera showed it."""
+
+    name = 'looks'
+    camera_roles = ('head',)
+
+    def __init__(self):
+        self.seen = []
+
+    def reset(self, context):
+        self.home = context.home.copy()
+
+    def start_pose(self, context):
+        return self.home
+
+    def __call__(self, observation):
+        self.seen.append(observation['images']['head'])
+        return self.home[None, :]
+
+
+def test_the_evaluator_shows_a_policy_the_scanned_room(tmp_path):
+    from robot_platform.evaluation.plants import derive_stack
+    from robot_platform.evaluation.runner import RunConfig, evaluate
+    from robot_platform.simulation.workcell import load_workcell
+
+    room = table_splat(tmp_path / 'room.ply', load_workcell(MEASURED))
+    policy = LooksAtTheHead()
+    config = RunConfig(
+        plant='ideal', timeout_s=0.2, trials=(0,), workcell=MEASURED, backdrop=str(room), camera_size=(64, 48)
+    )
+    report = evaluate(policy, config, stack=derive_stack())
+    assert policy.seen and str(room).replace('\\', '\\\\') in json.dumps(report, default=str)
+    head = policy.seen[0].astype(int)
+    assert ((head[..., 1] > 150) & (head[..., 0] < 80)).mean() > 0.2

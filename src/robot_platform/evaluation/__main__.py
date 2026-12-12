@@ -106,8 +106,12 @@ def run(args):
         appearance=APPEARANCE if args.vary_look else None,
         disturbance_seed=args.disturbance_seed,
         replan_s=args.replan,
+        backdrop=args.backdrop,
+        colour_fit=args.colours,
     )
     layouts = planner = None
+    if args.backdrop and args.randomize:
+        raise SystemExit('a scanned backdrop is the one fixed table: it is not drawn on --randomize layouts')
     if args.randomize:
         layouts, planner = _sampler(args), load_policy('handoff_demonstrator')
     elif args.layouts is not None:
@@ -151,7 +155,11 @@ def generate(args):
         visual_mode=args.visual_mode,
         workcell=args.workcell,
         grippers='driven',
+        backdrop=args.backdrop,
+        colour_fit=args.colours,
     )
+    if args.backdrop and getattr(args, 'randomize', None):
+        raise SystemExit('a scanned backdrop is the one fixed table: it is not drawn on --randomize layouts')
     out = Path(args.out) if args.out else ROOT / 'build/generated' / time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())
     appearance = (
         None
@@ -299,6 +307,10 @@ def parser():
         help="each joint's inertia, friction and damping x U[1-s, 1+s] per trial, unknown to the receiver",
     )
     r.add_argument('--vary-look', action='store_true', help="vary each trial's lights, colours and camera places")
+    r.add_argument('--backdrop', help='a splat of the real room (real2sim), drawn behind the robot, cube and box')
+    r.add_argument(
+        '--colours', help="with --backdrop: each camera's colour fit (python -m robot_platform.real2sim colours)"
+    )
     r.add_argument('--disturbance-seed', type=int, default=0, help='seed for the per-trial disturbances (default 0)')
     r.add_argument(
         '--grippers',
@@ -342,6 +354,10 @@ def parser():
     )
     n.add_argument('--camera-turn', type=float, default=2.0, help='cameras turn up to this far, degrees (default 2)')
     n.add_argument('--same-look', action='store_true', help="keep the scene's own lights, colours and camera places")
+    n.add_argument('--backdrop', help='a splat of the real room (real2sim), drawn behind the robot, cube and box')
+    n.add_argument(
+        '--colours', help="with --backdrop: each camera's colour fit (python -m robot_platform.real2sim colours)"
+    )
     n.add_argument(
         '--randomize',
         metavar='FILE',

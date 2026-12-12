@@ -697,3 +697,31 @@ def test_a_damaged_recording_is_listed_and_breaks_nothing(store):
     path.write_bytes(path.read_bytes()[:200])
     (item,) = Report(store).project('handoff')['demonstrations']['items']
     assert item['frames'] == 0 and not item['video'] and not item['reviewable']
+
+
+def test_a_robot_project_mixes_in_simulated_demonstrations_for_the_share_asked(store):
+    sim = store.create('sim')
+    for _ in range(9):
+        record(store, 'sim')
+    with pytest.raises(StoreError, match='robot project mixes'):
+        store.create('also-sim', co_train='sim', sim_share=0.5)
+    with pytest.raises(StoreError, match='at most 0.95'):
+        store.create('too-much', source='robot', co_train='sim', sim_share=0.99)
+    project = store.create('real', source='robot', co_train='sim', sim_share=0.5)
+    assert project['co_train'] == {'project': 'sim', 'share': 0.5} and sim['source'] == 'simulation'
+    real = {'data_source': 'real'}
+    for _ in range(3):
+        path = record(store, 'real', 'live-20261210T120000Z', metadata=real, authority='human')
+        with (path.parent.parent / 'reviews.jsonl').open('a', encoding='utf-8') as handle:
+            handle.write(json.dumps({'episode': path.stem, 'verdict': 'keep'}) + '\n')
+    job = Doing(store, project, does=lambda command: made_dataset(store, project, 'real') and None)
+    steps.dataset(job)
+    exported = job.ran[0]
+    evidence = Path(exported[exported.index('--evidence') + 1])
+    linked = sorted(path.parent.parent.name for path in evidence.glob('*/episodes/*.hdf5'))
+    assert linked == ['20261210T000000Z-w0'] * 3 + ['live-20261210T120000Z'] * 3
+    assert '--include-unreviewed' in exported and '--hold-out' not in exported
+    checked = json.loads((store.datasets('real')[-1] / 'meta/minerva_checked.json').read_text())
+    assert checked['co_train'] == {'project': 'sim', 'share': 0.5, 'real': 3, 'simulated': 3}
+    steps.dataset(job)
+    assert len(job.ran) == 2  # The same recordings: nothing new is made.

@@ -131,10 +131,38 @@ def sources(dataset):
     return {row['source'] for row in meta.get('episodes', [])} | {row['source'] for row in meta.get('held_out', [])}
 
 
+def chosen(store, project):
+    """The recordings a project's dataset is made from: its own usable ones and, when it mixes in simulation
+    (`co_train`), an even pick of that project's, as many as make its share of the whole."""
+    own = store.usable(project)
+    mix = project.get('co_train')
+    if not mix or not own:
+        return own
+    others = store.usable(store.project(mix['project']))
+    count = min(len(others), round(mix['share'] / (1 - mix['share']) * len(own)))
+    return own + [others[int(i * len(others) / count)] for i in range(count)]
+
+
+def mixed_evidence(store, project, out, recordings):
+    """A folder of the chosen recordings, each a link to the file it is (its session's name kept), for the exporter
+    to read as one evidence folder."""
+    import os
+
+    folder = store.data / 'mixes' / out.name
+    for path in recordings:
+        target = folder / path.parent.parent.name / 'episodes' / path.name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.link(path, target)
+        except OSError:  # Another drive, or a file system without links.
+            shutil.copy2(path, target)
+    return folder
+
+
 def up_to_date(store, project):
     """The project's newest dataset, if it was made from just the recordings training would use now; else None."""
     datasets = store.datasets(project['name'])
-    wanted = {f'{path.parent.parent.name}/{path.stem}' for path in store.usable(project)}
+    wanted = {f'{path.parent.parent.name}/{path.stem}' for path in chosen(store, project)}
     if not datasets or not wanted:
         return None
     meta = read_json(datasets[-1] / 'meta/minerva_checked.json') or {}
@@ -144,7 +172,7 @@ def up_to_date(store, project):
 
 def dataset(job):
     store, project = job.store, job.project
-    usable = store.usable(project)
+    usable = chosen(store, project)
     if not usable:
         raise StepFailed(
             'There are no demonstrations yet'
@@ -158,12 +186,15 @@ def dataset(job):
     room(store, 0.01 * len(usable) + 1, f'a dataset of {len(usable)} demonstrations')
     out = store.new_dataset(project['name'])
     out.parent.mkdir(parents=True, exist_ok=True)
+    mix = project.get('co_train')
     evidence = store.recordings(project['name'])
+    if mix:  # Only the chosen recordings are linked there: every one of them is used.
+        evidence = mixed_evidence(store, project, out, usable)
     command = [store.python, '-m', 'robot_platform.data.lerobot_export', '--evidence', evidence, '--out', out]
     command += ['--repo-id', f'minerva/{out.name}', '--joints', JOINTS, '--task', project['task']]
-    if project['source'] == 'simulation':
+    if project['source'] == 'simulation' or mix:
         command += ['--include-unreviewed']
-    elif len(usable) >= HOLD_OUT:
+    if project['source'] == 'robot' and len(usable) >= HOLD_OUT:
         command += ['--hold-out', HOLD_OUT]
 
     def line(text):
@@ -181,9 +212,15 @@ def dataset(job):
         job.run(store.python, checker, out, evidence / session / 'episodes' / f'{episode}.hdf5', cwd=ROOT)
     except BaseException:
         shutil.rmtree(out, ignore_errors=True)  # Half a dataset is nothing: the next try starts afresh.
+        if mix:
+            shutil.rmtree(evidence, ignore_errors=True)
         raise
     asked = sorted(f'{path.parent.parent.name}/{path.stem}' for path in usable)
-    write_json(out / 'meta/minerva_checked.json', {'checked': iso(), 'asked': asked})
+    checked = {'checked': iso(), 'asked': asked}
+    if mix:
+        own = len(store.usable(project))
+        checked['co_train'] = dict(mix, real=own, simulated=len(usable) - own)
+    write_json(out / 'meta/minerva_checked.json', checked)
 
 
 # -- training ------------------------------------------------------------------------------------------------------

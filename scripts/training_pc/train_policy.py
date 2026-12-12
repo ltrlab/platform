@@ -89,12 +89,17 @@ def new(store, args):
         wanted=args.wanted,
         learn_from=args.learn_from,
         table='fixed' if args.fixed_table else None,
+        co_train=args.co_train,
+        sim_share=args.sim_share if args.co_train else None,
     )
     origin = 'the robot' if project['source'] == 'robot' else 'simulation'
     table = ', on the one fixed table' if project['table'] == 'fixed' else ''
     print(f'{project["name"]}: {project["title"]}, about {project["wanted"]} demonstrations from {origin}{table}')
     if project['learn_from']:
         print(f'Its training starts from the policy {project["learn_from"]} learned.')
+    if project.get('co_train'):
+        mix = project['co_train']
+        print(f"Its dataset mixes in {mix['project']}'s simulated demonstrations, {mix['share']:.0%} of the whole.")
 
 
 def step(store, args):
@@ -187,6 +192,17 @@ def parse(argv=None):
         '--fixed-table',
         action='store_true',
         help='record and score on the one measured table, the cube in a few places (from the robot: always)',
+    )
+    each.add_argument(
+        '--co-train',
+        metavar='PROJECT',
+        help="with --robot: mix that simulation project's demonstrations into the dataset (docs/simulation/REAL2SIM.md)",
+    )
+    each.add_argument(
+        '--sim-share',
+        type=float,
+        default=0.5,
+        help='with --co-train: the simulated share of the demonstrations (default 0.5)',
     )
     for name, text in (
         ('record', 'make demonstrations in simulation'),
