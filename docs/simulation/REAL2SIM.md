@@ -135,6 +135,20 @@ In the simulator the splat draws the room, the table top included; MuJoCo draws 
 table, floor and table tags in the physics but out of the pictures. Each pixel shows whichever is nearer. The renderer
 is 3D Gaussian Splatting's, in 16-pixel tiles, on numpy or on the GPU through torch; colour is the zeroth harmonic.
 
+**To look round it in The Kitchen**, export it as a compact `.splat` and add it to the lab as a room scan:
+
+```powershell
+python -m robot_platform.real2sim export room-raw.ply --out room.splat
+```
+
+writes the most visible Gaussians first, 32 bytes each, up to 44 MB (`--max-mb`; The Kitchen keeps a scan of at most
+45 MB). An unplaced scan is moved so that its floor is at z = 0 and its middle over the origin; a placed one keeps the
+tags' rectangle. Then, in The Kitchen: Labs, the lab, **Add a room scan**, the `.splat` as its file, and where its
+origin is in the lab (x, y and a turn about z). The 3D lab draws it as the room, in its VR view too, and **Room scan**
+switches back to the room as drawn (The Kitchen's docs/LAB-3D.md). Helm's headset draws the same format. The first
+real scan's 2.0 million Gaussians cut to 1.4 million (44 MB) scored 22.4 dB on the four held-out views, against 22.7
+for the whole splat.
+
 ```powershell
 python -m robot_platform.real2sim colours <recordings...> --backdrop room.ply --out colours.json
 python -m robot_platform.evaluation run --policy <policy> --workcell <file> --backdrop room.ply --colours colours.json

@@ -9,6 +9,7 @@
   train SCENE MAP.ply                   the splat, trained on this PC's WSL (gsplat) or here on Linux
   views MAP.ply SCENE --out VIEWS.png   the splat from frames it did not train on, beside the phone's pictures
   clean MAP.ply --out ROOM.ply          the splat without the robot and the air over the table
+  export MAP.ply --out SCAN.splat       a compact .splat for a viewer: The Kitchen's 3D lab, Helm's headset
   preview ROOM.ply --out PREVIEW.png    the three cameras with the scanned room behind the robot
   replay RECORDING... --out DIR         the real demonstrations played open-loop in the simulator
   colours RECORDING... --backdrop ROOM.ply --out COLOURS.json   each camera's colours fitted to the real ones
@@ -197,6 +198,18 @@ def clean(args):
     return 0
 
 
+def export(args):
+    from .export import export as write
+
+    report = write(args.map, args.out, max_mb=args.max_mb, keep_origin=True if args.keep_origin else None)
+    floor = report['floor_z_m']
+    print(
+        f'{args.out}: {report["gaussians"]:,} of {report["of"]:,} Gaussians, {report["bytes"] / 1e6:.1f} MB'
+        + (f'; the floor (z {floor:+.3f} m) moved to z = 0 and the middle over the origin' if floor is not None else '')
+    )
+    return 0
+
+
 def views(args):
     from PIL import Image
 
@@ -333,6 +346,12 @@ def parser():
     vw.add_argument('--count', type=int, default=4, help='frames drawn, at most')
     vw.add_argument('--width', type=int, default=480, help='drawn about this wide')
     vw.add_argument('--backend', default='auto', choices=('auto', 'numpy', 'torch'))
+
+    ex = add('export', export, "a compact .splat for a viewer (The Kitchen's 3D lab, Helm's headset)")
+    ex.add_argument('map')
+    ex.add_argument('--out', required=True)
+    ex.add_argument('--max-mb', type=float, default=44.0, help='at most this big (the Kitchen keeps 45 MB a scan)')
+    ex.add_argument('--keep-origin', action='store_true', help="an unplaced scan too stays in the phone's frame")
 
     cl = add('clean', clean, 'the splat without the robot and the air over the table')
     cl.add_argument('map')

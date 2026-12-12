@@ -1,6 +1,7 @@
 """The real-to-sim steps as commands (python -m robot_platform.real2sim), and the evaluator drawing a scanned room."""
 
 import json
+import math
 from pathlib import Path
 import shutil
 import sys
@@ -158,3 +159,41 @@ def test_a_splat_is_drawn_from_frames_it_did_not_train_on_and_an_unplaced_one_is
     room.with_suffix('.json').write_text(json.dumps({'world': 'phone'}))
     with pytest.raises(SystemExit, match='not placed'):
         main(['clean', str(room), '--out', str(tmp_path / 'clean.ply')])
+
+
+def test_a_splat_is_exported_compact_for_a_viewer_its_floor_at_zero_and_cut_to_a_size(tmp_path, capsys):
+    from robot_platform.real2sim import export as e
+
+    # An unplaced room: a floor of Gaussians 0.93 m under the phone's origin, centred at (3, -2), and a wall over it.
+    xs, ys = np.meshgrid(np.linspace(1, 5, 40), np.linspace(-4, 0, 40))
+    floor = np.stack([xs.ravel(), ys.ravel(), np.full(xs.size, -0.93)], 1)
+    wall = np.stack([np.full(400, 1.0), np.linspace(-4, 0, 400), np.linspace(-0.9, 1.5, 400)], 1)
+    points = np.concatenate([floor, wall])
+    names = ['x', 'y', 'z', 'f_dc_0', 'f_dc_1', 'f_dc_2', 'opacity'] + [f'scale_{i}' for i in range(3)]
+    data = np.zeros(len(points), dtype=[(n, '<f4') for n in names + [f'rot_{i}' for i in range(4)]])
+    data['x'], data['y'], data['z'] = points.T
+    data['opacity'] = 3.0
+    data['scale_0'] = data['scale_1'] = math.log(0.03)
+    data['scale_2'] = math.log(0.005)
+    data['scale_0'][: len(floor) // 2] = math.log(0.06)  # Half the floor bigger: the most visible, kept first.
+    data['rot_0'] = 1.0
+    room = tmp_path / 'room.ply'
+    s.write_ply(room, data)
+    room.with_suffix('.json').write_text(json.dumps({'world': 'phone'}))
+    out = tmp_path / 'room.splat'
+    limit = 1000
+    assert main(['export', str(room), '--out', str(out), '--max-mb', str(limit * e.SPLAT_BYTES / 1e6)]) == 0
+    records = e.read_splat(out.read_bytes())
+    report = json.loads(out.with_suffix('.json').read_text())
+    assert len(records) == limit == report['gaussians'] and report['of'] == len(points)
+    assert report['floor_z_m'] == pytest.approx(-0.93, abs=0.02) and report['world'] == 'phone'
+    kept_floor = records[np.abs(records['mean'][:, 2]) < 0.02]
+    assert len(kept_floor) > 0.5 * limit  # The floor is at z = 0 now, its middle near the origin.
+    assert np.abs(np.median(records['mean'][:, :2], axis=0)).max() < 0.5
+    assert np.all(records['scale'][:800, 0] == pytest.approx(0.06))  # The biggest first.
+    assert np.all(records['rot'][:, 0] == 255) and np.all(records['rgba'][:, 3] == round(255 / (1 + math.exp(-3))))
+    # A placed map keeps its frame.
+    room.with_suffix('.json').write_text(json.dumps({'world': 'rectangle'}))
+    assert main(['export', str(room), '--out', str(out)]) == 0
+    assert json.loads(out.with_suffix('.json').read_text())['moved_by_m'] == [0.0, 0.0, 0.0]
+    assert e.read_splat(out.read_bytes())['mean'][:, 2].min() == pytest.approx(-0.93)
