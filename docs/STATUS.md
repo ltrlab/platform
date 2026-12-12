@@ -58,8 +58,9 @@ These pass the offline gate and are not in the running release.
 - **No policy does the handoff reliably yet, and none has run on the robot.** One command on the training PC records,
   trains, packages and scores a policy in simulation, and The Kitchen's Policies page shows how it is going
   ([scripts/training_pc](../scripts/training_pc/README.md)). The first one (2026-12-11, 100 simulated demonstrations)
-  won none of 10 tries as Helm then ran it, and 4 of the same 10 following each answer for 1 s in place of 0.2; a
-  second is in training. [RL from the demonstrations](data/RL.md) is paused: no gain yet. The path from the robot's
+  won none of 10 tries as Helm then ran it, and 4 of the same 10 following each answer for 1 s in place of 0.2. The
+  second (300 demonstrations) won 7 of 20 on new tables; 10 of its losses touched the table on the way down. A third,
+  on the one fixed table, is in training. [RL from the demonstrations](data/RL.md) is paused: no gain yet. The path from the robot's
   recordings to a policy on the robot is written and tested offline, and has never met the robot
   ([LIVE_POLICY_RUN.md](operator/LIVE_POLICY_RUN.md)). It is next: one fixed table, about 100 demonstrations, then
   rounds of corrections, the order others have shown works.
