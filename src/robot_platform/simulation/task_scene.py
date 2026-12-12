@@ -723,13 +723,17 @@ class MinervaTaskScene:
         workcell=None,
         grippers=None,
         neck=None,
+        backdrop=None,
     ):
         """`grippers` ({left_gripper: {inertia, friction, viscous, max_effort, source}, right_gripper: ...}) makes
         the grippers driven: their jaws move under the drive's MIT law (step_driven) and stall on what they hold.
         Without it every robot body, the jaws included, is posed kinematically (update).
 
         `neck` (simulation.neck.neck_spec) draws the neck and puts the head camera on it, posed by set_head from the
-        neck's angles; without it the head camera is the workcell's, fixed, and the scene is as before."""
+        neck's angles; without it the head camera is the workcell's, fixed, and the scene is as before.
+
+        `backdrop` (real2sim.backdrop.Backdrop, or a splat map's path) draws the scanned room behind the robot, cube
+        and box in every camera; the table, floor and table tags then collide but are not drawn."""
         import mujoco
 
         if tuple(int(x) for x in mujoco.__version__.split('.')[:2]) < (3, 15):
@@ -875,6 +879,21 @@ class MinervaTaskScene:
             for side in self._drives
         }
         self._renderer = None
+        if backdrop is not None and not hasattr(backdrop, 'draw'):
+            from robot_platform.real2sim.backdrop import Backdrop
+
+            backdrop = Backdrop(backdrop, self.workcell)
+        self.backdrop = backdrop
+        flat_tags = {t[0] for t in (self.workcell.fiducials or {}).get('tags', ()) if t[5] == 0.0}
+        self._scanned_hidden = np.array(
+            [
+                g
+                for g, n in enumerate(self._geom_names)
+                if (n or '').startswith(('task/floor', 'task/table', 'task/leg/'))
+                or any((n or '').startswith(f'task/fiducial/{t}/') for t in flat_tags)
+            ],
+            dtype=int,
+        )
         self._q = None
         self._cube_start = None  # Where reset() puts the cube, once told: else the workcell's start.
         self.seed = int(seed)
@@ -961,6 +980,7 @@ class MinervaTaskScene:
                 key: value if isinstance(value, float) else list(value) for key, value in scene_look(workcell).items()
             },
             'room_backdrop': room.provenance(),
+            **({'scanned_backdrop': self.backdrop.describe()} if self.backdrop is not None else {}),
             'render_shadows': False,
             'render_reflections': False,
             'offscreen_msaa': 0,
@@ -1757,9 +1777,37 @@ class MinervaTaskScene:
         data = self.data if data is None else data
         images = {}
         for name in camera_roles:
-            self._view(name, data)
-            images[name] = self._renderer.render().copy()
+            if self.backdrop is None:
+                self._view(name, data)
+                images[name] = self._renderer.render().copy()
+            else:
+                images[name] = self._render_scanned(name, data)
         return images, {name: float(data.time) for name in camera_roles}
+
+    def _render_scanned(self, name, data):
+        """Camera `name`'s picture with the scanned room behind MuJoCo's robot, cube and box (real2sim.backdrop):
+        MuJoCo draws without the table, floor and table tags (alpha 0 leaves a geom out of a picture, not out of the
+        physics), its depth decides which of the two each pixel shows."""
+        from robot_platform.real2sim.backdrop import camera_pinhole
+
+        hidden = self._scanned_hidden
+        rgba, material = self.model.geom_rgba[hidden].copy(), self.model.geom_matid[hidden].copy()
+        self.model.geom_rgba[hidden, 3] = 0.0
+        self.model.geom_matid[hidden] = -1
+        try:
+            self._view(name, data)
+            image = self._renderer.render().copy()
+            self._renderer.enable_depth_rendering()
+            try:
+                depth = self._renderer.render().copy()
+            finally:
+                self._renderer.disable_depth_rendering()
+        finally:
+            self.model.geom_rgba[hidden] = rgba
+            self.model.geom_matid[hidden] = material
+        depth[depth >= self.model.vis.map.zfar * self.model.stat.extent * 0.999] = 0.0
+        k, pose = camera_pinhole(self.model, data, name, self.width, self.height)
+        return self.backdrop.draw(name, pose, k, image, depth)
 
     def render_depth(self, name='head', *, data=None):
         """What camera `name` sees as render() draws it, as depth: metres along its optical axis (HxW float32), 0
