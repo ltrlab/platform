@@ -158,6 +158,20 @@ name, so a dataset's provenance says which is which. Published gains from mixing
 10 to 50 demonstrations, about none at 150), and no ACT result at about 100 is published: keep the real-only policy as
 the baseline, and try more than one share.
 
+## Rehearse without a phone
+
+```powershell
+python scripts/real2sim/rehearse_capture.py <capture>
+python -m robot_platform.real2sim import <capture> --out <scene>
+```
+
+renders the simulated workcell from a phone's path around the table and writes it as Stray Scanner would, its phone
+world turned, moved and 1.2 % out of scale, with the truth beside it (`truth.json`). On 2026-12-12 (120 frames, the
+real tag detector): placed on all six tags at 0.5 mm RMS, the phone's scale found as 1.0120, within 0.6 mm of the truth;
+`check` read the table's centre within 0.2 mm, its size within 0.5 mm, the floor 4 mm off, and the robot's place
+relative to the tags within 0.4 mm and 0.13 degrees. A real phone adds what a renderer does not: blur, drift, LiDAR
+on black.
+
 ## What is not verified
 
 - A real iPhone capture through `import`: the format and the camera axes come from Stray Scanner's documentation and
