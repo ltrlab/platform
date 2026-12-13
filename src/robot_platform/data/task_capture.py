@@ -23,7 +23,7 @@ import numpy as np
 from robot_platform.data.roster import ARM_AXES, AXES, FORMAT_VERSION, HEAD_AXES, HEAD_JOINTS, HEAD_POSE_WIDTH  # noqa: F401
 
 CAMERAS = ('left_wrist', 'right_wrist', 'head')
-AUTHORITY = {'human', 'policy', 'correction', 'scripted_fixture'}
+AUTHORITY = {'human', 'policy', 'correction', 'agent', 'scripted_fixture'}
 
 
 def _json(value):
@@ -163,7 +163,7 @@ class TaskEpisodeWriter:
         if self._error:
             raise RuntimeError(self._error)
         if authority not in AUTHORITY:
-            raise ValueError('authority must be human, policy or correction')
+            raise ValueError('authority must be human, policy, correction or agent')
         if authority == 'scripted_fixture' and (
             self.metadata['data_source'] != 'simulation' or self.metadata.get('collection_mode') != 'scripted_fixture'
         ):

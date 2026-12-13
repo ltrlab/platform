@@ -48,11 +48,12 @@ CYCLE_HISTORY = 100
 KEYS = frozenset('IETHXO')  # O: take over from the policy, or hand back to it (policy corrections).
 STILL_PENDING = 'Taking a still: resume once it is saved'  # The page says the same (static/teleop_mode.js).
 ENGAGED = ('ENGAGING', 'TELEOP')
-SOURCE_KINDS = ('episode', 'policy', 'headset')
+SOURCE_KINDS = ('episode', 'policy', 'headset', 'agent')
 OPENING = {
     'episode': 'reading the episode',
     'policy': 'loading the policy',
     'headset': "starting the headset's grab and drag",
+    'agent': "opening the agent's input",
 }
 REPLAY_SETTLE_S = 0.5  # After a replay's last frame, the arms follow it this long before the loop holds.
 HELD = ('stopping', 'stopped')  # Receiver states in which it brakes or holds the arm itself.
@@ -438,10 +439,14 @@ class TeleopCore:
             spec = self.source_spec
             if not isinstance(spec, dict) or spec.get('kind') not in SOURCE_KINDS:
                 raise ValueError(
-                    'The loop follows the leaders, replays an episode, runs a policy or follows the headset'
+                    'The loop follows the leaders, replays an episode, runs a policy, or follows the headset or an agent'
                 )
             if spec['kind'] == 'headset':
                 from robot_platform.teleop.headset_source import validate_request
+
+                self.source_spec = validate_request(spec)
+            elif spec['kind'] == 'agent':
+                from robot_platform.teleop.agent_source import validate_request
 
                 self.source_spec = validate_request(spec)
             elif spec['kind'] == 'episode':
@@ -952,6 +957,7 @@ class TeleopCore:
         budget = self.profile['receiver'].get('compute_budget_s')
         # Model joints outside this receiver (the other arm, if one is live) stay at the reference pose.
         fixed = {name: pose[name] for name in pose if name not in derived['joint_map']}
+        self._fixed_pose = fixed
         if self.collision_mode == 'disabled':
             compiler = None
         elif self.collision_mode == 'advisory':
@@ -1094,6 +1100,11 @@ class TeleopCore:
                     ' Take over (O or pedal B): the arms hold, then Resume aligns them to your leaders; '
                     'O or B again hands back to the policy the same way.'
                 )
+        elif self._source_kind == 'agent':
+            self.message += (
+                ' AGENT: an AI agent drives the arms through Helm (its MCP endpoint) once you Enable (E). It may '
+                'Engage, move, Hold and Return; Hold (T), Return (X), Disable (H) and the foot switch stay yours.'
+            )
         elif self._source_kind == 'headset':
             self.message += (
                 ' HEADSET: Engage (T) raises a hanging arm to its ready pose at the alignment speed and '
@@ -1137,7 +1148,12 @@ class TeleopCore:
     def _open_source(self, names):
         """The episode to replay, for this receiver's joints: on the robot from ~/minerva/evidence, on this PC from
         Helm's --episodes directory (the bundle's root). Replay's own name check finds the file. Or the policy,
-        once its worker has loaded it."""
+        once its worker has loaded it. Or the agent's input."""
+        if self._source_kind == 'agent':
+            from robot_platform.teleop.agent_source import AgentSource
+
+            self._event('agent')
+            return AgentSource(names, self.derived['report'])
         if self._source_kind == 'headset':
             from robot_platform.teleop.headset_source import HeadsetSource
 
@@ -1550,6 +1566,13 @@ class TeleopCore:
             raise ValueError(
                 'A policy rollout is recorded on the robot only: this capture would label its frames human'
             )
+        if (
+            action == 'start_record'
+            and self._source_kind == 'agent'
+            and self.task_capture is not None
+            and not getattr(self.task_capture, 'labels', False)
+        ):
+            raise ValueError("This capture would label the agent's frames human: it cannot record an agent session")
         if self.recording_fault:
             raise ValueError('Recording failed; stop this session before starting another episode')
         if self.task_capture is None:
@@ -1576,12 +1599,15 @@ class TeleopCore:
 
     def _capture_label(self):
         """Who drives the frames the capture records now (data.task_capture's authority) and the lifecycle state: in a
-        policy session the policy's frames, or a correction while the operator's leaders drive; otherwise human. The
+        policy session the policy's frames, or a correction while the operator's leaders drive; in an agent session the
+        agent's; otherwise human. The
         state lets the export leave out the holds and the alignments between drivers."""
         state = self.session.lifecycle.state if getattr(self, 'session', None) is not None else None
         authority = (
             'human'
             if self._source_kind is None
+            else 'agent'
+            if self._source_kind == 'agent'
             else 'correction'
             if getattr(self, 'driver', None) == 'leaders'
             else 'policy'
@@ -1859,6 +1885,18 @@ class TeleopCore:
             if source.hold_wanted(previous) and action is None:
                 action = 'disengage'
                 notice = 'Held from the headset (B/Y). Engage (T) follows again from where the arms are.'
+        elif key != 'H' and not self.recording_fault and source is not None and self._source_kind == 'agent':
+            target = self._agent_exchange(previous, self.clock())
+            self.input_error = None if target is not None or previous not in ENGAGED else 'No reading yet: holding'
+            self.last_target = target  # The joint rows show the agent's target where a leader's would be.
+            wanted = source.action_wanted(previous)
+            if wanted is not None and action is None:
+                action = wanted
+                notice = (
+                    'Engaged by the agent: it drives the arms. Hold (T), Return (X) and Disable (H) stay yours.'
+                    if wanted == 'engage'
+                    else 'Held by the agent. Engage (T) follows it again from where the arms are.'
+                )
         elif key != 'H' and not self.recording_fault and source is not None and self._source_kind == 'episode':
             if action == 'engage' and source.finished:
                 source.rewind()  # Engage after the end replays from the start, aligning back to it first.
@@ -2472,6 +2510,7 @@ class TeleopCore:
             'replay': self._replay_view(),
             'policy': self._policy_view(),
             'headset': self._headset_view(),
+            'agent': self._agent_view(),
             'head': self._head_status(),
             'scheduling': self.scheduling,
             'cycle_ms': None,
@@ -2563,6 +2602,62 @@ class TeleopCore:
         if seed is not None:
             self.vr_worker.seed(*seed)
         return target
+
+    def _measured(self):
+        """The receiver's last measured motor positions ({motor: rad})."""
+        last = self.harness.last or {}
+        names = (last.get('status') or {}).get('joint_names') or [j['name'] for j in self.derived['config']['joints']]
+        return {name: row['position'] for name, row in zip(names, last.get('feedback') or [])}
+
+    def _agent_exchange(self, state, now):
+        """This cycle's target from the agent's moves, and its look handed to the head."""
+        source = self.source
+        target = source.target(state, now, self._measured())
+        look = source.look_due(now)
+        if look is not None:
+            self.head_pose(*look)
+        return target
+
+    def _agent_view(self):
+        """An agent session's moves, targets and readings (helm.agent reads them)."""
+        if self._source_kind != 'agent':
+            return None
+        if getattr(self, 'source', None) is None:
+            return dict(loading=True)
+        return self.source.snapshot(self.clock(), self._measured())
+
+    def agent_command(self, request):
+        """An agent's request from Helm (helm.agent): 'setup' answers what Helm checks moves with; the rest go to the
+        agent's source (teleop.agent_source.AgentSource.command)."""
+        if self._source_kind != 'agent':
+            raise ValueError('This session is not an agent session: start one with the Agent input')
+        if self.phase != 'running' or getattr(self, 'source', None) is None or self.session is None:
+            raise ValueError('The agent session is still starting')
+        if self.fault:
+            raise ValueError(f'The session faulted: {self.fault}')
+        if isinstance(request, dict) and request.get('op') == 'setup':
+            return self._agent_setup()
+        return self.source.command(request, self.session.lifecycle.state, self.clock())
+
+    def _agent_setup(self):
+        """What Helm checks an agent's moves with: the model, the receiver's motors and their map to the model's
+        joints, the usable ranges and the agent's speeds, and the pose of the model joints outside this receiver."""
+        from robot_platform.teleop.agent_source import joint_speeds
+
+        names = list(self.source.names)
+        keys = ('motor', 'cad_joint', 'scale', 'offset', 'usable', 'opens', 'receiver_cap')
+        return {
+            'model': str(self._model_path),
+            'names': names,
+            'report': [{key: row.get(key) for key in keys} for row in self.derived['report']],
+            'joint_map': plain_copy(self.derived['joint_map']),
+            'cad_limits': {joint: list(bounds) for joint, bounds in self.derived['cad_limits'].items()},
+            'fixed': dict(getattr(self, '_fixed_pose', None) or {}),
+            'reference': {joint['name']: joint['zero_position'] for joint in self.derived['lifecycle']},
+            'speeds': joint_speeds(self.derived['report'], names),
+            'period_s': self.period_s,
+            'collision_mode': self.collision_mode,
+        }
 
     def _headset_view(self):
         """A headset session's arms: each one's grip, tracking, clamp and conditioning, from the worker."""
@@ -2880,6 +2975,15 @@ def run_loop(commands, views, core, *, silence_s=None):
                     core.head_pose(message[1], message[2])  # Latest only; no reply, no view change.
                 elif message[0] == 'hands':
                     core.headset_hands(message[1])  # Latest only; no reply, no view change.
+                elif message[0] == 'agent':
+                    view_changed = True
+                    _, request, payload = message
+                    try:
+                        if closing:
+                            raise ValueError('The session is shutting down')
+                        reply(request, None, core.agent_command(payload))
+                    except Exception as exc:
+                        reply(request, str(exc) or type(exc).__name__)
                 elif message[0] == 'head_look':
                     view_changed = True
                     _, request, payload = message
@@ -3413,17 +3517,23 @@ class TeleopSession:
             bundle['receiver'] = dict(self.receiver, motor_models=motor_models(self.helm.device, ROOT))
         return bundle
 
-    def start(self, *, confirm=False, replay=None, policy=None, headset=False):
+    def start(self, *, confirm=False, replay=None, policy=None, headset=False, agent=False):
         """Start a session. `replay` ({'episode': '<session>/<name>', 'speed': 0.25 | 0.5 | 1}): a recorded episode
         drives the arms in place of the leaders (live replay, teleop.episode_source); it is never recorded.
         `policy` ({'policy': spec}): a policy drives them (policy mode, teleop.policy_source); on the arms only a
         trained checkpoint or hold_still. `headset`: the operator's controllers drive them by grab and drag (Helm's
-        Headset input, teleop.headset_source); not recorded yet."""
+        Headset input, teleop.headset_source); not recorded yet. `agent`: an AI agent drives them through Helm's MCP
+        endpoint (helm.agent, teleop.agent_source) once the operator has enabled the motors; recorded, its frames
+        labelled agent."""
         source = None
-        if sum((replay is not None, policy is not None, headset is True)) > 1:
-            raise ValueError('A session replays an episode, runs a policy or follows the headset: one of them')
+        if sum((replay is not None, policy is not None, headset is True, agent is True)) > 1:
+            raise ValueError(
+                'A session replays an episode, runs a policy, or follows the headset or an agent: one of them'
+            )
         if headset is True:
             source = {'kind': 'headset'}
+        if agent is True:
+            source = {'kind': 'agent'}
         if replay is not None:
             from robot_platform.teleop.episode_source import validate_request
 
@@ -3441,7 +3551,9 @@ class TeleopSession:
             if self.active:
                 raise ValueError('Teleop is already running')
             if head and source is not None:
-                raise ValueError('A replay, a policy or the headset drives the arms: choose Left, Right or Both for it')
+                raise ValueError(
+                    'A replay, a policy, the headset or an agent drives the arms: choose Left, Right or Both for it'
+                )
             if self.simulation is not None and (self.target != 'pc' or self.receiver['mode'] != 'virtual'):
                 raise ValueError('Simulation mode needs the virtual receiver on this PC')
             if self._tuning_lock.locked():
@@ -3516,7 +3628,11 @@ class TeleopSession:
                     # correction; the cameras feed the policy beside the capture. In simulation the scene records it,
                     # labelled the same way. A headset session is not recorded yet.
                     if bundle.pop('task_capture', None) is not None:
-                        bundle['task_capture_unavailable'] = 'A headset session is not recorded yet'
+                        bundle['task_capture_unavailable'] = (
+                            'A headset session is not recorded yet'
+                            if source['kind'] == 'headset'
+                            else 'Recording needs both arms live: choose Live and Both, then start a session'
+                        )
                 cameras = self._policy_cameras(local) if source['kind'] == 'policy' else None
                 if cameras is not None:
                     bundle['policy_cameras'] = cameras
@@ -3566,9 +3682,12 @@ class TeleopSession:
                     evidence=self.link_evidence,
                     **(
                         {
-                            'name': {'episode': 'The replay', 'policy': 'The policy', 'headset': 'The headset'}[
-                                source['kind']
-                            ]
+                            'name': {
+                                'episode': 'The replay',
+                                'policy': 'The policy',
+                                'headset': 'The headset',
+                                'agent': 'The agent',
+                            }[source['kind']]
                         }
                         if source
                         else {}
@@ -3642,6 +3761,7 @@ class TeleopSession:
                 replay=pending,
                 policy=policy_view,
                 headset=dict(loading=True) if source == {'kind': 'headset'} else None,
+                agent=dict(loading=True) if source == {'kind': 'agent'} else None,
             )
             self._guide = None
             self._conn, self._views, self._worker = command_writer, view_reader, worker
@@ -3789,6 +3909,12 @@ class TeleopSession:
         if self.target == 'jetson' and self.core_factory is None:
             # The loop on the robot keeps no files; Helm saves the operator's edits here.
             save_route_edits(self.routes_path, self.profile, self.helm.asset_id, edits)
+
+    def agent(self, payload, timeout=5.0):
+        """An agent's request to the running agent session (helm.agent; TeleopCore.agent_command)."""
+        if self._view.get('phase') != 'running':
+            raise ValueError('No session is running: the operator starts an agent session in Helm (input Agent)')
+        return self._request('agent', payload, timeout=timeout)
 
     def head_look(self, payload, timeout=5.0):
         """Aim the simulated head for when no headset steers it ({'pan', 'tilt'} or {'home': True})."""

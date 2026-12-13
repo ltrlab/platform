@@ -324,6 +324,10 @@ recorded and faster than 1x is refused. See [live replay](LIVE_REPLAY.md).
 **Mode: Policy** runs a trained policy that drives the arms in a session with the leaders connected. Choose it in the policy card
 and press Start. See [policy mode](POLICY_MODE.md); it drives 14 axes, takes a policy's joints by name and refuses any other set.
 
+The **Agent** input hands the arms to an AI agent through Helm's MCP endpoint, after you Enable (E): it engages, moves
+in small checked steps, looks through the cameras and records, its frames labelled `agent`. Hold, Return, Disable and
+the foot switch stay yours. See [an AI agent at the controls](AGENT_MCP.md).
+
 ## Tune
 
 The Tune tab measures each joint's servo settings on the real arm, one arm at a time, attended, foot switch in reach. It uses

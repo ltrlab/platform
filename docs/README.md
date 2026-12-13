@@ -27,6 +27,7 @@ Do these in order for a new robot.
 - [Recording and task workflow](operator/HELM_TASK_WORKFLOW.md)
 - [Replay driving the arms](operator/LIVE_REPLAY.md)
 - [Policy mode](operator/POLICY_MODE.md)
+- [An AI agent at the controls (Helm's MCP endpoint)](operator/AGENT_MCP.md)
 - [From the robot's recordings to a policy on the robot](operator/LIVE_POLICY_RUN.md)
 - [The headset on a slow link](operator/REMOTE_HEADSET.md)
 - [Troubleshooting](operator/TROUBLESHOOTING.md)

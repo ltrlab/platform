@@ -85,11 +85,11 @@
         <button id="access-claim" type="button" hidden>Take control</button>
         <span id="net-pill" class="pill" role="status" hidden></span>
         <!-- The battery opens Settings → Power, where the UPS, the Jetson and the motors' supply are told in full. -->
-        <button id="ups-pill" class="pill" type="button" data-tone="muted" title="Reading Minerva's UPS"
-          ><span class="battery" aria-hidden="true"><span class="battery-fill"></span></span
+        <button id="ups-pill" class="pill" type="button" data-tone="muted" title="Reading Minerva's UPS">
+          <span class="battery" aria-hidden="true"><span class="battery-fill"></span></span
           ><svg class="bolt" viewBox="0 0 8 12" aria-hidden="true"><path d="M5 0 0 7h3l-1 5 6-8H4z" /></svg
-          ><span id="ups-text">…</span></button
-        >
+          ><span id="ups-text">…</span>
+        </button>
         <span id="mode-pill" class="pill" role="status">Robot mode</span>
         <span id="feed-pill" class="pill" role="status"
           ><span class="dot"></span><span id="feed-text">Not connected</span></span
@@ -544,6 +544,12 @@
               >
                 Headset
               </button>
+              <button
+                data-input="agent"
+                title="An AI agent drives the arms through Helm's MCP endpoint, after you Enable (E); recorded, its frames labelled agent"
+              >
+                Agent
+              </button>
             </div>
             <p class="choice-note" id="t-choice-note" hidden></p>
             <div class="teleop-status" id="t-status">
@@ -609,6 +615,22 @@
                 <div class="headset-arm" id="t-headset-right"><span>Right</span><b>—</b><small></small></div>
               </div>
               <p id="t-headset-status" class="muted" role="status"></p>
+            </section>
+            <section id="t-agent" class="policy-start headset-card" aria-labelledby="t-agent-title" hidden>
+              <div class="policy-start-head">
+                <span class="eyebrow">AGENT</span><b id="t-agent-title">An AI agent drives the arms</b>
+              </div>
+              <p class="muted">
+                An agent connects through Helm's MCP endpoint on this computer (over SSH with Minerva's key). Start the
+                session, then Idle (I) and Enable (E): the agent may then Engage, move the arms, grippers and head in
+                small checked steps, Hold, Return and record. Hold (T), Return (X), Disable (H) and the foot switch stay
+                yours. Its episodes are labelled agent: they are never exported as demonstrations.
+              </p>
+              <div class="headset-arms">
+                <div class="headset-arm" id="t-agent-link"><span>Agent</span><b>—</b><small></small></div>
+                <div class="headset-arm" id="t-agent-move"><span>Move</span><b>—</b><small></small></div>
+              </div>
+              <p id="t-agent-status" class="muted" role="status"></p>
             </section>
             <section class="task-workflow" aria-labelledby="task-title">
               <div class="eyebrow" id="task-mode">BIMANUAL DATA COLLECTION</div>
@@ -1083,8 +1105,8 @@
               <section id="settings-power" class="settings-group" hidden>
                 <h2>Power</h2>
                 <p class="muted">
-                  What runs Minerva and how it is: the UPS that keeps the Jetson up and shuts it down cleanly before
-                  its battery runs out, the Jetson itself, the arms' motor power as each drive reads it, and the head's
+                  What runs Minerva and how it is: the UPS that keeps the Jetson up and shuts it down cleanly before its
+                  battery runs out, the Jetson itself, the arms' motor power as each drive reads it, and the head's
                   servos. Every value is read, never guessed; one no reader has says where to read it.
                 </p>
                 <div class="power-cards">

@@ -144,6 +144,12 @@ def test_a_planned_episode_keeps_its_human_span_and_a_different_roster_is_refuse
     assert len(refused) == 1 and 'different joints' in refused[0][1]
 
 
+def test_an_episode_an_agent_drove_is_never_exported_as_a_demonstration(tmp_path):
+    name, path = record(tmp_path, steady(20), authority={i: 'agent' for i in range(20)})
+    with pytest.raises(export.ExportError, match='an agent drove this episode'):
+        export.plan_episode(path, 15)
+
+
 # A policy session at 15 Hz: the policy drives rows 0-44 (3 s); the operator takes over (hold 45-49, aligning to the
 # leaders 50-54) and corrects 55-84; hands back (hold 85-89, aligning to the policy 90-94); the policy drives 95-119.
 TAKEOVER = ['policy'] * 45 + ['correction'] * 40 + ['policy'] * 35

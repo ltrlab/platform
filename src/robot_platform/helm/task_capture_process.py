@@ -18,8 +18,9 @@ from .task_capture import paired_receiver_sample, validate_config
 
 
 # Who drove a frame (data.task_capture's authority, less the simulation's scripted fixture) and the loop's lifecycle
-# states a frame may carry: policy corrections record a policy session's frames as the policy's or as a correction.
-AUTHORITIES = ('human', 'policy', 'correction')
+# states a frame may carry: policy corrections record a policy session's frames as the policy's or as a correction, and
+# an agent session's (helm.agent) are the agent's.
+AUTHORITIES = ('human', 'policy', 'correction', 'agent')
 LIFECYCLE = ('DISABLED', 'IDLE', 'HOLD', 'ENGAGING', 'TELEOP', 'SHUTDOWN', 'FAULT')
 
 
@@ -130,7 +131,7 @@ def _sample(value):
     ):
         raise ValueError('capture sample command validity disagrees with receiver authority')
     if value.get('authority', 'human') not in AUTHORITIES:
-        raise ValueError('capture sample authority must be human, policy or correction')
+        raise ValueError('capture sample authority must be human, policy, correction or agent')
     if value.get('lifecycle') is not None and value['lifecycle'] not in LIFECYCLE:
         raise ValueError('capture sample lifecycle must be a teleop lifecycle state')
     return value

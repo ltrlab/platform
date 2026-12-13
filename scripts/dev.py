@@ -230,6 +230,9 @@ CORE = [
     'tests/contract/test_headset_mode.py',
     'tests/unit/test_arm_ik.py',
     'tests/unit/test_headset_source.py',
+    'tests/unit/test_agent_source.py',
+    'tests/unit/test_helm_agent.py',
+    'tests/contract/test_agent_mode.py',
     'tests/unit/test_vr_arms.py',
     'tests/unit/test_vr_worker.py',
 ]

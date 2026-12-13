@@ -15,9 +15,10 @@ export const STILL_PENDING = 'Taking a still: resume once it is saved';
 export const knownMode = (mode) => (MODES.includes(mode) ? mode : 'direct');
 
 // Teleop's input, its own switch beside the mode (docs/architecture/VR_ARM_TELEOP_PLAN.md): the GELLO leaders, or
-// the headset's controllers by grab and drag (helm/teleop.py's headset source). Direct and Calibrate take either; a
-// headset session is not recorded yet, so Direct with the headset only drives the arms.
-export const INPUTS = ['gello', 'headset'];
+// the headset's controllers by grab and drag (helm/teleop.py's headset source), or an AI agent through Helm's MCP
+// endpoint (helm/agent.py). Direct and Calibrate take any; a headset session is not recorded yet, so Direct with the
+// headset only drives the arms; an agent session records, its frames labelled agent.
+export const INPUTS = ['gello', 'headset', 'agent'];
 export const knownInput = (input) => (INPUTS.includes(input) ? input : 'gello');
 
 // The mode a session shows: a running policy session is Policy, whatever is chosen.
@@ -28,22 +29,24 @@ export function sessionMode(chosen, { policyMode = false } = {}) {
 // The input a session shows: a running session's own (a headset session reports its arms), else the choice.
 export function sessionInput(chosen, teleop) {
   const t = teleop || {};
-  if (['running', 'starting'].includes(t.phase)) return t.headset ? 'headset' : 'gello';
+  if (['running', 'starting'].includes(t.phase)) return t.headset ? 'headset' : t.agent ? 'agent' : 'gello';
   return knownInput(chosen);
 }
 
 // Teleop's cards for a mode. A running replay shows its own card; the head alone has no leaders and drives no arms.
 // The recording card shows in Direct and in Policy, which records the policy's stretches and the corrections. The
-// headset takes the leaders' place: its own card, no trigger feel, nothing recorded.
+// headset takes the leaders' place: its own card, no trigger feel, nothing recorded. So does an agent, which records.
 export function modeCards(mode, { replaying = false, policyMode = false, headOnly = false, input = 'gello' } = {}) {
   const driven = !replaying && !policyMode && !headOnly;
   const headset = driven && mode !== 'policy' && input === 'headset';
+  const agent = driven && mode !== 'policy' && input === 'agent';
   return {
     task: (driven && !headset && mode === 'direct') || (!replaying && !headOnly && mode === 'policy'),
     calibration: !replaying && !policyMode && mode === 'calibrate',
     policyStart: !replaying && !headOnly && mode === 'policy',
-    grip: driven && !headset,
+    grip: driven && !headset && !agent,
     headset,
+    agent,
   };
 }
 

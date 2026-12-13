@@ -143,7 +143,9 @@ def test_a_policy_session_carries_the_policy_and_on_the_robot_the_cameras_not_a_
         helm_stub(), TELEOP, runs=tmp_path, core_factory=lambda bundle: Core(bundle), capture_profile=CAPTURE
     )
     # A capture profile is there: a policy session off Live both arms still records nothing.
-    with pytest.raises(ValueError, match='replays an episode, runs a policy or follows the headset: one of them'):
+    with pytest.raises(
+        ValueError, match='replays an episode, runs a policy, or follows the headset or an agent: one of them'
+    ):
         session.start(replay={'episode': 's/e'}, policy={'policy': 'hold_still'})
     session.start(policy={'policy': 'hold_still'})
     try:

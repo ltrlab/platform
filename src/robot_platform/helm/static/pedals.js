@@ -42,7 +42,9 @@ export function presentation(state, fresh = true) {
       ? "the policy's first action"
       : t.headset
         ? 'the ready pose (a hanging arm rises) and the triggers'
-        : 'the leaders';
+        : t.agent
+          ? 'where the arms are (nothing moves)'
+          : 'the leaders';
   const states = {
     DISABLED: [
       'off',
@@ -82,7 +84,9 @@ export function presentation(state, fresh = true) {
             ]
           : t.headset
             ? ['teleop', 'Headset · following', 'A held grip drags its arm. B/Y or pedal B pauses in Hold.', 'teleop']
-            : ['teleop', 'Teleop · following', 'Following both leaders. B pauses in Hold.', 'teleop'],
+            : t.agent
+              ? ['teleop', 'Agent · driving', 'The agent drives the arms. Pedal B or T pauses in Hold.', 'teleop']
+              : ['teleop', 'Teleop · following', 'Following both leaders. B pauses in Hold.', 'teleop'],
     SHUTDOWN: [
       'shutdown',
       'Shutdown · returning',

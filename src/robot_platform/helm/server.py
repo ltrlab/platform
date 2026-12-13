@@ -169,6 +169,7 @@ def create_app(
     twin=None,
     joint_zero=None,
     restart=None,
+    agent=None,
 ):
     """`live`: keep the stopped reader running whenever Minerva is online and nothing else holds the motors
     (helm.live_view); sessions then take the motors from it instead of asking for Disconnect first.
@@ -191,7 +192,8 @@ def create_app(
     the 3D view and the headset's model draw through it. `joint_zero` (helm.joint_zero.JointZero): arm joints' motor
     zeros at the zero pose (Limits tab, Joint zero); while one waits for its power cycle nothing that moves the arms
     starts. `restart()`: stop Helm so its service starts it again, as Joint zero's Verify needs to load the arms' new
-    reference; None: the page says to restart it."""
+    reference; None: the page says to restart it. `agent` (helm.agent.AgentDesk): the MCP endpoint (/mcp) through which
+    an AI agent reads Minerva and drives an agent session; its own token, never the login."""
     from aiohttp import web
     from robot_platform.viewer.server import create_app as viewer_app, page_files
     from .live_view import LiveView
@@ -296,6 +298,8 @@ def create_app(
         async def gate(request, handler):
             """Logged-in devices only; changes only from the device in control, except stopping."""
             path = request.path
+            if path == '/mcp' and agent is not None:
+                return await handler(request)  # The agent's own token and loopback (helm.agent), not a login.
             if path in ('/login', '/api/helm/login') or (
                 request.method == 'GET' and path in LOGIN_FILES | {ROBOT_PLATE}
             ):
@@ -397,6 +401,7 @@ def create_app(
             dict(joint_zero.snapshot(), restarts=restart is not None) if joint_zero is not None else None
         )
         state['mode'] = 'simulation' if simulation_only else 'robot'
+        state['agent'] = agent.snapshot() if agent is not None else None
         task = (state['teleop'] or {}).get('task')
         if simulation_only and task is not None:
             task['display_phase'] = task_phase(task.get('task') or {})
@@ -881,10 +886,15 @@ def create_app(
         payload = await body(request)
         need_teleop()
         replay, policy, headset_input = payload.get('replay'), payload.get('policy'), payload.get('headset', False)
-        if type(headset_input) is not bool:
-            raise ValueError('headset is true or false')
-        if sum((replay is not None, policy is not None, headset_input)) > 1:
-            raise ValueError('A session replays an episode, runs a policy or follows the headset: one of them')
+        agent_input = payload.get('agent', False)
+        if type(headset_input) is not bool or type(agent_input) is not bool:
+            raise ValueError('headset and agent are true or false')
+        if sum((replay is not None, policy is not None, headset_input, agent_input)) > 1:
+            raise ValueError(
+                'A session replays an episode, runs a policy, or follows the headset or an agent: one of them'
+            )
+        if agent_input and agent is None:
+            raise ValueError('Helm was started without the agent endpoint (--agent-token)')
         if replay is not None:
             from robot_platform.teleop.episode_source import validate_request
             from .episodes import EpisodeError
@@ -918,8 +928,43 @@ def create_app(
                 **({'replay': replay} if replay is not None else {}),
                 **({'policy': policy} if policy is not None else {}),
                 **({'headset': True} if headset_input else {}),
+                **({'agent': True} if agent_input else {}),
             )
         return state_response()
+
+    async def agent_record(action):
+        """The agent's Record (helm.agent): the checks the page's Record passes."""
+        need_teleop()
+        if action == 'start_record':
+            power_ok()
+            if getattr(cameras, 'write_fault', None):
+                raise ValueError(cameras.write_fault)
+        await off_loop(lambda: teleop.task_action(action))
+
+    async def agent_start_session():
+        """Simulation only: the task scene, then an agent session, with the checks the page's Start passes."""
+        need_teleop()
+        if not simulation_only:
+            raise ValueError('On the robot the operator starts the agent session')
+        if not teleop.task_configured:
+            await off_loop(lambda: teleop.task_action('setup'))
+        power_ok()
+        if leaders is not None and leaders.running:
+            raise ValueError('Disconnect the leaders in the Leaders tab before starting a session')
+        not_checking()
+        if getattr(teleop, 'simulation', None) is None or teleop.target != 'pc' or teleop.receiver['mode'] != 'virtual':
+            raise ValueError('Simulation mode needs the virtual receiver on this PC')
+        async with camera_change:
+            await take_motors(arms=True)
+            teleop.start(agent=True)
+
+    if agent is not None:
+        agent.bind(
+            teleop=teleop,
+            camera_video=camera_video,
+            hooks={'record': agent_record, 'start_session': agent_start_session},
+            simulation=simulation_only,
+        )
 
     async def task_action(request):
         payload = await body(request)
@@ -1631,6 +1676,8 @@ def create_app(
     app.router.add_post('/api/helm/cameras/{role}', camera_set)
     app.router.add_get('/api/helm/cameras/{role}/frame', camera_frame)
     app.router.add_get('/api/helm/state', state)
+    if agent is not None:
+        app.router.add_route('*', '/mcp', agent.handle)
     app.router.add_get(ROBOT_PLATE, plate)
     if access is not None:
         app.router.add_get('/login', login_page)

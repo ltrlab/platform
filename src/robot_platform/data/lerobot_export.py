@@ -289,6 +289,9 @@ def plan_episode(path, fps, *, joints=None, pre_takeover_s=PRE_TAKEOVER_S, min_s
             stretch['rows'] = resample(episode['telem'], stretch['first'], stretch['last'], fps)
         rows = [int(row) for stretch in stretches for row in stretch['rows']]
         return dict(episode, path=path, stretches=stretches, exported_extras=complete_extras(episode, rows))
+    if episode['authority'] and set(episode['authority']) == {'agent'}:
+        # Helm's agent drove it (helm.agent): recorded for trying things, never a human demonstration.
+        raise ExportError(f'{path.name}: an agent drove this episode (Helm MCP); it is not a human demonstration')
     # The generator marks its rows authority 'policy' (evaluation.generate): the demonstrator's, not a policy session's.
     driver = 'policy' if episode['generated'] else 'human'
     first, last = usable_span(episode['action_valid'], episode['authority'], driver)

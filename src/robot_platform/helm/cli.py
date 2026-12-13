@@ -121,6 +121,13 @@ def main(argv=None):
         help="Serve the 3D view's meshes, converted on the build PC, from here instead of converting "
         'the CAD (Helm on Minerva: python -m robot_platform.ops.helm_robot meshes)',
     )
+    parser.add_argument(
+        '--agent-token',
+        type=Path,
+        help='Serve the MCP endpoint (/mcp, helm.agent) through which an AI agent reads Minerva and drives an agent '
+        'session: Helm writes a new token to this file at each start (its user only), and only a process on this '
+        'computer that shows it is answered',
+    )
     parser.add_argument('--tls-cert', type=Path, help='HTTPS certificate (PEM); with --tls-key')
     parser.add_argument('--tls-key', type=Path, help='HTTPS private key (PEM)')
     parser.add_argument('--port', type=int, default=8760)
@@ -406,6 +413,11 @@ def main(argv=None):
             restarting.set()
             stop.set()
 
+        agent = None
+        if args.agent_token is not None:
+            from .agent import AgentDesk
+
+            agent = AgentDesk(args.agent_token)
         app = create_app(
             session,
             link,
@@ -433,6 +445,7 @@ def main(argv=None):
             twin=twin,
             joint_zero=joint_zero,
             restart=restart if args.loopback_port is not None else None,
+            agent=agent,
         )
         if session.stale_lock_pid:
             print(f'Took over a calibration lock left by exited process {session.stale_lock_pid}.', flush=True)

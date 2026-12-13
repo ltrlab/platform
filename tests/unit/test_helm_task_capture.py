@@ -1023,6 +1023,24 @@ def test_a_labelled_sample_records_who_drove_the_frame_and_its_lifecycle_state()
     assert labelled['authority'] == 'correction' and labelled['task_state']['lifecycle'] == 'TELEOP'
     assert not {'authority', 'lifecycle'} & set(labelled['task_state']['capture'])
     assert plain['authority'] == 'human' and plain['task_state']['lifecycle'] is None  # A teleop session's frame.
+    # An agent session's frames (helm.agent) are the agent's: the capture process passes the label, and the episode
+    # keeps it.
+    from robot_platform.helm.task_capture_process import _sample
+
+    received = dict(
+        sample,
+        received_at=10.002,
+        receiver_ms=5.0,
+        clock_uncertainty_s=0.001,
+        receiver_feedback_ms=[5.0] * 14,
+        hardware_enabled=True,
+        receiver_state='executing',
+    )
+    assert _sample(dict(received, authority='agent'))['authority'] == 'agent'
+    with pytest.raises(ValueError, match='human, policy, correction or agent'):
+        _sample(dict(received, authority='robot'))
+    capture._append_frame(writer, dict(sample, authority='agent'), frames, HEAD)
+    assert writer.frames[-1]['authority'] == 'agent'
 
 
 def jpeg_camera(name, image, *, stamp=1000.0):

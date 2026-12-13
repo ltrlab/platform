@@ -55,6 +55,7 @@ import time
 ROOT = Path(__file__).resolve().parents[3]  # The release (or checkout) this module runs from.
 UNIT = 'minerva-helm.service'
 PORT = 8760
+AGENT_TOKEN = 'helm-agent-token'  # In ~/minerva: helm.agent's token, read by helm.agent_bridge.
 LOOPBACK_PORT = 8762  # Plain HTTP on this computer only: its own tools and SSH tunnels (the login still applies).
 PROFILE = 'config/devices/minerva-joint-calibration.json'
 TELEOP = 'minerva-teleop-direct-tuning.json'  # What the operator PC's Helm ran (config/devices).
@@ -572,6 +573,9 @@ def run(argv=None, host=None, *, release=ROOT, main=None):
         str(devices / args.teleop),
         '--capture-profile',
         str(devices / args.capture_profile),
+        # The MCP endpoint's token (helm.agent): for an agent run on Minerva over SSH; a new one each start.
+        '--agent-token',
+        str(p.base / AGENT_TOKEN),
     ]
     if not args.live:
         options.append('--no-live')

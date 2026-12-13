@@ -9,6 +9,7 @@ import { powerView } from './power.js';
 import { bridgeView, headsetLinks, networkView } from './network.js';
 import { headView, lookView, signedDegrees } from './head.js';
 import { taskView } from './task_view.js';
+import { agentView } from './agent_view.js';
 import { HeadsetMirror } from './headset_mirror.js';
 import { SimOverview } from './sim_overview.js';
 import { headSetupView } from './head_setup.js';
@@ -2470,7 +2471,8 @@ function renderTeleop(t) {
   const policyChosen = mode === 'policy' && !headOnly && !replaying;
   const calibrating = mode === 'calibrate' && !replaying;
   const headsetDrives = shown.headset,
-    by = headsetDrives ? 'the headset' : 'the leaders';
+    agentDrives = shown.agent,
+    by = headsetDrives ? 'the headset' : agentDrives ? 'the agent' : 'the leaders';
   $('t-title').textContent = replaying
     ? 'Replay an episode on the arms'
     : policyChosen
@@ -2494,21 +2496,25 @@ function renderTeleop(t) {
           (calibrating
             ? ' Pause (pedal B or T) where its camera sees the tags: a second later Helm takes a still.'
             : '')
-        : headsetDrives
-          ? 'Idle (I), then Enable (E) to hold, then Engage (T): an arm hanging at the reference rises to its ready pose ' +
-            '(forearm forward, gripper level, about 30 cm ahead) at the alignment speed, any other stays where it is, ' +
-            'and the grippers go to the triggers; then a held grip drags its arm. T or B/Y holds; Shutdown (X) returns ' +
-            'slowly to the reference; Disable (H) removes torque.' +
-            (calibrating
-              ? " Bring a camera over the table's tags and pause (B/Y, pedal B or T): a second later Helm takes " +
-                'a still of the camera chosen below.'
-              : '')
-          : calibrating
-            ? "Idle (I), then Enable (E) to hold, then Engage (T) to follow the leaders. Bring a camera over the table's tags " +
-              'and pause (pedal B or T): a second later Helm takes a still of the camera chosen below. Resume for the next ' +
-              'pose; Shutdown (X) returns slowly to the reference; Disable (H) removes torque. Nothing is recorded.'
-            : 'Idle (I), then Enable (E) to hold, then Engage (T) to align with the leaders and follow them. T again holds; ' +
-              'Shutdown (X) returns slowly to the reference; Disable (H) removes torque.';
+        : agentDrives
+          ? 'Start the session, then Idle (I) and Enable (E) to hold: the agent then engages and drives the arms in ' +
+            'small checked steps. T holds; Shutdown (X) returns slowly to the reference; Disable (H) removes torque; ' +
+            'the foot switch stays in reach.'
+          : headsetDrives
+            ? 'Idle (I), then Enable (E) to hold, then Engage (T): an arm hanging at the reference rises to its ready pose ' +
+              '(forearm forward, gripper level, about 30 cm ahead) at the alignment speed, any other stays where it is, ' +
+              'and the grippers go to the triggers; then a held grip drags its arm. T or B/Y holds; Shutdown (X) returns ' +
+              'slowly to the reference; Disable (H) removes torque.' +
+              (calibrating
+                ? " Bring a camera over the table's tags and pause (B/Y, pedal B or T): a second later Helm takes " +
+                  'a still of the camera chosen below.'
+                : '')
+            : calibrating
+              ? "Idle (I), then Enable (E) to hold, then Engage (T) to follow the leaders. Bring a camera over the table's tags " +
+                'and pause (pedal B or T): a second later Helm takes a still of the camera chosen below. Resume for the next ' +
+                'pose; Shutdown (X) returns slowly to the reference; Disable (H) removes torque. Nothing is recorded.'
+              : 'Idle (I), then Enable (E) to hold, then Engage (T) to align with the leaders and follow them. T again holds; ' +
+                'Shutdown (X) returns slowly to the reference; Disable (H) removes torque.';
   document.querySelector('.task-workflow').hidden = !shown.task;
   // No leaders: no triggers to push.
   document.querySelector('.grip-feedback').hidden = !shown.grip;
@@ -2518,12 +2524,13 @@ function renderTeleop(t) {
   });
   renderPolicy(t, policyMode, running || starting);
   renderHeadsetArms(t, headsetDrives);
+  renderAgent(t, agentDrives);
   renderTeleopMode(t, mode);
   const where = t.target === 'jetson' ? "ON MINERVA'S JETSON" : 'ON THIS PC';
   const eyebrow = $('t-eyebrow');
   const kind =
     (replaying ? 'REPLAY' : policyChosen ? 'POLICY' : calibrating ? 'CALIBRATE' : 'TELEOP') +
-    (headsetDrives ? ' · HEADSET' : '');
+    (headsetDrives ? ' · HEADSET' : agentDrives ? ' · AGENT' : '');
   eyebrow.textContent = live
     ? `${kind} · LIVE ${choice.arm === 'both' ? 'BOTH ARMS' : choice.arm === 'head' ? 'HEAD' : choice.arm.toUpperCase() + ' ARM'} ${where} · MOTORS MOVE · ${choice.arm === 'head' ? 'DISABLE (H) STOPS IT' : 'FOOT SWITCH IN REACH'}`
     : `${kind} · ${last?.mode === 'simulation' ? 'SIMULATED MINERVA' : 'VIRTUAL RECEIVER'}${choice.collision === 'motion' ? ' · TWO-ARM BOUND' : ''} ${where} · NO MOTORS MOVE`;
@@ -2693,6 +2700,23 @@ function renderTeleopMode(t, mode) {
     button.disabled = !allowed;
   }
 }
+// The Agent input's card: which agent is connected to Helm's MCP endpoint, and the move it asked for.
+function renderAgent(t, shown) {
+  $('t-agent').hidden = !shown;
+  if (!shown) return;
+  const view = agentView(t, last?.agent);
+  for (const [id, row] of [
+    ['t-agent-link', view.link],
+    ['t-agent-move', view.move],
+  ]) {
+    const element = $(id);
+    element.querySelector('b').textContent = row.state;
+    element.querySelector('small').textContent = row.detail;
+    element.dataset.tone = row.tone;
+  }
+  $('t-agent-status').textContent = view.status;
+}
+
 // The Headset input's card: each arm's grip and how its IK follows the hand (the worker's latest answer).
 function renderHeadsetArms(t, shown) {
   $('t-headset').hidden = !shown;
@@ -2926,14 +2950,17 @@ $('teleop-session').onclick = () => {
   }
   const choice = t?.receiver_choice || { mode: 'virtual' };
   const headsetDrives = teleopView(t).cards.headset,
-    input = headsetDrives ? { headset: true } : {};
+    agentDrives = teleopView(t).cards.agent,
+    input = headsetDrives ? { headset: true } : agentDrives ? { agent: true } : {};
   if (choice.mode !== 'live') {
     act(
       '/api/helm/teleop/start',
       input,
       headsetDrives
         ? "Starting: loading the collision model and the headset's grab and drag."
-        : 'Starting: loading the collision model and opening the leaders.',
+        : agentDrives
+          ? "Starting: loading the collision model and the agent's input."
+          : 'Starting: loading the collision model and opening the leaders.',
     );
     return;
   }
@@ -2946,6 +2973,11 @@ $('teleop-session').onclick = () => {
     'alignment speed: the forearm swings forward, then up, and the gripper ends level about 28 cm ahead and 24 cm ' +
     'higher. Keep the space in front of the hands clear. Then a held grip drags its arm as the hand moves, at 1:1; ' +
     'letting go holds it. B or Y holds.';
+  // The Agent input: an AI agent drives the arms through Helm's MCP endpoint once the motors are enabled.
+  const agentLine =
+    'An AI agent drives the arms after you Enable (E): it engages, moves in small steps each checked against the ' +
+    'joint ranges, its speed (at most 0.4 rad/s) and the arms, mast and head, but not the table or objects. Stay at ' +
+    'the robot: Hold (T), Return (X), Disable (H) and the foot switch stay yours.';
   if (arm === 'head') {
     askConfirm(
       'start',
@@ -2983,6 +3015,7 @@ $('teleop-session').onclick = () => {
           : 'Collision checks of one arm against the other are enforced: a move that could bring them together is ' +
             'slowed, else held. The hands stop about 30 cm apart. Nothing checks the arms against the body.',
         ...(headsetDrives ? [headsetLine] : []),
+        ...(agentDrives ? [agentLine] : []),
       ],
       'Start LIVE on both arms',
       () =>
@@ -3007,6 +3040,7 @@ $('teleop-session').onclick = () => {
         ? 'Collision detection is disabled. Nothing checks the arm against the body or the other arm.'
         : 'Collision checks are advisory: nothing stops the arm from reaching the body or the other arm.',
       ...(headsetDrives ? [headsetLine] : []),
+      ...(agentDrives ? [agentLine] : []),
     ],
     `Start LIVE on the ${arm} arm`,
     () =>
