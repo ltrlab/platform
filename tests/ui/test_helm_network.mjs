@@ -22,7 +22,7 @@ assert.match(missing.lines[0], /sudo python3 -B -m robot_platform\.ops\.network 
 const lan = networkView({ ...base, mode: 'lan' });
 assert.deepEqual([lan.text, lan.tone, lan.apOn, lan.apEnabled], ['Wired', 'good', false, true]);
 assert.match(lan.lines[0], /On a network by its cable: 192.0.2.43\./);
-assert.match(lan.lines.at(-1), /https:\/\/192.0.2.43:8760 \(or https:\/\/aizee-rover\.local:8760\)/);
+assert.match(lan.lines.at(-1), /https:\/\/192.0.2.43:8760 \(or https:\/\/minerva\.local:8760\)/);
 assert.equal(lan.apLabel, 'Turn the access point on');
 assert.match(lan.apConfirm, /Join "minerva" and open https:\/\/10\.42\.0\.1:8760/);
 
@@ -39,7 +39,7 @@ assert.ok(
   both.lines.some((line) => /Access point "minerva" is on: its devices reach Minerva at 10\.42\.0\.1/.test(line)),
 );
 // 10.42.0.1 once, never the access point's own 10.42.1.1 (it listed both, twice, in a preview, 2026-10-25).
-assert.equal(both.lines.at(-1), 'Open Helm at https://10.42.0.1:8760 (or https://aizee-rover.local:8760).');
+assert.equal(both.lines.at(-1), 'Open Helm at https://10.42.0.1:8760 (or https://minerva.local:8760).');
 assert.equal(both.apLabel, 'Turn the access point off');
 assert.match(both.apConfirm, /Turn the access point off\?/);
 

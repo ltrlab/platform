@@ -68,7 +68,7 @@ The installer:
    `%LOCALAPPDATA%\Minerva\logs\gello-bridge.log`.
 
 `-Robot auto` is the default: the bridge tries `10.42.0.1` (the tether or the access point), then the addresses Helm
-last reported, then `aizee-rover.local`, then the profile's address, and the first that answers and proves to be the
+last reported, then `minerva.local`, then the profile's address, and the first that answers and proves to be the
 robot wins ([MINERVA_NETWORK.md](../architecture/MINERVA_NETWORK.md#the-gello-bridge)). `-Robot <address>` fixes one.
 
 The installer prints the bridge's public key. The key does nothing yet: authorize it on the Jetson, for Helm's relay

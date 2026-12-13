@@ -39,7 +39,7 @@ order:
 
 1. `10.42.0.1` (the tether or the access point);
 2. the addresses Helm reported last time, wired first;
-3. `aizee-rover.local` (mDNS; the name is the Jetson's host name);
+3. `minerva.local` (mDNS; the name is the Jetson's host name, the device profile's `hostname`);
 4. the device profile's address.
 
 The first that answers and proves to be Minerva wins: its host key is pinned, and the machine id is checked in Helm's
@@ -65,15 +65,35 @@ cd ~/minerva/current/src && sudo python3 -B -m robot_platform.ops.network instal
 
 What it changes outside its own files is recorded in `before.json`; `sudo minerva-net remove` restores it. The
 interface names it manages (`enP8p1s0`, `wlP1p1s0`) are constants in `ops/network.py`. On a network cable, Minerva's
-Wi-Fi steps aside when the service starts, so a session over Wi-Fi ends: reconnect at `aizee-rover.local`, the wired
+Wi-Fi steps aside when the service starts, so a session over Wi-Fi ends: reconnect at `minerva.local`, the wired
 address, or `10.42.0.1`. The AIZEE access point `aizee` at `192.168.50.1` is the older robot's; Minerva's is `minerva`.
+
+## The host name
+
+The Jetson is `minerva` on the network (`minerva.local`): the device profile's `hostname`, which the GELLO bridge looks
+for. It was first set up as `aizee-rover`, the older robot's name. To rename a unit still called that, on the Jetson
+(sudo asks for its password):
+
+```
+sudo sh -c 'hostnamectl set-hostname minerva && sed -i "s/^127\.0\.1\.1[[:space:]].*/127.0.1.1\tminerva/" /etc/hosts && systemctl restart avahi-daemon'
+```
+
+Nothing that checks which robot it is uses the name: SSH pins the host key, and Helm's welcome checks the machine id.
+Until a unit is renamed, the bridge finds it at the profile's address instead. Helm's certificate names the host as it
+was when issued, so a headset refuses `https://minerva.local:8760` until it is issued again and accepted once more on
+each device; the addresses it names still work. With no session or check running:
+
+```
+cd ~/minerva/current && PYTHONPATH=src python3 -m robot_platform.ops.helm_service certificate --force
+cd ~/minerva/current && PYTHONPATH=src python3 -m robot_platform.ops.helm_service restart
+```
 
 ## What has been tried on the robot
 
 The service was installed once, with the cable on a home network. Network mode (`lan`) was reached within a second,
 Minerva's Wi-Fi stepped aside, the default route went over the cable, `minerva0` held `10.42.0.1`, and
-`aizee-rover.local` resolved over IPv4. The bridge lost its Wi-Fi path and reached Minerva at `aizee-rover.local`
-three seconds later, its route leaving on the cable, so Helm counted it wired.
+`aizee-rover.local` (the Jetson's name then) resolved over IPv4. The bridge lost its Wi-Fi path and reached Minerva at
+that name three seconds later, its route leaving on the cable, so Helm counted it wired.
 
 **Not yet tried on the robot:** the tether with the cable on a PC's adapter, the access point, and leader teleop over
 each path.

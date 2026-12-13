@@ -31,7 +31,7 @@ camera:
 network:
   device:
     ip: 10.42.0.1
-    hostname: aizee-rover
+    hostname: minerva
     zmq:
       camera_pub: 'tcp://*:5565' # Minerva right_wrist stream
       camera_ctrl: 'tcp://*:5574' # runtime V4L2 control REP (free port; 5573=left_wrist)
