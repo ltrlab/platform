@@ -8,8 +8,13 @@ arrives late: the source starts it at the row for now and never replays the rows
 What the arms do, by lifecycle state:
 - HOLD: the source asks for one chunk from where the arms are and offers its first row, unmoving: Engage aligns to
   it at the lifecycle's alignment speed, as it aligns to the leaders.
+  In simulation it offers the pose the policy's demonstrations began at instead (`start`), the first time: the arms
+  hang when a session opens, which a policy taught with them raised has never seen. On the arms it never does: there
+  the operator raises them with the leaders and hands over (docs/operator/LIVE_POLICY_RUN.md).
 - TELEOP: the rollout. The source asks for a new chunk whenever none is pending and follows the newest in real
   time, crossfading from the one it replaces over `blend_s` so a disagreement between chunks is never a step.
+  A policy may ask to be followed for a while first (`replan_s`, under `max_age_s`): one that learned to wait a moment
+  and then move, asked again before the moment is over, answers "wait a moment" for ever.
 - A chunk is followed only while it is fresh: within `max_age_s` of its observation (past its last row it holds
   that row). Without one the source gives no target, and the lifecycle treats that as it treats lost leaders.
 - Anything else (disabled, idle, aligning, holding after a pause) asks for nothing new.
@@ -50,7 +55,7 @@ def validate_request(payload, *, live):
 
 
 class PolicySource:
-    def __init__(self, names, *, action_dt, max_age_s=1.0, blend_s=0.2, policy=None):
+    def __init__(self, names, *, action_dt, max_age_s=1.0, blend_s=0.2, policy=None, start=None, replan_s=None):
         if not names:
             raise ValueError('A policy drives at least one joint')
         for value, label in ((action_dt, 'action_dt'), (max_age_s, 'max_age_s')):
@@ -58,7 +63,12 @@ class PolicySource:
                 raise ValueError(f'{label} must be a positive number of seconds')
         if type(blend_s) not in (int, float) or not math.isfinite(blend_s) or blend_s < 0:
             raise ValueError('blend_s must be zero or a positive number of seconds')
+        replan_s = 0.0 if replan_s is None else replan_s
+        if type(replan_s) not in (int, float) or not 0 <= replan_s < max_age_s:
+            raise ValueError('replan_s is under max_age_s: an older chunk is not followed')
+        self.replan_s = float(replan_s)
         self.names, self.policy = tuple(names), policy
+        self.start = self._start_pose(start)  # Offered once, until the first rollout.
         self.action_dt, self.max_age_s, self.blend_s = float(action_dt), float(max_age_s), float(blend_s)
         self.chunk = None  # The newest chunk: {'obs_time', 'rows', 'received_at', 'request'}.
         self.previous = None  # The chunk it replaced, faded out over blend_s from the new one's arrival.
@@ -71,15 +81,30 @@ class PolicySource:
         self._state = None
         self._rolling_since = None
 
+    def _start_pose(self, start):
+        import numpy as np
+
+        if start is None:
+            return None
+        pose = np.asarray(start, dtype=np.float64)
+        if pose.shape != (len(self.names),) or not np.all(np.isfinite(pose)):
+            raise ValueError(f'A policy starts from a position for each of its {len(self.names)} joints')
+        return pose
+
     # -- the worker's side ------------------------------------------------------------------
 
-    def wants(self, state):
+    def wants(self, state, now):
         """'preview' or 'rollout' when the source needs a chunk now (none pending), else None."""
         if self.pending is not None:
             return None
         if state == 'HOLD' and self.aligned is None:
+            if self.start is not None:
+                self.aligned = self.start.copy()
+                return None
             return 'preview'
         if state in ROLLING:
+            if self.chunk is not None and 0 <= now - self.chunk['obs_time'] < self.replan_s:
+                return None
             return 'rollout'
         return None
 
@@ -169,6 +194,7 @@ class PolicySource:
             self.pause()  # Hold (or a fault) ended the rollout: Engage aligns anew from where the arms are.
         if state in ROLLING and self._state not in ROLLING:
             self._rolling_since = now
+            self.start = None  # From here on it plans from where the arms are.
         self._state = state
         if state in ROLLING:
             q = self.position(now)

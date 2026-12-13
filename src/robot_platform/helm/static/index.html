@@ -112,7 +112,7 @@
         </div>
         <section id="camera-live-view" class="camera-live-view" aria-label="Live physical cameras" hidden>
           <div class="camera-live-heading">
-            <span class="eyebrow">PHYSICAL CAMERAS</span>
+            <span id="camera-live-title" class="eyebrow">PHYSICAL CAMERAS</span>
             <p id="camera-stream-status" role="status">Disconnected</p>
           </div>
           <div class="camera-focus">
@@ -133,9 +133,18 @@
         </div>
         <iframe id="model-view" src="viewer?embed=1" title="Live robot model"></iframe>
         <div id="task-window-note" class="task-window-note" role="status" hidden>
-          <h2>Task scene is in the Minerva simulation window</h2>
-          <p>Use that window to watch the cube, grippers and bucket.</p>
-          <p>Live joint telemetry and session controls remain available in Teleop.</p>
+          <canvas
+            id="sim-overview"
+            class="sim-overview"
+            width="640"
+            height="480"
+            aria-label="Simulated task scene overview"
+          ></canvas>
+          <div class="sim-overview-bar">
+            <span id="sim-overview-status" class="muted"></span>
+            <button id="sim-overview-reset" type="button">Reset view</button>
+          </div>
+          <p class="muted">The simulation draws this view; the wrist and head cameras are in the camera view.</p>
         </div>
         <section id="replay-stage" class="replay-stage" aria-label="Episode replay" hidden>
           <div class="replay-head">
@@ -438,6 +447,21 @@
             </div>
             <p id="head-readout" class="muted" role="status">—</p>
             <p id="head-headset" class="muted">—</p>
+            <div id="head-look" hidden>
+              <label class="grip-setting"
+                >Pan <input id="head-pan" type="range" min="-55" max="55" step="1" value="0" /><output
+                  id="head-pan-value"
+                  >0°</output
+                ></label
+              >
+              <label class="grip-setting"
+                >Tilt <input id="head-tilt" type="range" min="-55" max="55" step="1" value="0" /><output
+                  id="head-tilt-value"
+                  >0°</output
+                ></label
+              >
+              <button id="head-look-home" type="button">Look at the table</button>
+            </div>
           </section>
           <div class="panel-head">
             <div class="eyebrow warn" id="t-eyebrow">TELEOP · VIRTUAL RECEIVER · NO MOTORS MOVE</div>
@@ -813,8 +837,9 @@
             <span class="eyebrow">REPLAY</span>
             <h1>Recorded episodes</h1>
             <p class="lead">
-              Episodes recorded on Minerva, newest first. Choose one to play it back, then keep it for training or
-              discard it. Replay waits while a recording is running.
+              Episodes recorded on Minerva (in simulation, the simulation's own and generated runs), newest first.
+              Choose one to play it back, then keep it for training or discard it. Replay waits while a recording is
+              running.
             </p>
             <div class="replay-list-head">
               <button id="replay-refresh" type="button">Refresh</button>

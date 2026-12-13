@@ -1,11 +1,19 @@
-"""Shared live-camera relay, independent of settings/motion and browser speed."""
+"""Shared live-camera relay, independent of settings/motion and browser speed.
+
+On the robot the relay (camera_video_worker) runs there, over SSH. A simulation runs the same relay as a child of
+this process (local_relay), on the loopback endpoints its simulated cameras publish on (simulation.live_cameras),
+and never opens SSH."""
 
 from collections import deque
+import io
 import json
 import math
+import os
 from pathlib import Path
 import shlex
 import struct
+import subprocess
+import sys
 import threading
 import time
 
@@ -15,6 +23,9 @@ STALE_AFTER = 1.0
 # The head camera's frame with its depth (camera_video_worker.head_depth), for a headset's 3D picture: a viewer
 # asks for it as a role of its own.
 DEPTH_ROLE = 'head_depth'
+# A simulation's picture of the whole scene, orbited from Helm's page (simulation.live_cameras): like the depth, it goes
+# only to a viewer that asks for it by name.
+OVERVIEW_ROLE = 'overview'
 
 
 class PacketDecoder:
@@ -43,15 +54,118 @@ def browser_packet(header, jpeg):
     return struct.pack('!I', len(encoded)) + encoded + jpeg
 
 
+class ProcessChannel:
+    """What CameraVideo._pump asks of an SSH channel, over a local child's pipes: each pipe drained by its own
+    thread, so the readiness calls never block."""
+
+    def __init__(self, process):
+        self.process = process
+        self._lock = threading.Lock()
+        self._out, self._err = bytearray(), bytearray()
+        self._ended = threading.Event()
+        for stream, buffer, last in ((process.stdout, self._out, True), (process.stderr, self._err, False)):
+            threading.Thread(target=self._drain, args=(stream, buffer, last), daemon=True).start()
+
+    def _drain(self, stream, buffer, last):
+        try:
+            while True:
+                chunk = stream.read(65536)
+                if not chunk:
+                    return
+                with self._lock:
+                    buffer.extend(chunk)
+        except (OSError, ValueError):
+            pass
+        finally:
+            if last:
+                self._ended.set()
+
+    def _take(self, buffer, size):
+        with self._lock:
+            chunk = bytes(buffer[:size])
+            del buffer[:size]
+            return chunk
+
+    def recv_ready(self):
+        with self._lock:
+            return bool(self._out)
+
+    def recv(self, size):
+        return self._take(self._out, size)
+
+    def recv_stderr_ready(self):
+        with self._lock:
+            return bool(self._err)
+
+    def recv_stderr(self, size):
+        return self._take(self._err, size)
+
+    def exit_status_ready(self):
+        return self._ended.is_set() and self.process.poll() is not None
+
+    def settimeout(self, _seconds):
+        pass
+
+    def close(self):
+        if self.process.poll() is None:
+            self.process.terminate()
+            try:
+                self.process.wait(timeout=1.0)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait(timeout=1.0)
+        for stream in (self.process.stdin, self.process.stdout, self.process.stderr):
+            try:
+                stream.close()
+            except (OSError, ValueError):
+                pass
+
+
+def local_relay(roles, head_pose, *, python=sys.executable):
+    """CameraVideo's `open_relay` for a simulation: the robot's relay (camera_video_worker) run as a child of this
+    process on `roles` ({role: (port, camera identity)}, simulation.live_cameras.relay_roles) and the head pose feed
+    at `head_pose`, both on loopback. Like the robot's, it exits when its stdin closes or its heartbeats stop, so it
+    never outlives this process. Isolated (-I): the worker's folder is not on its import path."""
+    worker = Path(__file__).with_name('camera_video_worker.py')
+    command = [
+        python,
+        '-I',
+        '-u',
+        str(worker),
+        '--roles',
+        json.dumps({role: [int(port), identity] for role, (port, identity) in roles.items()}),
+        '--head-pose',
+        head_pose,
+    ]
+
+    def open_relay():
+        process = subprocess.Popen(
+            command,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            bufsize=0,
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,
+        )
+        return io.TextIOWrapper(process.stdin, encoding='utf-8', write_through=True), ProcessChannel(process)
+
+    open_relay.command = command
+    return open_relay
+
+
 class CameraVideo:
     """One worker per Helm process, latest-only JPEG references, no image decode."""
 
-    def __init__(self, profile, *, address, open_ssh=None, clock=time.monotonic):
-        self.profile, self.address, self.open_ssh, self.clock = Path(profile), address, open_ssh, clock
+    def __init__(self, profile, *, address, open_ssh=None, clock=time.monotonic, open_relay=None, roles=ROLES):
+        """`open_relay`: () -> (stdin, channel) for a relay this process runs itself (local_relay), in place of the
+        robot's over SSH; `roles` the relay's cameras (camera_video_worker.ROLES)."""
+        self.profile = None if profile is None else Path(profile)
+        self.address, self.open_ssh, self.clock, self.open_relay = address, open_ssh, clock, open_relay
+        self.roles = dict(roles)
         self._lock = threading.Lock()
         self._viewers, self._frames, self._errors = set(), {}, {}
         self._depth_viewers = set()  # Viewers of DEPTH_ROLE: the relay compresses depth only while there are any.
-        self._sequences = {role: 0 for role in ROLES}
+        self._sequences = {role: 0 for role in self.roles}
         self._heartbeats = deque(maxlen=32)
         self._heartbeat_sequence = 0
         self._thread = self._client = self._channel = None
@@ -108,7 +222,7 @@ class CameraVideo:
         now = self.clock()
         with self._lock:
             cameras, frames = {}, {}
-            for role in ROLES:
+            for role in self.roles:
                 frame = self._frames.get(role)
                 age = frame['age_at_receive'] + now - frame['received_at'] if frame else None
                 fresh = frame is not None and age < STALE_AFTER and self._error is None and not self._errors.get(role)
@@ -188,12 +302,12 @@ class CameraVideo:
             kind = header.get('kind')
             if kind == 'status' and not jpeg:
                 errors = header.get('errors')
-                if not isinstance(errors, dict) or set(errors) - set(ROLES):
+                if not isinstance(errors, dict) or set(errors) - set(self.roles):
                     raise ValueError('Malformed camera status')
                 self._errors = {role: str(value)[:200] for role, value in errors.items() if value}
                 self._error = None
                 return
-            if kind != 'frame' or header.get('role') not in ROLES:
+            if kind != 'frame' or header.get('role') not in self.roles:
                 raise ValueError('Unexpected relay frame role')
             role = header['role']
             age, stamp = header.get('source_age_s'), header.get('source_timestamp')
@@ -258,22 +372,25 @@ class CameraVideo:
                 stop.wait(0.01)
 
     def _run(self, stop):
-        from robot_platform.ops.ssh import connect, open_command
-
         delay = 0.5
         try:
             while not stop.is_set():
                 client = channel = sender = None
                 connection_stop = threading.Event()
                 try:
-                    client = (self.open_ssh or connect)(self.profile, address=self.address(), timeout=3.0)
-                    with self._lock:
-                        self._client = client
-                    if stop.is_set():
-                        break
-                    source = (Path(__file__).with_name('camera_video_worker.py')).read_text(encoding='utf-8')
-                    stdin, out, _err = open_command(client, 'python3 -u -c ' + shlex.quote(source), timeout=2.0)
-                    channel = out.channel
+                    if self.open_relay is not None:  # A simulation's relay, a child of this process: no SSH.
+                        stdin, channel = self.open_relay()
+                    else:
+                        from robot_platform.ops.ssh import connect, open_command
+
+                        client = (self.open_ssh or connect)(self.profile, address=self.address(), timeout=3.0)
+                        with self._lock:
+                            self._client = client
+                        if stop.is_set():
+                            break
+                        source = (Path(__file__).with_name('camera_video_worker.py')).read_text(encoding='utf-8')
+                        stdin, out, _err = open_command(client, 'python3 -u -c ' + shlex.quote(source), timeout=2.0)
+                        channel = out.channel
                     channel.settimeout(2.0)
                     with self._lock:
                         self._channel = channel

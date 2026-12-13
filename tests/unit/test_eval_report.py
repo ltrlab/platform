@@ -5,7 +5,7 @@ import json
 import pytest
 
 from robot_platform.evaluation import report as reports, stats, trials
-from robot_platform.evaluation.__main__ import main
+from robot_platform.evaluation.__main__ import default_out, main
 from robot_platform.evaluation.grid import DEFAULT_X, DEFAULT_Y, GridSpec, cube_poses
 from robot_platform.simulation.task_scene import CUBE_START
 
@@ -159,6 +159,11 @@ def test_grid_is_fixed_by_its_seed_and_stays_in_the_reachable_area():
     assert all(abs(p['yaw']) <= 0.3 for p in cube_poses(GridSpec(yaw=0.3)))
     with pytest.raises(ValueError):
         GridSpec(nx=0)
+
+
+def test_a_trained_policys_report_folder_is_a_name_every_system_allows():
+    out = default_out('lerobot:act:handoff-1', 'armplant')
+    assert out.name.startswith('lerobot-act-handoff-1-armplant-') and ':' not in out.name
 
 
 def test_cli_compare_power_grid_and_report(tmp_path, capsys):

@@ -36,6 +36,10 @@ this page.
 
 - Replay driving the arms, and policy mode. An exported 14-axis ACT policy loads and answers on the Jetson; none has
   driven the arms.
+- [Real to sim](simulation/REAL2SIM.md): workcell values from the bench and a fingertip touch-off, a phone scan placed
+  on the table's tags and drawn behind the simulator's robot, real demonstrations replayed in the simulator, and the
+  simulator's ranking checked against the robot's. One real iPhone scan of Minerva's new room, without tags (no table
+  yet), was read and trained into a splat that redraws held-out views at 22.7 dB; none placed on tags, no recording yet.
 
 ### Merged, not on the robot
 
@@ -65,9 +69,16 @@ These pass the offline gate and are not in the running release.
   policy with other joints. It fails closed. The exporter cuts a format 9 episode to the arms by name
   (`--joints left,right`) and policy mode takes such a policy's joints by name, but neither has run on real format 9
   data. Driving the head from a policy is future work ([training](data/TRAINING.md)).
-- **Generated episodes cannot be exported to LeRobot.** The generator marks every row authority `policy` and the
-  simulated task state has no lifecycle state, so the exporter refuses each one (reproduced 2026-11-08). Only
-  `train_minerva.py`, which reads the HDF5 files directly, trains on them ([generated data](data/TRAINING.md#generated-data)).
+- **No policy does the handoff reliably yet, and none has run on the robot.** One command on the training PC records,
+  trains, packages and scores a policy in simulation, and The Kitchen's Policies page shows how it is going
+  ([scripts/training_pc](../scripts/training_pc/README.md)). The first one (2026-12-11, 100 simulated demonstrations)
+  won none of 10 tries as Helm then ran it, and 4 of the same 10 following each answer for 1 s in place of 0.2. The
+  second (300 demonstrations) won 7 of 20 on new tables; 10 of its losses touched the table on the way down. A third, on
+  the one fixed table, was stopped at about 45,000 of 80,000 steps (2026-12-12): simulated policies wait for real
+  demonstrations from Minerva. [RL from the demonstrations](data/RL.md) is paused: no gain yet. The path from
+  the robot's recordings to a policy on the robot is written and tested offline, and has never met the robot
+  ([LIVE_POLICY_RUN.md](operator/LIVE_POLICY_RUN.md)). It is next: one fixed table, about 100 demonstrations, then
+  rounds of corrections, the order others have shown works.
 - **No collision checking in the production teleop profile, and no hardware emergency stop that covers every actuator.**
   [Safety](operator/SAFETY.md) says exactly what stops what.
 - **The install guides have not been followed on a fresh Jetson.** They were written from the code. The repository's

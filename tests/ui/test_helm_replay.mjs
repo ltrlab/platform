@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import {
   ReplayModel,
+  episodeOrigin,
   formatSeconds,
   groupEpisodes,
+  linkedEpisode,
   replayTelemetry,
   reviewCounts,
   sessionDate,
@@ -92,6 +94,23 @@ assert.equal(formatSeconds(64.45), '1:04.5');
 assert.equal(formatSeconds(NaN), '—');
 assert.equal(sessionDate('live-20261021T004507Z').toISOString(), '2026-10-21T00:45:07.000Z');
 assert.equal(sessionDate('tune-20261021T004507Z'), null);
+// Helm's simulation (sim-<UTC>), a bare UTC folder, and a generated run's own folder name.
+assert.equal(sessionDate('sim-20261208T201500Z').toISOString(), '2026-12-08T20:15:00.000Z');
+assert.equal(sessionDate('20261208T201500Z').toISOString(), '2026-12-08T20:15:00.000Z');
+assert.equal(sessionDate('bench-120'), null);
+assert.equal(episodeOrigin({ data_source: 'real' }), '');
+assert.equal(episodeOrigin({ data_source: 'simulation' }), 'Simulated in Helm');
+assert.equal(episodeOrigin({ data_source: 'simulation', collection_mode: 'scripted_demonstrator' }), 'Generated');
+assert.deepEqual(
+  groupEpisodes([
+    { id: 'bench-120/a', session: 'bench-120', modified: 1, data_source: 'simulation', collection_mode: 'x' },
+    { id: 'sim-20261208T201500Z/b', session: 'sim-20261208T201500Z', modified: 2, data_source: 'simulation' },
+  ]).map((group) => [group.session, group.origin]),
+  [
+    ['sim-20261208T201500Z', 'Simulated in Helm'],
+    ['bench-120', 'Generated'],
+  ],
+);
 
 // Sessions newest first; episodes numbered in recording order, listed newest first.
 const groups = groupEpisodes([
@@ -171,6 +190,11 @@ assert.match(live.replayNote('ENGAGING', playing), /^Aligning/);
 assert.match(live.replayNote('TELEOP', playing), /^Replaying/);
 assert.match(live.replayNote('HOLD', { ...playing, finished: true }), /^Finished: .*from the start/);
 assert.equal(live.replayNote('TELEOP', null), '');
+// In simulation: the cube starts where the recording had it, or the page says it cannot know.
+assert.match(live.replayNote('HOLD', { ...playing, finished: true, cube: 'recorded' }), /the cube back where it began/);
+assert.doesNotMatch(live.replayNote('TELEOP', { ...playing, cube: 'recorded' }), /cube/);
+assert.match(live.replayNote('IDLE', { ...playing, cube: 'own' }), /^Enable \(E\).*may miss it\.$/);
+assert.doesNotMatch(live.replayNote('HOLD', { ...playing, cube: null }), /cube/);
 
 // Teleop's card: one recorded frame per camera at the playback frame, each camera loading only its latest.
 const node = (tag) => ({
@@ -254,3 +278,10 @@ assert.ok(
 assert.equal(replayTelemetry({ ...view, mapping: null }, { model: 'minerva', urdf_sha256: 'abc' }, 8), null);
 assert.equal(replayTelemetry(view, null, 9), null); // No live model identity: nothing to pose.
 console.log('live replay checks passed');
+
+// A link to one recording, as The Kitchen's Policies page gives it: its session and name, and nothing else.
+const id = `task_episode_${'0af'.repeat(10)}12`;
+assert.equal(linkedEpisode(`#replay=20261211T043913Z-w0/${id}`), `20261211T043913Z-w0/${id}`);
+assert.equal(linkedEpisode(`#replay=live-20261210T120000Z%2F${id}`), `live-20261210T120000Z/${id}`);
+for (const hash of ['', '#', '#teleop', '#replay=', `#replay=../${id}`, `#replay=a/b/${id}`, '#replay=a/episode', null])
+  assert.equal(linkedEpisode(hash), null);

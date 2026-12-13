@@ -232,3 +232,54 @@ def test_b_or_y_holds_and_engage_follows_again_from_where_the_arms_are(headset):
     q = core.source._cad('left', measured(core))
     np.testing.assert_allclose(q, core.source._cad('left', held), atol=2e-3)  # The arm stayed where it was held,
     np.testing.assert_allclose(worker.vr.arms['left'].q, q, atol=2e-3)  # and the drag starts there.
+
+
+@pytest.fixture(scope='module')
+def simulated_headset(tmp_path_factory):
+    """As `headset`, on helm --sim's simulated arms (minerva_sim.open_simulation: joints fitted on real teleop, which
+    trail their commands) in place of the virtual receiver's commands taken as positions."""
+    tmp_path = tmp_path_factory.mktemp('simulated-headset')
+    helm = HelmSession(
+        DEVICES / 'minerva-joint-calibration.json',
+        runs=tmp_path / 'runs',
+        limits=DEVICES / 'minerva-production-01-joint-limits.json',
+        seed=SEED,
+    )
+    session = TeleopSession(
+        helm,
+        DEVICES / 'minerva-teleop.json',
+        runs=tmp_path / 'runs',
+        leaders=SimpleNamespace(saved=None, missing=lambda routes: []),
+        simulation={'viewer': False},
+    )
+    clock, workers = Clock(), []
+
+    def open_vr(setup):
+        workers.append(ScriptedVR(setup, clock))
+        return workers[-1]
+
+    core = TeleopCore(dict(session._bundle(), source={'kind': 'headset'}), clock=clock, open_vr=open_vr)
+    core.build()
+    yield SimpleNamespace(core=core, clock=clock, worker=workers[0])
+    core.close()
+    helm.close()
+
+
+def test_the_headset_drags_the_simulated_arms_as_it_drags_the_robots(simulated_headset):
+    core, clock, worker = simulated_headset.core, simulated_headset.clock, simulated_headset.worker
+    assert hasattr(core.harness, 'plant')  # helm --sim's simulated arms, through the real receiver.
+    run(core, clock, 'I', until=lambda c: state(c) == 'IDLE')
+    run(core, clock, 'E', until=lambda c: state(c) == 'HOLD')
+    run(core, clock, 'T', until=lambda c: state(c) == 'TELEOP', hands=lambda t: {'left': hand(grip=0.0)})
+    run(core, clock, seconds=1.5, hands=lambda t: {'left': hand(grip=0.0)})
+    for arm in ('left', 'right'):  # Both hanging arms rose to the ready pose.
+        np.testing.assert_allclose(core.source._cad(arm, measured(core)), READY[arm], atol=0.05)
+    start = tool(core, worker, 'left')
+    run(core, clock, seconds=0.2, hands=lambda t: {'left': hand()})
+    t0 = clock()
+    run(core, clock, seconds=1.5, hands=lambda t: {'left': hand(raised(min(1.0, (t - t0) / 0.5)))})
+    # The gripped hand moved 6 cm up and 6 cm ahead: so did the simulated tool, within its tracking.
+    np.testing.assert_allclose(tool(core, worker, 'left') - start, (0.0, -0.06, 0.06), atol=0.01)
+    # As on the robot, a headset session is not recorded, though a simulation's scene could record it.
+    with pytest.raises(ValueError, match='headset session is not recorded'):
+        core.task_action('start_record')

@@ -27,6 +27,7 @@ Do these in order for a new robot.
 - [Recording and task workflow](operator/HELM_TASK_WORKFLOW.md)
 - [Replay driving the arms](operator/LIVE_REPLAY.md)
 - [Policy mode](operator/POLICY_MODE.md)
+- [From the robot's recordings to a policy on the robot](operator/LIVE_POLICY_RUN.md)
 - [The headset on a slow link](operator/REMOTE_HEADSET.md)
 - [Troubleshooting](operator/TROUBLESHOOTING.md)
 
@@ -43,6 +44,7 @@ Calibration procedures, in the order [Calibration](operator/CALIBRATION.md) give
 - [Episode format](data/EPISODE_FORMAT.md): what a recording holds
 - [Dataset pipeline](data/DATASET_PIPELINE.md): steady capture, Replay review, export to LeRobot
 - [Training](data/TRAINING.md): from an exported dataset to a policy on the robot
+- [Reinforcement learning](data/RL.md): in simulation, starting from demonstrated motion
 - [Training server scripts](../scripts/training_server/README.md)
 - [Policy evaluation](simulation/MINERVA_EVAL.md): N-trial closed-loop runs, one report for simulation and the robot
 
@@ -75,6 +77,8 @@ Calibration procedures, in the order [Calibration](operator/CALIBRATION.md) give
 - The simulated task: [the handoff](simulation/SIM_TRACK_HANDOFF.md), [scripted demonstrator](simulation/SIM_DEMONSTRATOR.md),
   [generated demonstrations](simulation/SIM_GENERATION.md), [randomized layouts](simulation/SIM_RANDOMIZED_LAYOUTS.md),
   [workcell](simulation/SIM_WORKCELL.md), [driven grippers](simulation/SIM_GRIPPERS.md), [how it looks](simulation/SIM_ROOM_LOOK.md)
+- [From the real workcell to the simulated one](simulation/REAL2SIM.md): measured values, a phone scan of the room,
+  replaying real demonstrations, ranking policies against the robot's
 
 ## Develop
 

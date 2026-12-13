@@ -117,10 +117,13 @@ assert.equal(cameras[0].stopped, true);
 cameras[0].options.onFrame({ width: 640, height: 480, close: () => closed++ });
 assert.deepEqual([picture.drawn.images, closed], [1, 2]);
 
-// Simulation has no physical camera: no stream, and the screens say so. No headset: the panel says that too.
+// Simulation streams its simulated head camera through the same relay, as the robot's. No headset: the panel says so.
 mirror.update({ ...state, mode: 'simulation', xr: { connected: false } }, true);
-assert.equal(cameras.length, 1);
-assert.equal(strip.drawn.texts.at(-2), 'Head camera: no physical camera in simulation');
+assert.equal(cameras.length, 2);
+assert.equal(cameras[1].started, true);
 assert.ok(panel.drawn.texts.includes('no headset connected'));
+// Off screen, its stream stops, as the robot's does.
+mirror.update({ ...state, mode: 'simulation', xr: { connected: false } }, false);
+assert.equal(cameras[1].stopped, true);
 
 console.log("Settings → Headset: the headset's screens from Helm's state, its camera only while on screen.");

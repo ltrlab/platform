@@ -1,10 +1,15 @@
 # Generated demonstrations
 
-`python -m robot_platform.evaluation generate` records the episodes a demonstrator completes in simulation. They use the same format, joints, cameras and clocks as a real capture (format 9, [EPISODE_FORMAT.md](../data/EPISODE_FORMAT.md)), for sim + real co-training. The simulation has no neck: the head's two axes are recorded at the neck's zero (`task_scene.SIMULATED_HEAD`, `with_fixed_head`), with no head effort, velocity or pose sample (NaN, masked); the arms' 14 axes carry the simulated receiver's measurements and efforts. **Status: working; the generated sets are pipeline proofs, not robot data.**
+`python -m robot_platform.evaluation generate` records the episodes a demonstrator completes in simulation. They use the same format, joints, cameras and clocks as a real capture (format 9, [EPISODE_FORMAT.md](../data/EPISODE_FORMAT.md)), for sim + real co-training. Generation runs without the simulated neck (Helm `--sim` has one): the head's two axes are recorded at the neck's zero (`task_scene.SIMULATED_HEAD`, `with_fixed_head`), with no head effort, velocity or pose sample (NaN, masked); the arms' 14 axes carry the simulated receiver's measurements and efforts. **Status: working; the generated sets are pipeline proofs, not robot data.**
 
 ```powershell
 .venv-dev/Scripts/python.exe -m robot_platform.evaluation generate --episodes 50 --workcell config/devices/simulation/minerva-production-01-workcell.json --out build/generated/bench-v1
 ```
+
+To watch a run's episodes, with their cameras and joints, open its folder in Helm's Replay (`helm --sim --episodes
+build/generated/bench-v1`, [SIMULATE.md](../getting-started/SIMULATE.md#replaying-simulated-and-generated-runs)). Give
+`--workcell` as above: without it, the demonstrator could not plan the default layout's first reach on 2026-12-08 (on
+`main` too), and every attempt ended `source_gap_or_abort`.
 
 ## What it does
 
@@ -13,6 +18,8 @@ Each attempt is an evaluation trial: the native receiver, the armplant joints an
 `EpisodeRecorder` samples at `--hz` in scene time (default 15 Hz, the real capture's rate) and writes through the shared `TaskEpisodeWriter`:
 - the receiver's measured and commanded motor coordinates and its efforts;
 - the head and both wrist cameras at `--camera-size` (default 320x240, as recorded), rendered with the full CAD visuals (`--visual-mode cad`).
+
+With `--wander RAD` the arms are pushed off their planned path on the way and the path is recorded as the command; with `--one-start` every demonstration begins with the left wrist turned alike ([SIM_DEMONSTRATOR.md](SIM_DEMONSTRATOR.md), "Wandering"). The training PC's `record` uses both (0.04 rad): they make better teachers.
 
 An attempt publishes its episode only if the scene's own events call it a success: pickup, then handoff, then the cube settled in the bucket, and eligible. Anything else is discarded, partial file included.
 
@@ -109,9 +116,9 @@ The refusal rates are the cost; the ranges were not shrunk to hide them. Weighti
 - the run configuration and git identity;
 - the trial's cube start.
 
-The writer leaves `training_promoted` and `sim2real_validated` false. The writer's `capture_eligible` only says that capture's own checks passed. Whether scripted simulation episodes may train a policy is the dataset contract's decision, not the generator's.
+The writer leaves `training_promoted` and `sim2real_validated` false. The writer's `capture_eligible` only says that capture's own checks passed. Scripted simulation episodes may train a policy (user decision, 2026-12-10): the LeRobot exporter takes them, apart from the robot's, and [scripts/training_pc](../../scripts/training_pc/README.md) trains on them ([TRAINING.md](../data/TRAINING.md#generated-data)).
 
-Today's training loader (`python/training/minerva_dataset.py`) trains on human and correction rows by default. It finds the episodes, then rejects them: "No valid training frames found". Allowing the policy authority explicitly (`allowed_authorities=('policy',)`) loads an episode with all three cameras and all its joints. `train_minerva.py` has no option for that, so using them stays an explicit decision.
+The in-house training loader (`python/training/minerva_dataset.py`) trains on human and correction rows by default. It finds the episodes, then rejects them: "No valid training frames found". Allowing the policy authority explicitly (`allowed_authorities=('policy',)`) loads an episode with all three cameras and all its joints. `train_minerva.py` has no option for that, so using them stays an explicit decision.
 
 ## Measured
 

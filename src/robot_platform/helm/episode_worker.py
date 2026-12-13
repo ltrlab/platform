@@ -1,11 +1,16 @@
 """Episode reader for Helm's Replay. Source is delivered over pinned SSH, not installed.
 
 Run as `python3 -u -c <this source> [--root DIR]` on the robot (Helm's EpisodeLibrary sends it, as it sends
-the camera relay), or locally with --root for episodes on this computer. Depends only on h5py, numpy, Pillow
-and msgpack. It never writes an episode file and never opens a file outside its root. Its one write is a review:
-a line appended to the session's reviews.jsonl (Keep or Discard for training; the latest line per episode wins).
-It also lists the exported policies in the `policies` directory beside its root (~/minerva/policies on the robot),
-reading only their minerva_policy.json. It serves framed requests on stdin:
+the camera relay), or locally with one --root or more for episodes on this computer. Depends only on h5py, numpy,
+Pillow and msgpack. It never writes an episode file and never opens a file outside its roots. Its one write is a
+review: a line appended to the session's reviews.jsonl (Keep or Discard for training; the latest line per episode
+wins). It also lists the exported policies in the `policies` directory beside its first root (~/minerva/policies on
+the robot), reading only their minerva_policy.json.
+
+A session is a folder holding an `episodes` folder: below a root (the robot's live-<UTC>, Helm's simulation's
+sim-<UTC>), or a root itself (a generated run's folder, `python -m robot_platform.evaluation generate --out`). Its
+name is the episode's first part, so two sessions of one name in different roots are refused. It serves framed
+requests on stdin:
 
     request  {'id': n, 'op': 'list'}
              {'id': n, 'op': 'summary' | 'series', 'episode': '<session>/<name>'}
@@ -33,7 +38,8 @@ VERSION = 1
 MAX_REQUEST = 64 * 1024
 IDLE_EXIT_S = 600.0
 OPEN_FILES = 2
-SESSION_RE = re.compile(r'^live-\d{8}T\d{6}Z$')
+# A session folder's name: the robot's live-<UTC>, the simulation's sim-<UTC>, or a generated run's folder.
+SESSION_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
 NAME_RE = re.compile(r'^task_episode_[0-9a-f]{32}(\.partial)?$')
 REVIEWS = 'reviews.jsonl'
 POLICY_META = 'minerva_policy.json'  # Beside an exported policy's policy.pt (data/lerobot_policy.py).
@@ -43,15 +49,57 @@ MAX_NOTE = 300
 PARTITION = '/etc/minerva/cpu-partition.json'
 
 
-def resolve_episode(root, episode):
-    """The file of `episode` ('<session>/<name>') below `root`; a ValueError for anything else."""
+def _roots(roots):
+    """`roots` (one folder or several) as resolved paths, each once, in order."""
+    roots = [roots] if isinstance(roots, (str, os.PathLike)) else list(roots)
+    return list(dict.fromkeys(Path(root).expanduser().resolve() for root in roots))
+
+
+def sessions(roots):
+    """{session name: its folder} for the sessions in `roots`: a root holding an `episodes` folder is one session (a
+    generated run's folder; its subfolders are not looked at), else each subfolder holding one is. A ValueError where
+    two folders have one name: an episode's name would not say which it is."""
+    found = {}
+    for root in _roots(roots):
+        if (root / 'episodes').is_dir():
+            folders = [root]
+        elif root.is_dir():
+            folders = sorted(folder for folder in root.iterdir() if (folder / 'episodes').is_dir())
+        else:
+            folders = []
+        for folder in folders:
+            if not SESSION_RE.match(folder.name):
+                continue
+            if found.setdefault(folder.name, folder) != folder:
+                raise ValueError(
+                    f'Two episode folders are named {folder.name}: {found[folder.name]} and {folder}; rename one'
+                )
+    return found
+
+
+def _session(roots, session):
+    """The folder of the session named `session` (a SESSION_RE name) in `roots`, or None: only the folders that could
+    be it are looked at, so a request costs no listing."""
+    found = []
+    for root in _roots(roots):
+        folder = root if (root / 'episodes').is_dir() else root / session
+        if folder.name == session and (folder / 'episodes').is_dir() and folder not in found:
+            found.append(folder)
+    if len(found) > 1:
+        raise ValueError(f'Two episode folders are named {session}: {found[0]} and {found[1]}; rename one')
+    return found[0] if found else None
+
+
+def resolve_episode(roots, episode):
+    """The file of `episode` ('<session>/<name>') in `roots` (sessions); a ValueError for anything else."""
     if not isinstance(episode, str) or episode.count('/') != 1:
         raise ValueError('An episode is named <session>/<name>')
     session, name = episode.split('/')
     if not SESSION_RE.match(session) or not NAME_RE.match(name):
         raise ValueError(f'Not an episode name: {episode!r}')
-    path = (root / session / 'episodes' / (name + '.hdf5')).resolve()
-    if root not in path.parents or not path.is_file():
+    folder = _session(roots, session)
+    path = None if folder is None else (folder / 'episodes' / (name + '.hdf5')).resolve()
+    if path is None or folder not in path.parents or not path.is_file():
         raise ValueError(f'No such episode: {episode}')
     return path
 
@@ -71,10 +119,12 @@ def _roles(attrs):
 
 
 class Episodes:
-    """The episodes below one root, with a few files kept open and per-file facts cached by size and mtime."""
+    """The episodes in one root or several (sessions), with a few files kept open and per-file facts cached by size
+    and mtime. `root` is the first: the policies are beside it."""
 
-    def __init__(self, root):
-        self.root = Path(root).expanduser().resolve()
+    def __init__(self, roots):
+        self.roots = _roots(roots)
+        self.root = self.roots[0]
         self._open = OrderedDict()
         self._facts = {}
         self._reviews = {}  # A session's reviews by file size and mtime.
@@ -110,7 +160,7 @@ class Episodes:
         reviews.jsonl, flushed to disk. The episode file is never touched."""
         from datetime import datetime, timezone
 
-        path = resolve_episode(self.root, episode)
+        path = resolve_episode(self.roots, episode)
         if verdict not in (*VERDICTS, None):
             raise ValueError('A review is keep, discard, or none to clear it')
         if not isinstance(note, str) or len(note) > MAX_NOTE:
@@ -137,7 +187,7 @@ class Episodes:
     def file(self, episode):
         import h5py
 
-        path = resolve_episode(self.root, episode)
+        path = resolve_episode(self.roots, episode)
         stat = path.stat()
         key = (stat.st_size, stat.st_mtime_ns)
         held = self._open.pop(path, None)
@@ -157,11 +207,7 @@ class Episodes:
 
     def list(self):
         episodes = []
-        if not self.root.is_dir():
-            return episodes
-        for session in self.root.iterdir():
-            if not SESSION_RE.match(session.name) or not (session / 'episodes').is_dir():
-                continue
+        for session in sessions(self.roots).values():
             reviews = self.reviews(session)
             for path in (session / 'episodes').glob('task_episode_*.hdf5'):
                 name = path.name[: -len('.hdf5')]
@@ -199,16 +245,32 @@ class Episodes:
                     frames = int(telem.shape[0])
                     if frames > 1:
                         duration = float(telem[frames - 1] - telem[0])
+                try:
+                    metadata = json.loads(_text(attrs.get('metadata_json', '{}')))
+                except (TypeError, ValueError):
+                    metadata = {}
                 return dict(
                     complete=bool(_text(attrs.get('complete', False))),
                     frames=frames,
                     duration=duration,
                     collected_at=_text(attrs.get('collected_at')),
                     roles=_roles(attrs),
+                    # Where it came from: the robot ('real'), or a simulation, by Helm ('human') or generated.
+                    data_source=_text(attrs.get('data_source')),
+                    collection_mode=metadata.get('collection_mode') if isinstance(metadata, dict) else None,
                     error=None,
                 )
         except Exception as exc:  # noqa: BLE001 - a damaged or locked file is listed, with the reason.
-            return dict(complete=False, frames=0, duration=None, collected_at=None, roles=[], error=str(exc)[:200])
+            return dict(
+                complete=False,
+                frames=0,
+                duration=None,
+                collected_at=None,
+                roles=[],
+                data_source=None,
+                collection_mode=None,
+                error=str(exc)[:200],
+            )
 
     def summary(self, episode):
         f = self.file(episode)
@@ -316,10 +378,10 @@ def _read_exactly(stream, size):
     return data
 
 
-def serve(root, stdin, stdout, *, idle_exit_s=IDLE_EXIT_S):
+def serve(roots, stdin, stdout, *, idle_exit_s=IDLE_EXIT_S):
     import msgpack
 
-    episodes = Episodes(root)
+    episodes = Episodes(roots)
     last = [time.monotonic()]
     done = threading.Event()
 
@@ -402,12 +464,10 @@ def list_policies(directory):
 
 
 def main(argv):
-    root = Path.home() / 'minerva' / 'evidence'
-    if '--root' in argv:
-        root = Path(argv[argv.index('--root') + 1])
+    roots = [Path(argv[k + 1]) for k, arg in enumerate(argv[:-1]) if arg == '--root']
     if '--no-background' not in argv:
         background()
-    serve(root, sys.stdin.buffer, sys.stdout.buffer)
+    serve(roots or Path.home() / 'minerva' / 'evidence', sys.stdin.buffer, sys.stdout.buffer)
 
 
 if __name__ == '__main__':

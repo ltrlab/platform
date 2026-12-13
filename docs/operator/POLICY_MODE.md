@@ -28,6 +28,24 @@ each frame is labelled with who drove it (`policy` or `correction`), and the LeR
 and alignments between them ([dataset pipeline](../data/DATASET_PIPELINE.md)). Training does not yet weight corrections above the
 policy's stretches.
 
+### In simulation
+
+In `helm --sim` a policy drives the simulated arms the same way. Set up the task first if the policy uses cameras:
+that opens the scene, and the policy then reads the simulated cameras as it reads the robot's, through the capture
+profile's rate, age and skew bounds, roles and recording size (`--capture-profile`, else
+`config/devices/minerva-task-capture.json`) on the simulation's endpoints (`simulation.live_cameras.capture_profile`).
+Pedal **A** records the rollout in the simulation's scene, each frame labelled `policy` or `correction` with the
+lifecycle state, as on the robot. The card lists the policies in `<runs>/policies/` on this PC, beside the
+simulation's recordings, and any of the evaluator's reference policies runs here, since no motors move. A trained
+checkpoint needs torch in Helm's Python, which the development environment leaves out:
+[scripts/training_pc](../../scripts/training_pc/README.md) builds one that has it and opens Helm in it. Only an untrained
+ACT policy has run in the simulation so far: it loads, reads the cameras and drives.
+
+A simulated session opens with the arms hanging, which a policy taught with them raised has never seen. So when a policy
+says where its demonstrations began (`start_pose`), the first Engage in simulation aligns the arms to that pose, and
+the policy plans from there. After that, and always on the robot, Engage aligns to the policy's own first action. On the
+robot the operator raises the arms with the leaders and hands over ([LIVE_POLICY_RUN.md](LIVE_POLICY_RUN.md)).
+
 ## How it works
 
 - **The source** (`teleop/policy_source.py`): a chunk answers an observation taken at `obs_time`; row k is meant for
@@ -36,8 +54,12 @@ policy's stretches.
   0.2 s. A chunk is followed only within 1 s of its observation; without a fresh one the source gives no target and the lifecycle
   does what it does for lost leaders: it holds the last bounded target, then drops to Hold. An unanswered request is given up
   after 1 s and asked again.
+- **How long a chunk is followed:** by default the next is asked for as soon as one arrives. A packaged policy may ask to be
+  followed for a while first (`replan_s` in its `minerva_policy.json`, under that 1 s); those from the training PC ask for
+  0.7 s. A policy that learned to pause and then move, asked again before the pause is over, never moves: the first one scored
+  0 of 10 in simulation asked every 0.2 s, and 4 of 10 asked every second.
 - **By lifecycle state:** Hold (after Enable) shows one preview chunk; Engage aligns to it; Teleop is the rollout, asking for a
-  new chunk whenever none is pending and holding the aligned row until the first arrives; Hold (T), a source loss or a fault ends
+  new chunk whenever none is pending (and the last has been followed for as long as the policy asks) and holding the aligned row until the first arrives; Hold (T), a source loss or a fault ends
   the rollout, and Engage aligns anew from a new preview. Engage before the preview has arrived is refused with a note to press T
   again.
 - **The worker** (`teleop/policy_worker.py`): the policy runs in its own subprocess off the control CPUs so the loop never waits
@@ -59,4 +81,5 @@ policy's stretches.
 1. `hold_still` on the Jetson's virtual receiver, then live, attended: Engage aligns to the reference pose and holds.
 2. ACT trained on new demonstrations, exported and copied to `~/minerva/policies/<name>`, run on the virtual receiver with the
    live cameras, then live.
-3. Corrections recorded live; simulated cameras for policy mode in `helm --sim`.
+3. Corrections recorded live. In `helm --sim` the policy's cameras and its recorded rollouts work
+   ([In simulation](#in-simulation)); only an untrained policy has been run there.

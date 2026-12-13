@@ -596,8 +596,29 @@ body.has-banner main {
   flex-direction: column;
   justify-content: center;
   align-items: center;
-  padding: 80px 36px;
+  padding: 12px 16px;
   text-align: center;
+}
+/* The simulation's overview (sim_overview.js): drawn by the simulation, orbited by dragging. */
+.sim-overview {
+  width: 100%;
+  height: auto;
+  max-height: calc(100% - 72px);
+  object-fit: contain;
+  background: #000;
+  cursor: grab;
+  touch-action: none;
+}
+.sim-overview:active {
+  cursor: grabbing;
+}
+.sim-overview-bar {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  margin-top: 6px;
 }
 .task-window-note h2 {
   max-width: 420px;

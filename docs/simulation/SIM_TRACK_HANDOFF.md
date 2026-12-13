@@ -63,6 +63,8 @@ which a handoff cannot meet.
 
 ## Notes for training on the generated episodes
 
+- [scripts/training_pc](../../scripts/training_pc/README.md) trains LeRobot's ACT on them. The notes below are the in-house
+  trainer's.
 - Generated episodes carry `policy` authority on every row. `python/training/minerva_dataset.py` trains on human and
   correction rows by default, so it rejects them ("No valid training frames found"); allowing `policy` explicitly loads
   them. See [SIM_GENERATION.md](SIM_GENERATION.md).
@@ -87,5 +89,3 @@ which a handoff cannot meet.
 - **Scope.** The arms stay kinematic: no robot/table push-back and no gripper-to-gripper contact. The scene audits one arm
   passing into the other instead, and at the handoff the grippers clear each other by about 5 mm. Live `helm --sim` still
   uses kinematic grippers.
-- **Whether scripted simulation episodes may train a policy** is a dataset-contract decision. Today's loader excludes them
-  unless training allows the `policy` authority explicitly.

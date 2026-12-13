@@ -96,6 +96,40 @@ def test_the_head_follows_a_fresh_headset_pose_then_holds_and_returns_to_zero(te
     assert positions(core)['head_pan'] == pytest.approx(high, abs=0.02)
 
 
+def test_a_simulated_head_looks_where_it_is_aimed_until_a_headset_steers_it(teleop):
+    """helm --sim without a headset: the head starts looking at the task (`look`), is aimed by Helm's sliders, gives
+    way to a headset and goes back to its aim after it. No other head is aimed: it holds at its zero."""
+    plain, clock = teleop
+    with pytest.raises(ValueError, match='Only a simulated head'):
+        plain.aim({'pan': 0.1})
+    assert plain.status()['look'] is None
+    core = HeadTeleop(dict(plain.bundle, look={'neck_z': 0.1, 'neck_y': -0.5}), live=False, clock=clock)
+    core.build()
+    try:
+        joints = lambda: core.status()['joints']  # noqa: E731
+        run(core, clock, 0.1, 'idle')
+        assert joints() == pytest.approx({'neck_z': 0.1, 'neck_y': -0.5}, abs=0.01)  # From the start, limp.
+        for action in ('enable', 'engage'):
+            run(core, clock, 0.5, action)
+        assert core.state == 'TELEOP' and core.source == 'look'
+        assert core.aim({'pan': -0.2}) == pytest.approx({'pan': -0.2, 'tilt': -0.5})
+        run(core, clock, 2.0)
+        assert joints() == pytest.approx({'neck_z': -0.2, 'neck_y': -0.5}, abs=0.01)
+        run(core, clock, 2.0, pose=(0.3, 0.1))
+        assert core.source == 'headset' and joints() == pytest.approx({'neck_z': 0.3, 'neck_y': 0.1}, abs=0.02)
+        run(core, clock, RETURN_AFTER_S + 3.0)  # The headset is gone: back to the aim, not its zero.
+        assert core.source == 'look' and joints() == pytest.approx({'neck_z': -0.2, 'neck_y': -0.5}, abs=0.01)
+        low = core.status()['look']['range']['tilt'][0]
+        assert core.aim({'tilt': -3.0})['tilt'] == pytest.approx(low)  # Past its range: its end.
+        assert core.aim({'home': True}) == pytest.approx({'pan': 0.1, 'tilt': -0.5})
+        for wrong in ({}, {'yaw': 1.0}, {'pan': 'left'}, {'pan': float('nan')}, {'home': False}):
+            with pytest.raises(ValueError):
+                core.aim(wrong)
+        assert core.fault is None
+    finally:
+        core.close()
+
+
 def test_disable_leaves_the_head_limp_and_a_fault_stops_its_cycles(teleop):
     core, clock = teleop
     for action in ('idle', 'enable'):

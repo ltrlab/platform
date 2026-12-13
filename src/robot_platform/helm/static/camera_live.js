@@ -35,7 +35,8 @@ export function parseCameraPacket(packet) {
     throw new Error('Invalid camera header size');
   const metadata = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array(packet, 4, length)));
   if (
-    !(Object.hasOwn(ROLES, metadata.role) || metadata.role === 'head_depth') ||
+    // The headset's 3D picture (head_depth) and a simulation's overview (sim_overview.js) are roles a viewer asks for.
+    !(Object.hasOwn(ROLES, metadata.role) || metadata.role === 'head_depth' || metadata.role === 'overview') ||
     !Number.isSafeInteger(metadata.sequence) ||
     metadata.sequence < 0 ||
     !Number.isFinite(metadata.age_s) ||
@@ -157,14 +158,18 @@ export class LiveCameraView {
     if (changed) this.stop('Disconnected');
     this.sync();
   }
+  streams() {
+    // The robot's cameras, or in simulation the task scene's simulated cameras through the same relay.
+    return this.robotMode === 'robot' || this.robotMode === 'simulation';
+  }
   stackedLayout() {
-    return this.scope === 'teleop' && this.robotMode === 'robot' && !!this.wide?.matches;
+    return this.scope === 'teleop' && this.streams() && !!this.wide?.matches;
   }
   wanted() {
     return (
       !!this.scope &&
       (this.mode === 'cameras' || this.stacked) &&
-      this.robotMode === 'robot' &&
+      this.streams() &&
       !!this.token &&
       !this.paused &&
       !document.hidden &&
@@ -172,21 +177,24 @@ export class LiveCameraView {
     );
   }
   sync() {
-    const physical = this.robotMode === 'robot';
+    const streams = this.streams();
     this.stacked = this.stackedLayout();
     if (this.stacked) this.paused = false; // Stacked, the cameras are part of Teleop's view: nothing to pause.
-    this.showing = !!this.scope && physical && (this.mode === 'cameras' || this.stacked);
+    this.showing = !!this.scope && streams && (this.mode === 'cameras' || this.stacked);
     $('preview-view-choice').hidden = !this.scope;
     $('camera-live-view').hidden = !this.showing;
     document.body.dataset.cameraView = this.stacked ? 'stacked' : this.showing ? 'cameras' : 'model';
     for (const button of document.querySelectorAll('[data-preview-view]')) {
       button.hidden = this.stacked; // Both show at once.
-      button.disabled = button.dataset.previewView === 'cameras' && !physical;
+      button.disabled = button.dataset.previewView === 'cameras' && !streams;
       button.setAttribute('aria-pressed', String(button.dataset.previewView === (this.showing ? 'cameras' : 'model')));
     }
+    const simulated = this.robotMode === 'simulation';
+    $('camera-live-title').textContent = simulated ? 'SIMULATED CAMERAS' : 'PHYSICAL CAMERAS';
+    $('camera-live-view').setAttribute('aria-label', simulated ? 'Live simulated cameras' : 'Live physical cameras');
     $('camera-live-note').textContent =
       this.robotMode === 'simulation'
-        ? 'Physical camera feeds are unavailable in simulation. Use the simulation scene window.'
+        ? 'Simulated cameras, drawn by the task scene while a session runs with the task set up. No physical camera.'
         : 'Live physical cameras appear in the camera pane. Preview freshness is separate from recording readiness.';
     $('camera-pause').textContent = this.paused ? 'Resume preview' : 'Pause preview';
     $('camera-pause').hidden = !this.showing || this.stacked;
@@ -299,7 +307,9 @@ export class LiveCameraView {
     if (state.type !== 'status' || state.stale_after_s !== STALE_S || !state.cameras) throw new Error('Invalid status');
     $('camera-stream-status').textContent =
       state.error ||
-      (state.link === 'slow' ? 'Slow link · fewer frames per camera' : 'Physical preview · up to 10 fps per camera');
+      (state.link === 'slow'
+        ? 'Slow link · fewer frames per camera'
+        : `${this.robotMode === 'simulation' ? 'Simulated' : 'Physical'} preview · up to 10 fps per camera`);
     const transit = this.transitBound(state.viewer_heartbeat);
     for (const [name, role] of this.roles) {
       const camera = state.cameras[name];

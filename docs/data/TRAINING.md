@@ -14,6 +14,7 @@ a GPU machine, export the policy, evaluate it, and load it in Helm's policy mode
 | Export a policy and load it on the Jetson | Ran for a 14-axis ACT smoke policy (loaded and answered a `(100, 14)` chunk; see [POLICY_MODE.md](../operator/POLICY_MODE.md)). |
 | A trained policy driving the arms | Not shown on the robot. |
 | A policy trained on format 9's arms driving the robot | **Not shown.** Export with `--joints left,right` (the 14 arm axes, each found by name); policy mode takes the policy's joints by name. Neither has run on real format 9 data. |
+| The whole path on one PC, simulated or from the robot | Works on simulated demonstrations, up to a real training ([scripts/training_pc](../../scripts/training_pc/README.md)). From the robot it is tested offline only ([LIVE_POLICY_RUN.md](../operator/LIVE_POLICY_RUN.md)). No policy has been trained either way yet. |
 | A policy trained on all 16 axes driving the robot | **Not possible.** Policy mode drives the 14 arm axes and `data/lerobot_policy.py` refuses a policy with other joints. Driving the head from a policy is future work. |
 
 What a person does today: record and review format 9 episodes (once the first live check passes) and export them. For
@@ -33,6 +34,9 @@ The exporter takes only complete episodes marked Keep. Partial files (`.partial.
 never exported.
 
 ## 2. Copy episodes off the robot
+
+On the training PC, `train_policy.py fetch` does this, with only the recordings marked Keep, and checks them
+([LIVE_POLICY_RUN.md](../operator/LIVE_POLICY_RUN.md)). By hand:
 
 The exporter reads a copy of the evidence folder. Copy it with any file transfer that reaches the Jetson, for example:
 
@@ -65,6 +69,7 @@ python -m robot_platform.data.lerobot_export --evidence ~/minerva-episodes --out
 | `--include-unreviewed` | Also export episodes with no verdict. Discarded ones are still skipped. |
 | `--pre-takeover-s S` | Policy sessions: seconds dropped before each operator take-over, default 1. |
 | `--min-stretch-s S` | Policy sessions: the shortest policy or correction stretch kept, default 0.5. |
+| `--hold-out N` | Keep one recording in N out of the dataset and list it in the provenance, to check a policy on. |
 | `--dry-run` | Print what would be exported and why others are refused. |
 
 What it does to each episode:
@@ -83,8 +88,9 @@ What it does to each episode:
 - Format 9 adds `observation.effort`, `observation.velocity` and `observation.head_camera_pose`, but only when **every
   exported row of every episode has them** (`complete_extras`). One row without a valid reading leaves that feature out
   of the whole dataset. Only the exported joints count: the head's missing readings do not drop the arms' effort or
-  velocity from an arms-only export. The exporter refuses simulated episodes today ([generated data](#generated-data)).
-- Never mixes episodes that differ in axes, cameras, image size or extras: the later episode is refused and listed. Export
+  velocity from an arms-only export.
+- Never mixes the robot's episodes with the simulation's, or episodes that differ in axes, cameras, image size or
+  extras: the later episode is refused and listed. Export
   such episodes as separate datasets. With `--joints` the exported joints are compared, so episodes recorded in another
   order, or with more axes, share one dataset.
 - Writes `meta/minerva_provenance.json`: each exported episode's source file, hash, review, kept span and who drove it.
@@ -187,8 +193,13 @@ python scripts/sim/generate_parallel.py --out DIR --episodes 120 --workers 4 -- 
 
 `generate_parallel.py` runs several workers on one machine. On the training server, `gen_parallel.py` is its Linux
 port, started with `launch_gen.sh` and watched with `gen_status.sh`. Generated episodes are format 9 with the
-simulated head fixed at the neck's zero and no head effort, velocity or pose sample (NaN, masked). **The LeRobot
-exporter refuses them.** Every row says authority `policy`, which the exporter reads as a Helm policy session, and the
-simulated scene's task state names no lifecycle state, so each is refused as "a policy episode whose rows do not all say
-their lifecycle state" (reproduced 2026-11-08, with and without `--joints`). `train_minerva.py` reads them directly.
-They train the pipeline; they are not robot data and are never marked `sim2real_validated`.
+simulated head fixed at the neck's zero and no head effort, velocity or pose sample (NaN, masked).
+
+The exporter takes a generated episode whole, as the demonstrator's (its rows say authority `policy`, but no policy
+session recorded it). Give `--joints left,right`, and `--include-unreviewed`: nobody reviews them, and the generator
+keeps only successes. [scripts/training_pc](../../scripts/training_pc/README.md) does this, trains ACT on them and
+scores it in the simulation, all on one PC. `train_minerva.py` also reads the files directly, but learns all 16 recorded
+axes, and the evaluator and Helm refuse its 16-axis checkpoint.
+
+Scripted demonstrations may train a policy (user decision, 2026-12-10). They are not robot data: they are never mixed
+with it in a dataset, and never marked `sim2real_validated`.

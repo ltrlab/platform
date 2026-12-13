@@ -88,8 +88,10 @@ def main(argv=None):
     parser.add_argument(
         '--episodes',
         type=Path,
-        help="Replay episodes from this local directory (live-*/episodes/*.hdf5) instead of Minerva's "
-        'Jetson; a live replay with the loop on this PC reads them here too',
+        action='append',
+        help="Replay episodes from this local directory instead of Minerva's Jetson (its live-*/episodes/*.hdf5, or "
+        "a generated run's folder); give it again for more. A live replay with the loop on this PC reads them here "
+        "too. With --sim, Replay also lists the simulation's own recordings",
     )
     parser.add_argument(
         '--on-robot',
@@ -201,7 +203,21 @@ def main(argv=None):
                     session.profile_path.parent,
                 ),
             )
-        teleop = leaders = tune = bridge = None
+        teleop = leaders = tune = bridge = live = None
+        if args.sim:
+            # A runs folder without confirmed joint directions mirrors joints: the documented ones stand in here.
+            from robot_platform.evaluation.plants import DOCUMENTED_ASSET, documented_directions
+
+            if session.asset_id == DOCUMENTED_ASSET:
+                turned = session.simulate_directions(documented_directions(session.steps))
+                if turned:
+                    print(
+                        f'Simulation: {args.runs} has not confirmed the joint directions; using the documented ones '
+                        f'({", ".join(turned)} reversed). Nothing is saved.',
+                        flush=True,
+                    )
+        # Replay's folders on this PC: the simulation's own recordings (TeleopSession.sim_directory), then --episodes.
+        episode_roots = [*([Path(args.runs) / (session.asset_id + '-sim')] if args.sim else []), *(args.episodes or [])]
         if args.on_robot:
             # The leader arms stay on the operator PC: its GELLO bridge joins Helm here (helm.bridge).
             from .bridge import BridgeHub
@@ -222,6 +238,7 @@ def main(argv=None):
             if args.sim:
                 # The simulator's actuator file, beside the servo calibration: the motors it matches take the values
                 # sim2real fitted on real teleop.
+                from robot_platform.simulation.live_cameras import CAMERA_ROLES, OVERVIEW, free_endpoints
                 from robot_platform.simulation.minerva_sim import actuators_path
                 from robot_platform.simulation.workcell import resolve, workcell_path
 
@@ -231,10 +248,15 @@ def main(argv=None):
                     measured = workcell_path(session.profile_path, session.asset_id)
                     workcell = str(measured) if measured.is_file() else 'synthetic'
                 resolve(workcell)  # A bad workcell file stops Helm here, not at Start session.
+                # This Helm's own loopback ports for the simulated cameras, the overview, the head pose and the
+                # overview's view control, never the robot's: the task scene publishes on them and the camera relay
+                # below reads them.
+                live = free_endpoints((*CAMERA_ROLES, OVERVIEW, 'head_pose', 'view'))
                 simulation = {
                     'actuators': str(actuators_path(session.profile_path, session.asset_id)),
                     'visual_mode': args.sim_visual_mode or 'collision_proxy',
                     'workcell': workcell,
+                    'live': live,
                 }
             teleop = TeleopSession(
                 session,
@@ -244,14 +266,26 @@ def main(argv=None):
                 target='pc' if args.sim else 'jetson' if args.on_robot else args.loop,
                 simulation=simulation,
                 capture_profile=args.capture_profile,
-                episodes=args.episodes,
+                episodes=episode_roots,
                 bridge=bridge,
             )
             if not args.sim:
                 from .tune import TuneSession, tune_profile
 
                 tune = TuneSession(session, tune_profile(args.teleop), target=args.loop)
-        check = cameras = camera_video = None
+        check = cameras = camera_video = sim_view = None
+        if live is not None:
+            # The simulated cameras through the robot's own relay, run here as a child process (local_relay): the
+            # browser and the headset show them as they show the robot's. No SSH, no camera settings. The page aims
+            # the overview through the view control.
+            from robot_platform.simulation.live_cameras import ViewControl, relay_roles
+            from .camera_video import CameraVideo, local_relay
+
+            roles = relay_roles(live)
+            camera_video = CameraVideo(
+                None, address=lambda: None, open_relay=local_relay(roles, live['head_pose']), roles=roles
+            )
+            sim_view = ViewControl(live['view'])
         if not args.sim:
             from robot_platform.ops.check import DEFAULT_TELEOP
             from .check import CheckWorkspace
@@ -323,10 +357,8 @@ def main(argv=None):
         from .episodes import EpisodeLibrary, local_transport, robot_transport
 
         episodes = (
-            EpisodeLibrary(local_transport(args.episodes))
-            if args.episodes
-            else None
-            if args.sim
+            EpisodeLibrary(local_transport(episode_roots))
+            if episode_roots
             else EpisodeLibrary(robot_transport(session.profile_path, lambda: session.address))
         )
         # Minerva's UPS: the battery pill and banner, and Helm's part in a low-battery shutdown (helm.ups).
@@ -385,6 +417,7 @@ def main(argv=None):
             simulation_only=args.sim,
             cameras=cameras,
             camera_video=camera_video,
+            sim_view=None if sim_view is None else sim_view.send,
             episodes=episodes,
             ups=ups,
             access=access,

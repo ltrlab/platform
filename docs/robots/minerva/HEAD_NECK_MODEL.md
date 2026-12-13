@@ -20,7 +20,9 @@ account allowed (631 requests).
 - **Preview:** the profile `Minerva (Head V1)` shows the head with neck sliders in the 3D viewer. It has no collision
   model of its own.
 - **Unchanged:** the active model (`urdf/minerva/model.json` and `minerva.urdf`), the collision models, the limit
-  reviews and the MuJoCo export. The active model has no neck.
+  reviews and the MuJoCo export. The active model has no neck. Helm `--sim` draws this model's two neck links in its
+  task scene, without collisions, and carries the head camera on them
+  ([MINERVA_TASK_SCENE.md](../../simulation/MINERVA_TASK_SCENE.md)).
 
 The robot definition names the neck's motors `head_pan` and `head_tilt`; they drive the CAD joints `neck_z` and
 `neck_y` through the head's directions, as an arm motor drives its CAD joint.

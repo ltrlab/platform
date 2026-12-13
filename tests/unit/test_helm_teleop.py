@@ -457,6 +457,8 @@ def test_scheduling_hints_apply_to_another_process(tmp_path, monkeypatch):
     monkeypatch.setattr(scheduling, 'PARTITION', str(tmp_path / 'none.json'))  # Linux: no CPU split here.
     child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])
     try:
+        if sys.platform == 'win32':  # A simulation's scene: never slowed, but no more urgent than anything else.
+            assert prefer_responsive(child.pid, priority=False) == ['no_power_throttling']
         applied = prefer_responsive(child.pid)
         if sys.platform == 'win32':
             assert applied == ['no_power_throttling', 'high_priority']

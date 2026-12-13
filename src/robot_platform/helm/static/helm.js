@@ -1,15 +1,16 @@
 import { SettingsPanel } from './settings.js';
 import { LiveCameraView } from './camera_live.js';
 import { PedalControls, presentation, recordingLabel, recordingMode, StateOrder } from './pedals.js';
-import { LiveReplayCard, ReplayView, replayTelemetry } from './replay.js';
+import { LiveReplayCard, ReplayView, replayTelemetry, linkedEpisode } from './replay.js';
 import { driverText, HOLD_STILL, policyLabel, policyNote, policyOptions, policyStats, switchLabel } from './policy.js';
 import { GRIP_SETTINGS, gripLive, gripSettingText, gripSliderValue, gripView } from './grip.js';
 import { upsView } from './ups.js';
 import { powerView } from './power.js';
 import { bridgeView, headsetLinks, networkView } from './network.js';
-import { headView } from './head.js';
+import { headView, lookView, signedDegrees } from './head.js';
 import { taskView } from './task_view.js';
 import { HeadsetMirror } from './headset_mirror.js';
+import { SimOverview } from './sim_overview.js';
 import { headSetupView } from './head_setup.js';
 import {
   captureBlock,
@@ -781,7 +782,45 @@ function renderHead(state) {
   $('head-headset').textContent = view.headset;
   $('head-zero').disabled = !view.zero;
   $('head-restart').hidden = !view.restart;
+  const look = lookView(state.teleop);
+  $('head-look').hidden = !look;
+  if (!look || performance.now() - headAimedAt < 1000) return; // The sliders are the operator's while they move them.
+  for (const axis of ['pan', 'tilt']) {
+    const slider = $(`head-${axis}`);
+    Object.assign(slider, { min: look[axis].min, max: look[axis].max });
+    slider.value = look[axis].value;
+    showAim(axis);
+  }
 }
+// The simulated head's sliders: the newest aim, at most ten a second.
+let headAim = null,
+  headAimedAt = -Infinity;
+const showAim = (axis) =>
+  ($(`head-${axis}-value`).textContent = signedDegrees((Number($(`head-${axis}`).value) * Math.PI) / 180));
+async function aimHead(aim) {
+  try {
+    await request('/api/helm/sim/head', aim);
+  } catch (error) {
+    say(error.message, 'bad');
+  }
+}
+for (const axis of ['pan', 'tilt']) {
+  $(`head-${axis}`).oninput = (event) => {
+    if (!headAim)
+      setTimeout(() => {
+        const aim = headAim;
+        headAim = null;
+        aimHead(aim);
+      }, 100);
+    headAimedAt = performance.now();
+    headAim = { ...headAim, [axis]: (Number(event.target.value) * Math.PI) / 180 };
+    showAim(axis);
+  };
+}
+$('head-look-home').onclick = () => {
+  headAimedAt = -Infinity;
+  aimHead({ home: true });
+};
 $('head-zero').onclick = () =>
   act('/api/helm/xr/zero', {}, "Zeroed: where the headset looks is the head's straight ahead.");
 $('head-restart').onclick = () => act('/api/helm/teleop/head/restart', {}, 'Restarting the head…');
@@ -791,6 +830,13 @@ const headsetMirror = new HeadsetMirror({
   picture: $('headset-picture'),
   strip: $('headset-strip'),
   panel: $('headset-panel'),
+});
+// helm --sim: the whole task scene while it runs, drawn by the simulation and orbited here (sim_overview.js).
+const simOverview = new SimOverview({
+  canvas: $('sim-overview'),
+  status: $('sim-overview-status'),
+  reset: $('sim-overview-reset'),
+  post: (view) => request('/api/helm/sim/view', view),
 });
 function renderHeadset(state) {
   const view = headView(state.teleop, state.xr, location.host),
@@ -1511,7 +1557,8 @@ function renderTaskViewer(state, cameras = false) {
   }
   $('model-view').hidden = paused;
   $('task-window-note').hidden = !taskWindow;
-  $('model-heading').textContent = paused ? 'LIVE TELEMETRY' : 'MODEL & TELEMETRY';
+  simOverview.update(state, taskWindow); // Streamed and asked for only while the task scene runs in simulation.
+  $('model-heading').textContent = taskWindow ? 'TASK SCENE' : paused ? 'LIVE TELEMETRY' : 'MODEL & TELEMETRY';
 }
 
 function renderTask(state) {
@@ -3777,6 +3824,16 @@ try {
 } catch {
   showTab('check');
 }
+// A link to one recording opens it in Replay, once: the address goes back to Helm's own.
+function openLinkedReplay() {
+  const episode = linkedEpisode(location.hash);
+  if (!episode) return;
+  history.replaceState(null, '', location.pathname + location.search);
+  showTab('replay');
+  replayView.load(episode);
+}
+addEventListener('hashchange', openLinkedReplay);
+openLinkedReplay();
 
 $('connect').onclick = () => {
   const viewing = last?.live_view ? last.live_view.enabled : last?.link?.running;

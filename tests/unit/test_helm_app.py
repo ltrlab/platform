@@ -120,6 +120,30 @@ def test_the_readers_supply_voltages_are_kept_by_drive_with_their_age(helm):
     assert helm.snapshot()['supply']['left_arm_j1']['volts'] == 47.83
 
 
+def test_a_simulation_uses_documented_directions_for_unconfirmed_joints_and_saves_none_of_it(helm, tmp_path):
+    """A fresh runs folder's +1 for every joint mirrored the right arm in helm --sim and in Replay. The folder is a
+    real robot's too, so nothing is saved or marked confirmed, and what the operator set there stays."""
+    from robot_platform.evaluation.plants import documented_directions
+
+    fresh = HelmSession(PROFILE, runs=tmp_path / 'fresh', limits=tmp_path / 'limits.json')
+    try:
+        documented = documented_directions(fresh.steps)
+        saved = fresh.state_path.read_bytes()
+        assert fresh.simulate_directions(documented) == ['right_arm_j1', 'right_arm_j3', 'right_arm_j4']
+        signs = {joint: row['sign'] for joint, row in fresh.mapping.items()}
+        assert signs == {joint: row['sign'] for joint, row in documented.items()}
+        assert not any(row['direction_verified'] for row in fresh.mapping.values())
+        fresh._persist_state()
+        assert fresh.state_path.read_bytes() == saved  # Every joint still +1 and unconfirmed there.
+    finally:
+        fresh.close()
+    # The seeded session confirmed both J1s; a flip here is the operator's, confirmed or not.
+    helm.mapping['right_arm_j3'].update(sign=1)
+    helm.state['preview_edits'] = [{'command': 'flip right_arm_j3'}]
+    assert helm.simulate_directions(documented_directions(helm.steps)) == ['right_arm_j4']
+    assert helm.mapping['right_arm_j3']['sign'] == 1 and helm.mapping['right_arm_j1']['sign'] == -1
+
+
 def test_live_frames_drive_the_model_and_record_limits(helm):
     sweep(helm, 'left_arm_j2', [0.0, -0.6, -0.6, 0.9, 0.9])
     guide = helm.guide()

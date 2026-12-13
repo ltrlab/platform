@@ -79,6 +79,9 @@ class HeadTeleop:
         self._stepped, self._aligned, self.limited = None, False, False  # Stepping clear of the shoulder (_clear).
         self.rest = None  # Where the head rested when the session began ({motor: raw rad}): Return ends there.
         self.returning = None  # Return's stage: 'centre' (to the reference), then 'rest'; None otherwise.
+        # A simulated head's own place to look without a headset ({motor: raw rad}; `bundle['look']`, the neck's CAD
+        # angles), and where it started; None for any other head, which goes to its zero.
+        self.look = self.look_home = None
         self._disable_next = False
         self.timings = deque(maxlen=TIMINGS)  # Each cycle's (_timing), for the fault record.
         self.restarts = 0  # Restarts that re-armed the head.
@@ -144,6 +147,12 @@ class HeadTeleop:
         by_joint = {m['joint']: m for m in reference['motors']}
         self.pan, self.tilt = by_joint[clearance.PAN]['name'], by_joint[clearance.TILT]['name']
         self.centre = {m['name']: float(m['raw_reference_rad']) for m in reference['motors']}
+        # The headset's yaw and pitch are the CAD angles of neck_z and neck_y; each motor maps from its CAD joint.
+        self.axes = {
+            row['actuator']: (joint, row['scale'], row['offset']) for joint, row in derived['joint_map'].items()
+        }
+        if not self.live and self.bundle.get('look') is not None:
+            self.look = self.look_home = self._looking(self.bundle['look'])
         if self.live:
             receiver = self.open_receiver(config, reference)
 
@@ -162,8 +171,10 @@ class HeadTeleop:
                 low, high = self.usable[self.tilt]
                 self.rest[self.tilt] = low if self.clearance.down < 0 else high
             self.rest.update(self.bundle.get('rest_pose') or {})
+            if self.look is not None:
+                self.rest.update(self.look)  # A simulated head starts, and Return ends, where it looks.
             receiver = self.open_harness(config, [self.rest[name] for name in joints])
-            epoch = self.clock()
+            epoch = self._epoch = self.clock()
 
             def exchange(request):
                 now_ms = max(receiver.now_ms, int((self.clock() - epoch) * 1000))
@@ -207,10 +218,6 @@ class HeadTeleop:
         )
         self.names = names
         self.zero = {row['name']: row['zero_position'] for row in derived['lifecycle']}
-        # The headset's yaw and pitch are the CAD angles of neck_z and neck_y; each motor maps from its CAD joint.
-        self.axes = {
-            row['actuator']: (joint, row['scale'], row['offset']) for joint, row in derived['joint_map'].items()
-        }
         self.speeds = {
             row['name']: {'align': row['align_speed'], 'follow': row['max_velocity'], 'return': row['shutdown_speed']}
             for row in rows
@@ -266,6 +273,28 @@ class HeadTeleop:
         except Exception:
             self.feed = None
 
+    def sample(self):
+        """The virtual head as a simulation draws and records it (simulation.task_scene): its latest reading on this
+        loop's clock (`time`, s), each motor's raw position and velocity ({motor: rad, rad/s}) and the neck's CAD
+        angles through its axes ({neck_z, neck_y}). None for the live head, whose pose feed carries it, and before its
+        first reading. It reads the harness's last reply only: it never steps or commands the head."""
+        if self.live or getattr(self, 'receiver', None) is None:
+            return None
+        last = getattr(self.receiver, 'last', None) or {}
+        status, feedback = last.get('status') or {}, last.get('feedback') or []
+        names = status.get('joint_names') or list(self.names)
+        if type(status.get('now_ms')) not in (int, float) or len(feedback) != len(names):
+            return None
+        position = {name: float(row['position']) for name, row in zip(names, feedback)}
+        velocity = {name: float(row['velocity']) for name, row in zip(names, feedback)}
+        angles = {joint: position[motor] * scale + offset for motor, (joint, scale, offset) in self.axes.items()}
+        return {
+            'time': self._epoch + status['now_ms'] / 1000,
+            'position': position,
+            'velocity': velocity,
+            'angles': angles,
+        }
+
     # -- the headset -------------------------------------------------------------------------
 
     def pose(self, yaw, pitch, *, now=None):
@@ -275,22 +304,58 @@ class HeadTeleop:
         self._pose = (float(yaw), float(pitch), self.clock() if now is None else now)
         self._poses += 1
 
+    def _positions(self, angles):
+        """Each motor's raw position ({motor: rad}) for the neck's CAD angles, inside its usable range."""
+        positions = {}
+        for motor, (joint, scale, offset) in self.axes.items():
+            low, high = self.usable[motor]
+            positions[motor] = min(max((angles[joint] - offset) / scale, low), high)
+        return positions
+
+    def _looking(self, angles):
+        """`_positions`, clear of the shoulder where its clearance is saved."""
+        positions = self._positions(angles)
+        if self.clearance is not None:
+            pan, tilt = self.clearance.clamp(
+                positions[self.pan] - self.centre[self.pan], positions[self.tilt] - self.centre[self.tilt]
+            )
+            positions.update({self.pan: self.centre[self.pan] + pan, self.tilt: self.centre[self.tilt] + tilt})
+        return positions
+
+    def aim(self, request):
+        """Aim a simulated head for when no headset steers it: {'pan', 'tilt'} (the neck's CAD angles, rad; a missing
+        one stays), or {'home': True} back to where it started. It moves as it follows a headset: in TELEOP, at its
+        own speeds and inside its range. Returns the angles it took. Refused for a real head."""
+        if self.look is None:
+            raise ValueError('Only a simulated head is aimed without a headset')
+        if request == {'home': True}:
+            self.look = dict(self.look_home)
+            return self._looks_at()
+        if not isinstance(request, dict) or not request or set(request) - {'pan', 'tilt'}:
+            raise ValueError('Aim the head with pan and tilt, or home')
+        if any(type(value) not in (int, float) or not math.isfinite(value) for value in request.values()):
+            raise ValueError('The head is aimed at finite angles')
+        now = self._looks_at()
+        self.look = self._looking(
+            {clearance.PAN: request.get('pan', now['pan']), clearance.TILT: request.get('tilt', now['tilt'])}
+        )
+        return self._looks_at()
+
+    def _looks_at(self):
+        angles = {joint: self.look[motor] * scale + offset for motor, (joint, scale, offset) in self.axes.items()}
+        return {'pan': angles[clearance.PAN], 'tilt': angles[clearance.TILT]}
+
     def _following(self, now):
         """The positions the head should take now ({motor: raw rad}) and where they come from."""
         if self.returning is not None:
             return dict(self.zero if self.returning == 'centre' else self.rest_target), 'returning'
         if self._pose is not None and now - self._pose[2] <= POSE_FRESH_S:
-            angles = {'neck_z': self._pose[0], 'neck_y': self._pose[1]}
-            positions = {}
-            for motor, (joint, scale, offset) in self.axes.items():
-                low, high = self.usable[motor]
-                positions[motor] = min(max((angles[joint] - offset) / scale, low), high)
-            self._held = positions
-            return positions, 'headset'
+            self._held = self._positions({'neck_z': self._pose[0], 'neck_y': self._pose[1]})
+            return self._held, 'headset'
         if self._held is not None and self._pose is not None and now - self._pose[2] <= RETURN_AFTER_S:
             return self._held, 'holding'
         self._held = None
-        return dict(self.zero), 'zero'
+        return (dict(self.zero), 'zero') if self.look is None else (dict(self.look), 'look')
 
     def _clear(self, desired):
         """Toward `desired` in steps the lifecycle takes whole, each clear of the shoulder: the lifecycle moves each
@@ -509,6 +574,12 @@ class HeadTeleop:
             else:
                 self._disable_next = True
 
+    def _look_range(self):
+        ends = {}
+        for motor, (joint, scale, offset) in self.axes.items():
+            ends[joint] = sorted(value * scale + offset for value in self.usable[motor])
+        return {'pan': ends[clearance.PAN], 'tilt': ends[clearance.TILT]}
+
     def status(self):
         now = self.clock()
         pose = (
@@ -545,6 +616,8 @@ class HeadTeleop:
             'camera_twin': getattr(self, 'camera_twin', None),
             # Whether the shoulder clearance holds the head above where the headset looks, this cycle.
             'clearance': None if self.clearance is None else {'limited': self.limited},
+            # A simulated head's aim without a headset (aim): the neck's CAD angles now, and each one's range.
+            'look': None if self.look is None else dict(self._looks_at(), range=self._look_range()),
         }
 
     def close(self):

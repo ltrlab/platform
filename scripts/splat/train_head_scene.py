@@ -23,7 +23,12 @@ densification. Every eighth frame is held out and scored (PSNR). The results are
 spherical harmonics, opacity, scales, rotations) and the compact .splat the headset draws (write_splat), with a
 report naming the world they are in.
 
-    python train_head_scene.py <capture> <out.ply> [--steps 7000] [--sh 3]
+    python train_head_scene.py <capture> <out.ply> [--also <capture> ...] [--steps 7000] [--sh 3]
+
+A phone's capture placed on the table's tags (robot_platform.real2sim.register) is a scene of kind "phone_scene", its
+world the tags' rectangle ("rectangle"); each of its frames carries its own color_intrinsics and depth_intrinsics
+(the phone's lens refocuses), which override the scene's. `--also` trains one scene from several captures in the same
+world: a phone's with the robot's own cameras', say (docs/simulation/REAL2SIM.md).
 """
 
 import argparse
@@ -64,30 +69,49 @@ def intrinsics(k):
     return np.array([[k['fx'], 0, k['cx']], [0, k['fy'], k['cy']], [0, 0, 1]], dtype=np.float64)
 
 
+KINDS = ('head_scene', 'phone_scene')
+
+
+def load_frames(folders):
+    """The captures' frames, as (colour picture uint8 H x W x 3, pose camera to world 4 x 4, colour K, depth
+    registered into the picture in metres, 0 for none), and the world they are all in. A frame's own intrinsics
+    override its scene's; each frame's robot_in_world comes before its pose."""
+    frames, worlds = [], set()
+    for folder in [folders] if isinstance(folders, (str, Path)) else folders:
+        folder = Path(folder)
+        scene = json.loads((folder / 'scene.json').read_text())
+        if scene.get('schema') != 1 or scene.get('kind') not in KINDS:
+            raise ValueError(f'{folder} is not a scene capture ({", ".join(KINDS)})')
+        worlds.add(scene.get('world', 'robot'))
+        r, t = np.asarray(scene['to_color']['rotation'], float), np.asarray(scene['to_color']['translation'], float)
+        scale = float(scene['depth_scale'])
+        for frame in scene['frames']:
+            ck = frame.get('color_intrinsics', scene['color_intrinsics'])
+            dk = frame.get('depth_intrinsics', scene['depth_intrinsics'])
+            color_k, depth_k = intrinsics(ck), intrinsics(dk)
+            image = np.asarray(Image.open(io.BytesIO((folder / frame['color']).read_bytes())).convert('RGB'))
+            if image.shape[:2] != (ck['height'], ck['width']):
+                raise ValueError(f"{frame['color']} is {image.shape[1]}x{image.shape[0]}, not the intrinsics' size")
+            raw = np.frombuffer(zlib.decompress((folder / frame['depth']).read_bytes()), '<u2')
+            depth = raw.reshape(dk['height'], dk['width']).astype(np.float64) * scale
+            world = pose_matrix(frame['robot_in_world']) if frame.get('robot_in_world') else np.eye(4)
+            registered = register(depth, depth_k, color_k, r, t, ck['width'], ck['height']).astype(np.float32)
+            frames.append((image, world @ pose_matrix(frame['pose']), color_k, registered))
+    if len(worlds) != 1:
+        raise ValueError(f'the captures are in different worlds {sorted(worlds)}: one scene needs one world')
+    return frames, worlds.pop()
+
+
 def load(folder):
-    """The capture: colour pictures (uint8, H x W x 3), poses (camera to world, 4 x 4: each frame's robot_in_world
-    after its pose in the robot frame), the colour camera's K, and each picture's depth registered into it (metres, 0
-    for none)."""
-    folder = Path(folder)
-    scene = json.loads((folder / 'scene.json').read_text())
-    if scene.get('schema') != 1 or scene.get('kind') != 'head_scene':
-        raise ValueError(f'{folder} is not a head scene capture')
-    ck, dk = scene['color_intrinsics'], scene['depth_intrinsics']
-    color_k, depth_k = intrinsics(ck), intrinsics(dk)
-    r, t = np.asarray(scene['to_color']['rotation'], float), np.asarray(scene['to_color']['translation'], float)
-    scale = float(scene['depth_scale'])
-    images, poses, depths = [], [], []
-    for frame in scene['frames']:
-        image = np.asarray(Image.open(io.BytesIO((folder / frame['color']).read_bytes())).convert('RGB'))
-        if image.shape[:2] != (ck['height'], ck['width']):
-            raise ValueError(f"{frame['color']} is {image.shape[1]}x{image.shape[0]}, not the intrinsics' size")
-        raw = np.frombuffer(zlib.decompress((folder / frame['depth']).read_bytes()), '<u2')
-        depth = raw.reshape(dk['height'], dk['width']).astype(np.float64) * scale
-        images.append(image)
-        world = pose_matrix(frame['robot_in_world']) if frame.get('robot_in_world') else np.eye(4)
-        poses.append(world @ pose_matrix(frame['pose']))
-        depths.append(register(depth, depth_k, color_k, r, t, ck['width'], ck['height']))
-    return np.stack(images), np.stack(poses), color_k, np.stack(depths).astype(np.float32)
+    """One capture whose pictures share one camera: its colour pictures (uint8, N x H x W x 3), poses (camera to
+    world, 4 x 4: each frame's robot_in_world after its pose in the robot frame), the colour camera's K, and each
+    picture's depth registered into it (metres, 0 for none)."""
+    frames, _world = load_frames([folder])
+    ks = [k for _i, _p, k, _d in frames]
+    if any(not np.array_equal(k, ks[0]) or i.shape != frames[0][0].shape for (i, _p, k, _d) in frames):
+        raise ValueError(f'{folder} has more than one camera: load_frames reads it')
+    images, poses, _ks, depths = zip(*frames)
+    return np.stack(images), np.stack(poses), ks[0], np.stack(depths)
 
 
 def register(depth, depth_k, color_k, r, t, width, height):
@@ -111,7 +135,8 @@ def starting_points(images, poses, color_k, depths, voxel=VOXEL_M):
     """Gaussians' starting positions and colours: the registered depth of the training frames, back-projected into
     the world, one per voxel."""
     points, colours = [], []
-    for image, pose, depth in zip(images, poses, depths):
+    ks = [color_k] * len(images) if np.ndim(color_k) == 2 else color_k
+    for image, pose, depth, color_k in zip(images, poses, depths, ks):
         v, u = np.nonzero(depth[::2, ::2])
         v, u = v * 2, u * 2
         z = depth[v, u]
@@ -197,7 +222,7 @@ def write_splat(path, params):
     )
 
 
-def train(capture, out, steps=7000, sh_degree=3, device='cuda'):
+def train(capture, out, steps=7000, sh_degree=3, device='cuda', also=()):
     import torch
     import torch.nn.functional as F
     from gsplat import rasterization
@@ -205,15 +230,24 @@ def train(capture, out, steps=7000, sh_degree=3, device='cuda'):
 
     torch.manual_seed(0)
     started = time.time()
-    images, poses, color_k, depths = load(capture)
-    count, height, width = images.shape[:3]
+    frames, world = load_frames([capture, *also])
+    images, poses, ks, depths = (
+        [f[0] for f in frames],
+        np.stack([f[1] for f in frames]),
+        [f[2] for f in frames],
+        [f[3] for f in frames],
+    )
+    count = len(frames)
+    sizes = sorted({(i.shape[1], i.shape[0]) for i in images})
     held = [i for i in range(count) if i % HOLD_OUT == HOLD_OUT - 1] if count >= HOLD_OUT else []
     trained = [i for i in range(count) if i not in held]
-    points, tint = starting_points(images[trained], poses[trained], color_k, depths[trained])
+    points, tint = starting_points(
+        [images[i] for i in trained], poses[trained], [ks[i] for i in trained], [depths[i] for i in trained]
+    )
     centre = poses[:, :3, 3].mean(0)
     scene_scale = float(np.percentile(np.linalg.norm(points - centre, axis=1), 90)) * 1.1
     print(
-        f'{count} frames ({len(held)} held out), {width}x{height}; {len(points)} starting Gaussians; '
+        f'{count} frames ({len(held)} held out), {" ".join(f"{w}x{h}" for w, h in sizes)}; {len(points)} starting Gaussians; '
         f'scene radius {scene_scale:.2f} m',
         flush=True,
     )
@@ -246,10 +280,10 @@ def train(capture, out, steps=7000, sh_degree=3, device='cuda'):
     strategy.check_sanity(params, optimizers)
     state = strategy.initialize_state(scene_scale=scene_scale)
 
-    images_t = torch.tensor(images, dtype=torch.uint8)
-    depths_t = torch.tensor(depths)
+    images_t = [torch.tensor(image, dtype=torch.uint8) for image in images]
+    depths_t = [torch.tensor(depth) for depth in depths]
     viewmats = torch.tensor(np.linalg.inv(poses), dtype=torch.float32)
-    K = torch.tensor(color_k, dtype=torch.float32, device=device)[None]
+    Ks = [torch.tensor(k, dtype=torch.float32, device=device)[None] for k in ks]
 
     def render(index, degree):
         colors = torch.cat([params['sh0'], params['shN']], 1)
@@ -260,9 +294,9 @@ def train(capture, out, steps=7000, sh_degree=3, device='cuda'):
             torch.sigmoid(params['opacities']),
             colors,
             viewmats[index][None].to(device),
-            K,
-            width,
-            height,
+            Ks[index],
+            images[index].shape[1],
+            images[index].shape[0],
             sh_degree=degree,
             render_mode='RGB+ED',
             packed=False,
@@ -301,10 +335,10 @@ def train(capture, out, steps=7000, sh_degree=3, device='cuda'):
             scores.append(float(-10 * torch.log10(F.mse_loss(rgb.clamp(0, 1), truth))))
     write_ply(out, params, sh_degree)
     write_splat(Path(out).with_suffix('.splat'), params)
-    scene = json.loads((Path(capture) / 'scene.json').read_text())
     report = {
-        'world': scene.get('world', 'robot'),
+        'world': world,
         'capture': Path(capture).name,
+        'also': [Path(a).name for a in also],
         'frames': count,
         'held_out': len(held),
         'gaussians': len(params['means']),
@@ -324,5 +358,6 @@ if __name__ == '__main__':
     parser.add_argument('out')
     parser.add_argument('--steps', type=int, default=7000)
     parser.add_argument('--sh', type=int, default=3)
+    parser.add_argument('--also', action='append', default=[], help='another capture in the same world (repeatable)')
     args = parser.parse_args()
-    train(args.capture, args.out, steps=args.steps, sh_degree=args.sh)
+    train(args.capture, args.out, steps=args.steps, sh_degree=args.sh, also=args.also)

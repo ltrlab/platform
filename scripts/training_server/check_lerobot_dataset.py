@@ -45,7 +45,7 @@ with h5py.File(source, 'r') as f:
     telem = f['timestamps/telem'][:]
     first = provenance['source_span'][0]
     worst = {role: 99.0 for role in ROLES}
-    for index in range(0, ds.num_frames, 23):
+    for index in range(0, provenance['frames'], 23):  # The first episode's frames: the rest have sources of their own.
         item = ds[index]
         row = int(np.searchsorted(telem, telem[first] + index / ds.fps, side='right') - 1)
         assert abs(float(item['timestamp']) - index / ds.fps) < 1e-4, (index, float(item['timestamp']))
@@ -63,7 +63,7 @@ with h5py.File(source, 'r') as f:
     item = ds[0]
     print(
         'checked',
-        len(range(0, ds.num_frames, 23)),
+        len(range(0, provenance['frames'], 23)),
         'frames: timestamps, state, action and extras match the source rows',
     )
     print(

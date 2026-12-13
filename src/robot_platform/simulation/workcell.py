@@ -571,6 +571,19 @@ def head_pinhole(camera, width=None, height=None):
     return f, f, (width - 1) / 2, (height - 1) / 2
 
 
+def head_camera_target(workcell):
+    """The point on the table's top plane (x, y, z: robot frame, m) the workcell's head camera looks at, along its
+    optical axis; None for a camera that does not look down at it."""
+    head = workcell.head_camera
+    (ax, ay, az), (bx, by, bz) = head['xyaxes'][:3], head['xyaxes'][3:]
+    ahead = (az * by - ay * bz, ax * bz - az * bx, ay * bx - ax * by)  # -(x cross y): a MuJoCo camera looks along -z.
+    position = head['pos']
+    if ahead[2] >= -1e-9 or position[2] <= workcell.table_top:
+        return None
+    reach = (workcell.table_top - position[2]) / ahead[2]
+    return tuple(float(p + reach * a) for p, a in zip(position, ahead))
+
+
 def bucket_opening_pixels(workcell, width, height):
     """Where the head camera sees the bucket's opening at width x height: the four corners of its inside rim, at the
     walls' top, as (u, v) pixels (x right, y down, centres on integers), or None for a corner behind the camera. The

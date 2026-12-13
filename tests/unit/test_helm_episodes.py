@@ -458,3 +458,78 @@ def test_the_worker_lists_the_exported_policies_beside_the_episodes(root, tmp_pa
         asyncio.run(scenario())
     finally:
         library.close()
+
+
+def test_the_simulations_and_generated_runs_are_listed_beside_the_robots(root, tmp_path):
+    """Several roots (helm --sim: the simulation's own recordings, then --episodes): sessions below each, and a root
+    that is itself one session (a generated run's folder, whose workers' copies inside are not looked at)."""
+    sim = tmp_path / 'minerva-production-01-sim'
+    record(sim / 'sim-20261208T201500Z' / 'episodes', 4)
+    generated = tmp_path / 'bench-120'
+    record(generated / 'episodes', 3)
+    record(generated / 'w0' / 'episodes', 3)  # A worker's copy (generate_parallel.py): inside a run, not listed.
+    episodes = Episodes([sim, generated, root, sim])  # A root given twice is read once.
+    listed = episodes.list()
+    assert {entry['session'] for entry in listed} == {
+        'sim-20261208T201500Z',
+        'bench-120',
+        'live-20261020T235949Z',
+        'live-20261021T004507Z',
+    }
+    assert len(listed) == 5 and episodes.root == sim.resolve()  # The policies are beside the first root.
+    assert {(entry['data_source'], entry['collection_mode']) for entry in listed} == {('real', None)}
+    generated_episode = next(entry['id'] for entry in listed if entry['session'] == 'bench-120')
+    assert episodes.summary(generated_episode)['frames'] == 3
+    assert resolve_episode([sim, generated], generated_episode).parent == (generated / 'episodes').resolve()
+    episodes.review(generated_episode, 'discard', 'reviewed in the simulation')
+    assert episodes.reviews(generated)[generated_episode.split('/')[1]]['verdict'] == 'discard'
+    # Two folders of one name: an episode's name would not say which, so neither is read.
+    (tmp_path / 'elsewhere').mkdir()
+    record(tmp_path / 'elsewhere' / 'bench-120' / 'episodes', 2)
+    with pytest.raises(ValueError, match='Two episode folders are named bench-120'):
+        Episodes([generated, tmp_path / 'elsewhere']).list()
+    with pytest.raises(ValueError, match='Two episode folders are named bench-120'):
+        resolve_episode([generated, tmp_path / 'elsewhere'], generated_episode)
+    episodes.close()
+
+
+def test_a_local_worker_reads_every_root_it_is_given(root, tmp_path):
+    generated = tmp_path / 'bench-7'
+    record(generated / 'episodes', 3)
+    library = EpisodeLibrary(local_transport([root, generated]))
+    try:
+        listed = library.listing()
+        assert listed['error'] is None and len(listed['episodes']) == 4
+        episode = next(entry['id'] for entry in listed['episodes'] if entry['session'] == 'bench-7')
+        assert jpeg_level(library.frame(episode, 2, 'head')) == pytest.approx(LEVEL['head'] + 2, abs=2)
+    finally:
+        library.close()
+
+
+def test_in_simulation_replay_reviews_episodes_and_lists_policies(reviewed, helm):
+    """helm --sim: Keep or Discard is a line beside the episode on this PC, and policy mode's list answers: no robot in
+    either."""
+    from aiohttp.test_utils import TestClient, TestServer
+
+    root, (complete, _partial) = reviewed
+    library = EpisodeLibrary(local_transport([root]))
+    session, name = complete.split('/')
+    headers = {'X-Helm-Token': 'secret'}
+
+    async def scenario():
+        app = create_app(helm, Link(), teleop=Teleop(), token='secret', episodes=library, simulation_only=True)
+        async with TestClient(TestServer(app)) as client:
+            await client.get('/api/helm/episodes')
+            kept = await client.post(
+                f'/api/helm/episodes/{session}/{name}/review', json={'verdict': 'discard'}, headers=headers
+            )
+            assert kept.status == 200, await kept.text()
+            policies = await client.get('/api/helm/policies')
+            listed = await policies.json()
+            assert policies.status == 200 and listed['error'] is None and isinstance(listed['policies'], list)
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        library.close()
+    assert Episodes(root).reviews(root / session)[name]['verdict'] == 'discard'

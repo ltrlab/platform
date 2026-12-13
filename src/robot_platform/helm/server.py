@@ -153,6 +153,7 @@ def create_app(
     simulation_only=False,
     cameras=None,
     camera_video=None,
+    sim_view=None,
     episodes=None,
     ups=None,
     access=None,
@@ -356,8 +357,16 @@ def create_app(
                 '/api/helm/teleop/grip_feedback',
                 '/api/helm/xr/zero',
                 '/api/helm/xr/preview',
+                '/api/helm/sim/view',
+                '/api/helm/sim/head',
+                # Who holds Helm (with --access, a headset or a tablet logs in and takes control): no robot in it.
+                '/api/helm/control/claim',
+                '/api/helm/control/release',
+                '/api/helm/logout',
             }
-            if request.path not in allowed:
+            # Replay's Keep or Discard: a line beside the episode on this PC (helm.episode_worker), no robot in it.
+            review = request.path.startswith('/api/helm/episodes/') and request.path.endswith('/review')
+            if request.path not in allowed and not review:
                 raise ValueError('Simulation mode cannot operate or calibrate the physical robot')
             if request.path.endswith('/teleop/target') and payload.get('target') != 'pc':
                 raise ValueError('Simulation mode runs on this PC only')
@@ -645,9 +654,27 @@ def create_app(
         jpeg = await off_loop(lambda: cameras.frame(request.match_info['role']))
         return web.Response(body=jpeg, content_type='image/jpeg', headers={'Cache-Control': 'no-store'})
 
+    async def sim_view_request(request):
+        """Aim the simulation's overview (simulation.live_cameras.ViewControl) where the page's view points it, held to
+        what it draws; each request keeps it drawn a few seconds. Simulation only."""
+        payload = await body(request)
+        if sim_view is None:
+            raise ValueError('The overview is only in simulation')
+        return web.json_response({'view': sim_view(payload)}, headers={'Cache-Control': 'no-store'})
+
+    async def sim_head_request(request):
+        """Aim the simulated head for when no headset steers it (helm.head_teleop.HeadTeleop.aim). Simulation only."""
+        payload = await body(request)
+        need_teleop()
+        if not simulation_only:
+            raise ValueError('Only a simulated head is aimed without a headset')
+        return web.json_response(
+            {'look': await off_loop(lambda: teleop.head_look(payload))}, headers={'Cache-Control': 'no-store'}
+        )
+
     async def camera_live(request):
-        if simulation_only:
-            raise ValueError('Simulation mode cannot access physical cameras')
+        # In simulation `camera_video` relays the simulated cameras (helm.cli: camera_video.local_relay on the task
+        # scene's loopback endpoints); it is never a physical camera.
         if camera_video is None:
             raise ValueError('Live camera video is not configured')
         # WebSocket handshakes are GET: the ordinary POST origin guard does not apply.
@@ -669,7 +696,7 @@ def create_app(
         # A viewer may want some cameras only (?roles=head: the headset's screen), not every camera's frames; the
         # headset's 3D picture asks for the head camera's frames with their depth (?roles=head_depth).
         wanted = {role for role in request.query.get('roles', '').split(',') if role}
-        from .camera_video import DEPTH_ROLE
+        from .camera_video import DEPTH_ROLE, OVERVIEW_ROLE
 
         acquiring = asyncio.create_task(off_loop(lambda: camera_video.subscribe(depth=DEPTH_ROLE in wanted)))
         try:
@@ -705,8 +732,8 @@ def create_app(
                     for role, (header, jpeg) in frames.items():
                         if viewer_heartbeat['sequence'] is None or (wanted and role not in wanted):
                             continue
-                        if role == DEPTH_ROLE and role not in wanted:
-                            continue  # The head's depth goes only to a viewer that asks for it by name.
+                        if role in (DEPTH_ROLE, OVERVIEW_ROLE) and role not in wanted:
+                            continue  # The head's depth and the overview go only to a viewer that asks by name.
                         if header['sequence'] == sent.get(role):
                             continue
                         if video_backlog(transport) > VIDEO_BACKLOG:
@@ -1584,6 +1611,8 @@ def create_app(
     app.on_startup.append(startup)
     app.on_shutdown.append(shutdown)
     app.router.add_get('/api/helm/cameras/live', camera_live)
+    app.router.add_post('/api/helm/sim/view', sim_view_request)
+    app.router.add_post('/api/helm/sim/head', sim_head_request)
     app.router.add_get('/xr', xr_page)
     app.router.add_post('/api/helm/network/ap', network_ap)
     app.router.add_get('/api/helm/xr', xr_socket)

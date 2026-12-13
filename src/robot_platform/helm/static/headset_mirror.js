@@ -35,11 +35,11 @@ export class HeadsetMirror {
     drawPlaceholder(picture.getContext('2d'), 'Head camera');
   }
 
-  // Each state: the stream on while `visible` (and there is a physical camera), the screens drawn while on screen.
+  // Each state: the stream on while `visible` (the robot's head camera, or in simulation the simulated one through
+  // the same relay), the screens drawn while on screen.
   update(state, visible) {
     this.token = state?.action_token || null;
-    const simulation = state?.mode === 'simulation';
-    const streaming = visible && !simulation && !!this.token;
+    const streaming = visible && !!this.token;
     if (streaming && !this.camera) {
       this.camera = this.makeCamera({ token: () => this.token, onFrame: (bitmap) => this.frame(bitmap) });
       this.camera.start();
@@ -55,7 +55,7 @@ export class HeadsetMirror {
           fresh: false,
           fps: 0,
           age_s: Infinity,
-          message: simulation ? 'no physical camera in simulation' : 'not streaming',
+          message: 'not streaming',
         };
     const word = headsetWord(state);
     drawStrip(this.strip.getContext('2d'), stripText(word, picture));

@@ -195,10 +195,28 @@ class ModelPose:
             for e in range(model.neq)
             if model.eq_type[e] == mujoco.mjtEq.mjEQ_JOINT
         ]
+        # The rows by array: each qpos is offset + scale * q, the same two roundings as one row at a time. Only when no
+        # two rows write one address (array assignment does not promise which of two would win).
+        addresses = [row[0] for row in self.rows]
+        self._arrays = None
+        if self.rows and len(set(addresses)) == len(addresses):
+            import numpy as np
+
+            self._np = np
+            self._arrays = (
+                np.array(addresses, dtype=int),
+                np.array([row[1] for row in self.rows], dtype=int),
+                np.array([row[2] for row in self.rows], dtype=float),
+                np.array([row[3] for row in self.rows], dtype=float),
+            )
 
     def apply(self, data, q):
-        for address, i, scale, offset in self.rows:
-            data.qpos[address] = offset + scale * q[i]
+        if self._arrays is not None:
+            addresses, index, scale, offset = self._arrays
+            data.qpos[addresses] = offset + scale * self._np.asarray(q, dtype=float)[index]
+        else:
+            for address, i, scale, offset in self.rows:
+                data.qpos[address] = offset + scale * q[i]
         for follower, source, a0, a1 in self.mimic:
             data.qpos[follower] = a0 + a1 * data.qpos[source]
         self._mujoco.mj_kinematics(self.model, data)
@@ -247,11 +265,18 @@ class ModelView:
 class SimulatedReceiver(PlantReceiver):
     """The live receiver's interface over the simulated arms, plus the window that shows them."""
 
-    def __init__(self, config, plant, *, clock, directory, view=None, nominal=None, actuators=None):
+    def __init__(self, config, plant, *, clock, directory, view=None, nominal=None, actuators=None, grippers=()):
         super().__init__(config, plant, clock=clock, directory=directory)
+        self.scene_grippers = tuple(grippers)  # The joints whose drives the task scene moves itself (open_simulation).
         self.view, self.nominal = view, dict(nominal or {})
         self.task_view = view if hasattr(view, 'command') else None
         self.actuators = actuators  # What the actuator file gave (calibrated_actuators), when one was named.
+        # The virtual head's latest reading (helm.head_teleop.HeadTeleop.sample), for a task scene with a neck: set by
+        # the session once its head is built; None draws and records the head at its zero, as before.
+        self.head_sample = None
+        # Who drives the frames now and the lifecycle state ({'authority', 'lifecycle'}: helm.teleop._capture_label),
+        # recorded with each, as the robot's capture records them; set by the session. None records them as human.
+        self.capture_label = None
         if self.task_view is not None:
             view.show(plant.q, command_valid=False)
         elif view is not None:
@@ -271,10 +296,27 @@ class SimulatedReceiver(PlantReceiver):
                         self.last.get('hardware_enabled') is True
                         and (self.last.get('status') or {}).get('state') in ('holding', 'executing')
                     ),
+                    **({'head': self.head_sample()} if self.head_sample is not None else {}),
+                    **(self._label() if self.capture_label is not None else {}),
+                    **({'drives': self._drives()} if self.scene_grippers else {}),
                 )
         elif self.view is not None:
             self.view.show(self.plant.q)
         return reply
+
+    def _drives(self):
+        """The command each gripper the scene drives holds now, or None while the drives are limp."""
+        if not self.last.get('hardware_enabled'):
+            return None
+        return {
+            name: {key: row[key] for key in ('position', 'velocity', 'kp', 'kd', 'effort')}
+            for name, row in zip(self.plant.names, self.driven)
+            if name in self.scene_grippers
+        }
+
+    def _label(self):
+        label = self.capture_label()
+        return {'authority': label.get('authority', 'human'), 'lifecycle': label.get('lifecycle')}
 
     def close(self):
         try:
@@ -288,6 +330,30 @@ def _holding(terms, scale):
     if scale == 1:
         return lambda pose: gravity_effort(terms, pose)
     return lambda pose: scale * gravity_effort(terms, pose)
+
+
+def gripper_drives(config, specs, nominal=None):
+    """What a scene's driven grippers need (MinervaTaskScene(grippers=...)): each gripper joint's ArmPlant values
+    (`specs`) and the receiver's torque limit for it."""
+    rows = {row['name']: row for row in config['joints']}
+    drives = {}
+    for spec in specs:
+        name = spec['name']
+        if not name.endswith('_gripper'):
+            continue
+        guessed = (nominal or {}).get(name) or []
+        drives[name] = dict(
+            inertia=spec['inertia'],
+            friction=spec['friction'],
+            viscous=spec.get('viscous', 0.0),
+            max_effort=float(rows[name]['max_effort']),
+            source=(
+                'ArmPlant joint values'
+                + (f' (nominal, unmeasured: {", ".join(guessed)})' if guessed else '')
+                + "; torque limit: the receiver configuration's max_effort"
+            ),
+        )
+    return drives
 
 
 def open_simulation(
@@ -306,13 +372,23 @@ def open_simulation(
     task_scene=False,
     visual_mode='collision_proxy',
     workcell=None,
+    live=None,
+    neck=None,
+    capture=None,
+    grippers=None,
 ):
     """A SimulatedReceiver for a derived receiver (guarded_config.derive_receiver), resting at its initial pose.
 
     `model` is the URDF model the receiver was derived against, `directions` Helm's confirmed mapping and
     `motors` the reference roster, for the gravity each joint's sweep fitted (control.gravity). `actuators` names
     the simulator's actuator file (actuators_path), if any: the motors it matches take its fitted values.
-    `workcell` (simulation.workcell) lays out the task scene's table, bucket and cube; None is the synthetic one."""
+    `workcell` (simulation.workcell) lays out the task scene's table, bucket and cube; None is the synthetic one.
+    `live`: the task scene's live camera endpoints (simulation.live_cameras), where Helm's relay finds its
+    pictures. `neck` (simulation.neck.neck_spec): the task scene draws the neck and puts the head camera on it, posed
+    from the head's readings (SimulatedReceiver.head_sample). `grippers` (MinervaTaskScene's): the task scene drives
+    the grippers itself, under the receiver's commands, so they stall on what they hold; 'driven' drives them with
+    these joints' own values. Only the scene feels that: the receiver reads the simulated arms' own gripper joints,
+    which close as commanded."""
     config = derived['config']
     names = [joint['name'] for joint in config['joints']]
     terms = gravity_model(model, directions, [m for m in motors if m['name'] in names], (servo or {}).get('gravity'))
@@ -320,6 +396,8 @@ def open_simulation(
     specs, nominal = joint_specs(names, servo, calibrated)
     for spec, q in zip(specs, derived['initial']):
         spec['q'] = float(q)
+    if grippers == 'driven':
+        grippers = gripper_drives(config, specs, nominal)
     plant = ArmPlant(
         specs,
         gravity={n: _holding(terms[n], calibrated.get(n, {}).get('gravity_scale', 1.0)) for n in names if n in terms},
@@ -339,9 +417,21 @@ def open_simulation(
             viewer=viewer,
             visual_mode=visual_mode,
             workcell=workcell,
+            live=live,
+            neck=neck,
+            grippers=grippers,
+            # What to record ({'camera_roles', 'hz'}: the capture profile's, from helm --sim), else the scene's own.
+            **({'camera_roles': tuple(capture['camera_roles']), 'record_hz': float(capture['hz'])} if capture else {}),
         )
     else:
         view = ModelView(scene, derived['joint_map'], names) if viewer else None
     return SimulatedReceiver(
-        config, plant, clock=clock, directory=directory, view=view, nominal=nominal, actuators=record
+        config,
+        plant,
+        clock=clock,
+        directory=directory,
+        view=view,
+        nominal=nominal,
+        actuators=record,
+        grippers=grippers if task_scene and grippers else (),
     )

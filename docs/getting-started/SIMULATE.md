@@ -29,7 +29,9 @@ episodes. `--sim` needs `--teleop` and cannot be combined with `--on-robot`. For
   leaders the pages still open and the 3D view works, but no session starts. The tests drive the same path with
   scripted leaders; there is no operator-facing switch for that.
 - **A window: yes.** The first session start opens a MuJoCo window beside Helm that draws the arms. It draws at 30 Hz
-  in its own thread and never steps the physics, so closing or covering it does not slow the loop.
+  in its own thread and never steps the physics, so closing or covering it does not slow the loop. With the task set
+  up, the task scene's three cameras also show in Helm's camera view ([Seeing it in Helm](#seeing-it-in-helm)), and its
+  window can be moved or closed without touching them.
 - **No robot files.** The profile names a device and SSH identity, but a simulation does not read them.
 
 Close any other Helm first: two would share the runs folder's lock and the leaders' USB ports.
@@ -42,6 +44,90 @@ in `--sim` builds the simulated task scene (a table, bucket and cube from a work
 `--sim-workcell` picks the workcell file or `synthetic`, and `--sim-visual-mode` chooses the cameras' appearance
 (`collision_proxy`, the default, or full `cad`). See [SIM_WORKCELL.md](../simulation/SIM_WORKCELL.md) and
 [MINERVA_TASK_SCENE.md](../simulation/MINERVA_TASK_SCENE.md).
+
+### Seeing it in Helm
+
+With the task set up and a session running, Helm's camera view shows the simulated left wrist, right wrist and head
+cameras the way it shows the robot's, and so does the headset's mirror. Before the task is set up, or between
+sessions, there is no scene, and the view waits for frames.
+
+- **Where the pictures come from.** The task scene's renderer publishes them on loopback ports `helm --sim` picks at
+  start-up, never the robot's camera ports. Helm runs the robot's own camera relay (`helm/camera_video_worker.py`) as a
+  child process to carry them, so the browser and the headset read them exactly as they read the robot's. No SSH is
+  opened.
+- **When they are drawn.** Only while a viewer watches, at most 15 a second. The relay forwards at most 10 a second per
+  camera, as on the robot.
+- **Recording comes first.** A recorded frame's pictures are reused for the view. Any other picture is drawn only after
+  the recorded frame's reply, and only while no recording request is waiting.
+- **What stays off.** Camera settings and stills are refused: there is no physical camera.
+
+**The overview.** While the task scene runs, the model pane shows the whole scene (robot, table, bucket and cube)
+from a free camera, in place of the 3D model. The simulation draws it at 640×480 and Helm streams it like a camera,
+so the browser draws no 3D itself and takes no GPU from the simulation.
+
+- **Moving it.** Drag to orbit, use the wheel to zoom, and press **Reset view** to return to the scene's own view.
+- **When it is drawn.** Only while the page asks for it: the pane asks every second, and the simulation stops
+  drawing it 3 s after the last request.
+- **Its cost.** On the development PC, 30 s recordings of the robot's three cameras at 15 Hz kept 15 Hz with at most
+  113 ms between frames, with nothing watching, with every camera and the overview watched, and with a headset's
+  depth asked for ([timing records](../simulation/MINERVA_TASK_SCENE.md#keeping-real-time-again-2026-12-08)).
+
+**The head without a headset.** With the task set up, the simulated head looks at the place on the table the
+workcell's own head camera looks at, from the session's start. The **Head** card's **Pan** and **Tilt** sliders turn
+its neck while the arms are engaged (T), and **Look at the table** takes it back. A headset takes over while it is on;
+after it, the head goes back to where it was aimed. The real head without a headset goes to its zero, as before.
+
+### The headset with the simulation
+
+A Quest drives the simulated arms the way it drives the robot's ([Head and headset](../operator/HELM_MANUAL.md#head-and-headset)):
+start a session from the headset's page, and grab and drag the arms with the controllers. Its wrist pictures and
+mirror are the simulated cameras. Turning the headset turns the simulated neck, and the head camera on it with it
+(the virtual head follows the headset as the real one does). The 3D picture is the simulated head camera's depth,
+held where the head saw it in the room, as on the robot. The remote
+video link (WebRTC) stays off in simulation. The headset's page (`/xr`) needs a secure page, which the Quest gets one
+of two ways:
+
+- **USB cable (recommended).** Helm stays on this PC's loopback, and nobody else can reach it. On the PC run
+  `adb reverse tcp:8760 tcp:8760`, then open `http://localhost:8760/xr` in the Quest's browser. A page on `localhost`
+  counts as secure.
+- **Wi-Fi.** Start Helm with `--host <this PC's LAN address> --access <access file> --tls-cert <cert> --tls-key <key>`
+  and open `https://<that address>:8760/xr`, then log in and take control, as on the robot. The certificate can be a
+  self-signed one (`python/web/cert.py`); the Quest asks once to trust it.
+
+The gate's tests cover logging in, taking control and the headset dragging the simulated arms. Neither way has been
+tried on a Quest against the simulation.
+
+### Replaying simulated and generated runs
+
+Helm's **Replay** tab lists the simulation's own recordings (`<runs>/minerva-production-01-sim/sim-<UTC>/`) and any
+folder given with `--episodes` (repeat it for more): a folder of sessions such as a copy of the robot's `live-<UTC>`
+folders, or a generated run's own folder (`python -m robot_platform.evaluation generate --out <folder>`). Each
+session's heading says where it came from: **Simulated in Helm**, **Generated**, or nothing for the robot's. Keep and
+Discard write their line beside the episode, as on the robot.
+
+```powershell
+.venv-dev/Scripts/python.exe -m robot_platform helm --profile config/devices/minerva-joint-calibration.json --teleop config/devices/minerva-teleop-direct.json --sim --episodes build/generated/bench-v1
+```
+
+**Replay on simulated Minerva** drives the simulated arms with the chosen episode, as [Replay on the
+arms](../operator/LIVE_REPLAY.md) drives the robot's. Two folders of one name (two generated runs both called
+`bench-v1`, say) are refused, because an episode's name would not say which it is: rename one. With the task set up
+first, a replay runs in the task scene, with the live cameras and the overview; it needs no leaders.
+
+A simulated episode is replayed in the scene it was recorded in: its table and bucket, its cube where its first frame
+had it, and its grippers. The cube goes back there each time playback starts from the first frame, not after a pause.
+A generated episode's grippers stall on the cube, as they did when it was recorded; everywhere else in `helm --sim`
+they close as far as they are told, through the cube, and throw it. Helm's joint table and 3D model still show the
+gripper closing all the way: only the scene feels the cube. A robot's recording does not say where its cube was, so it
+is replayed in the scene as it is, and Helm says so.
+
+A finished replay ends with the arms wherever the episode left them, often over or in the bucket. Engaging again takes
+them straight to the first frame from there, and may pass through the bucket. Nothing stops that in simulation, and the
+robot would take the same path.
+
+**Policy mode** runs against the simulation too: a policy reads the simulated cameras the robot's way, and its rollout
+records with each frame labelled `policy` or `correction` ([Policy mode, in
+simulation](../operator/POLICY_MODE.md#in-simulation)). A headset session is not recorded, as on the robot.
 
 ### What it does
 
@@ -72,20 +158,24 @@ that where the file applies. The arm joints hold at the gains and on the day the
   bucket and a cube with contact, but contact does not load the arms or change a motor's response, the joints do not
   load each other beyond their measured gravity, and the grippers' values are nominal (calibrating them needs objects
   to grasp).
-- There is no CAN, no motor faults from real hardware, no cameras from the Jetson, and no UPS.
+- There is no CAN, no motor faults from real hardware, and no UPS. The cameras are the task scene's rendered ones, not
+  the Jetson's.
 - Timing differs: the loop runs on this PC, where Windows' 15.6 ms clock and scheduling can move the cycle. Helm's loop
   process sets its own scheduling, which a run without it showed to matter (two of three runs expired a command).
 - The Teleop tab's Live receiver choices are hidden.
-- The directions come from Helm's runs folder. A fresh `--runs` folder falls back to a seed and mirrors right J3 and
-  J4; there the right arm's J2-J4 also lose their fitted gravity scales, and the session's `simulation` event lists
-  them under `gravity_unscaled`. To use the verified directions, point `--runs` at a folder that holds them, or
-  `--seed` at an earlier directions file.
+- The directions come from Helm's runs folder. For a joint it has not confirmed, `helm --sim` takes
+  `minerva-production-01`'s documented one (right J1, J3 and J4 reversed:
+  `evaluation.plants.documented_directions`, which the generator uses too) and says so when it starts. Nothing of it is
+  saved, because a real robot's Helm reads the same folder. A folder seeded from
+  `docs/devices/MINERVA_ARM_DIRECTIONS_20260924.json` alone counts only both J1s as confirmed, so it is right too.
 
 ### Where runs are written
 
 `--runs` (default `calibration_runs`, git-ignored) holds Helm's state. A simulated session records every tick
 (`samples.f32`) and its events under `<runs>/minerva-production-01-sim/sim-<UTC>/`, the way a live session records.
-What a task scene records is described in [MINERVA_TASK_SCENE.md](../simulation/MINERVA_TASK_SCENE.md).
+A task scene's episodes record what the robot's capture records: its three cameras at 15 Hz (the capture profile's
+roles and rate, `--capture-profile` or the robot's own), the 16 axes and, with the neck, the head. More in
+[MINERVA_TASK_SCENE.md](../simulation/MINERVA_TASK_SCENE.md).
 
 ## Other ways to look at Minerva
 

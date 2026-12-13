@@ -108,6 +108,50 @@ def test_the_grip_lifts_the_cube_and_opening_drops_it(scene):
     assert snapshot['dropped'] and 'dropped_outside_bucket' in [e['kind'] for e in snapshot['events']]
 
 
+def play(scene, path, ahead):
+    """`path` ([(pose, grip command, seconds)]) in 20 ms updates from the fixture's start; the states after each."""
+    scene._q = START.copy()
+    scene.reset()
+    states, here = [], START
+    for pose, grip, seconds in path:
+        count = round(seconds / 0.02)
+        for k in range(count):
+            a, b = (here + (pose - here) * (k + i) / count for i in (0, 1))
+            commands = {'left_gripper': grip, 'right_gripper': command(START[RIGHT])}
+            scene.step_driven(a, b, commands, 0.02, ahead=ahead)
+            states.append(scene.snapshot())
+        here = pose
+    return states
+
+
+def test_a_live_scene_works_the_arms_out_ahead_and_the_grip_comes_out_the_same(scene):
+    path = [(START, command(1.0), 0.5), (LIFTED, command(1.0), 1.0), (LIFTED, command(3.0), 0.5)]
+    plain, ahead = play(scene, path, False), play(scene, path, True)
+    # Squeezed on the table, lifted, let go: where the jaws stall and where they carry the cube.
+    for one, other in zip(plain[:75], ahead[:75]):
+        assert other['grippers']['left_gripper']['q'] == pytest.approx(one['grippers']['left_gripper']['q'], abs=0.01)
+        assert other['cube_position'] == pytest.approx(one['cube_position'], abs=0.001)
+    assert ahead[74]['cube_position'][2] > scene.workcell.table_top + scene.workcell.cube_half + 0.03
+    kinds = [[event['kind'] for event in states[-1]['events']] for states in (plain, ahead)]
+    assert kinds[0] == kinds[1] == ['reset', 'pickup', 'dropped_outside_bucket']
+
+
+def test_a_live_scene_audits_driven_jaws_wherever_they_slide(scene):
+    # The fixture's elbow lower: the hand goes into the table, its jaws closing on their way.
+    low = START.copy()
+    low[1] -= 0.12
+    for grip in (command(1.0), command(3.0), None):  # Closing, opening and limp.
+        found = []
+        for ahead in (False, True):
+            last = play(scene, [(low, grip, 0.4)], ahead)[-1]
+            assert not last['training_eligible']
+            found.append({tuple(pair) for pair in last['forbidden_contacts']})
+        assert found[0] == found[1] and any('/finger/' in name for pair in found[0] for name in pair)
+    slack = scene._jaw_slack(40)
+    jaws = np.concatenate(list(scene._jaw_rows.values()))
+    assert np.all(slack[jaws].max(axis=1) > 0.002) and not np.any(np.delete(slack, jaws, axis=0))
+
+
 def test_posing_a_driven_scene_places_the_drives_with_the_arms(scene):
     pose = START.copy()
     pose[LEFT] = 2.5

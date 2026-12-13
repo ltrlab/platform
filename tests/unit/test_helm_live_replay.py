@@ -122,7 +122,7 @@ def test_a_replay_session_carries_the_episode_never_records_and_asks_for_no_lead
             'kind': 'episode',
             'episode': EPISODE,
             'speed': 0.25,
-            'root': str(episodes.resolve()),
+            'root': [str(episodes.resolve())],  # Helm's folders on this PC (helm.episode_worker.sessions).
         }
         assert 'task_capture' not in bundle
         assert bundle['task_capture_unavailable'].startswith('A replay is not recorded')

@@ -20,6 +20,13 @@ ARMS = export.resolve_joints('left,right')  # Both arms and their grippers, in t
 POSE = [0.05, -0.1, 0.6, 0.0, 0.0, 0.0, 1.0]
 ROLES = ('left_wrist', 'right_wrist', 'head')
 SESSION = 'live-20261022T120000Z'
+# What evaluation.generate's recorder says of an episode.
+GENERATED = {
+    'data_source': 'simulation',
+    'evidence': 'synthetic',
+    'run_id': 'scene-1',
+    'collection_mode': 'scripted_demonstrator',
+}
 
 
 def record(
@@ -33,16 +40,18 @@ def record(
     missing_torque=(),
     roster=ROSTER,
     head_torque=True,
+    metadata=None,
 ):
     """An episode whose row i has qpos[i] = i + j/100 (j: the column in `roster`) and images at level i (mod 250)
     on every camera; effort i - j/100, velocity j/10 and the head's sample 10 ms before the receiver's, except the
     rows in missing_torque, and the head's effort in no row without head_torque (a simulated head reads none).
-    `lifecycle` gives each row's lifecycle state in its task state, as a policy session's capture does."""
+    `lifecycle` gives each row's lifecycle state in its task state, as a policy session's capture does; `metadata`
+    says where the episode came from: the robot, unless it says otherwise."""
     head = {roster.index('head_pan'), roster.index('head_tilt')}
     writer = TaskEpisodeWriter(
         root / session / 'episodes',
         roster,
-        {'data_source': 'real', 'camera_roles': list(ROLES)},
+        dict({'data_source': 'real'}, **(metadata or {}), camera_roles=list(ROLES)),
         hz=15.0,
         max_pending=256,
     )
@@ -55,7 +64,7 @@ def record(
             torques=torques,
             velocities=[j / 10 for j in range(16)],
             head=dict(time=t - 0.01, angles=[0.1, -0.2], camera_pose=POSE),
-            scene_time=None,
+            scene_time=t - times[0] if metadata else None,
             images={role: np.full((6, 8, 3), i % 250, dtype=np.uint8) for role in ROLES},
             camera_times={role: t - 0.02 for role in ROLES},
             task_state={'row': i, **({'lifecycle': lifecycle[i]} if lifecycle else {})},
@@ -212,6 +221,57 @@ def test_a_policy_episode_exports_each_stretch_as_its_own_episode_saying_who_dro
         (2, kept, [95, 118], 'policy'),
     ]
     assert sidecar['episodes'][0]['trimmed_s'] == pytest.approx(14 / 15, abs=1e-3)
+
+
+def test_a_generated_demonstration_exports_whole_as_the_demonstrators(tmp_path):
+    """The generator's rows say authority 'policy' and no lifecycle state, as a policy session's never would: the
+    demonstrator drove every one. It is exported whole (a policy session's episode without its states is refused), and
+    found as Replay finds it, whether --evidence is the folder the runs are in or one run's own."""
+    made, path = record(
+        tmp_path,
+        steady(30),
+        session='bench-1',
+        authority={i: 'policy' for i in range(30)},
+        metadata=GENERATED,
+        head_torque=False,
+    )
+    for evidence in (tmp_path, tmp_path / 'bench-1'):
+        assert export.plan(evidence, 15) == ([], [])  # Not reviewed.
+        plans, refused = export.plan(evidence, 15, joints=ARMS, include_unreviewed=True)
+        assert not refused and [planned['path'] for planned in plans] == [path.resolve()]
+        assert [(s['first'], s['last'], s['authority']) for s in plans[0]['stretches']] == [(0, 28, 'demonstrator')]
+    dataset, out = Capture(), tmp_path / 'dataset'
+    export.write(plans, out, 'minerva/generated', 15, export.TASK, create=dataset.create)
+    assert (dataset.saved, len(dataset.frames)) == (1, 29)  # The terminal row has no next command.
+    (entry,) = json.loads((out / 'meta' / 'minerva_provenance.json').read_text(encoding='utf-8'))['episodes']
+    assert (entry['source'], entry['authority'], entry['data_source']) == (made, 'demonstrator', 'simulation')
+
+
+def test_only_the_generators_own_episodes_are_taken_for_demonstrations(tmp_path):
+    """A policy's rows in simulation are a policy session's, whatever recorded them, unless the generator did; and the
+    generator's rows are the demonstrator's, not a human's."""
+    rolled, _ = record(
+        tmp_path,
+        steady(30),
+        authority={i: 'policy' for i in range(30)},
+        metadata=dict(GENERATED, collection_mode='helm_policy'),
+    )
+    driven, _ = record(tmp_path, steady(30), metadata=GENERATED)  # Every row a human's.
+    plans, refused = export.plan(tmp_path, 15, include_unreviewed=True)
+    assert not plans
+    reasons = {f'{path.parent.parent.name}/{path.stem}': reason for path, reason in refused}
+    assert 'do not all say their lifecycle state' in reasons[rolled]
+    assert 'no row with a policy-driven valid action' in reasons[driven]
+
+
+def test_the_robots_episodes_and_the_simulations_are_never_mixed(tmp_path):
+    """The same joints, cameras and extras, so nothing else would keep them apart."""
+    generated = {i: 'policy' for i in range(30)}
+    record(tmp_path, steady(30))
+    record(tmp_path, steady(30), session='bench-1', authority=generated, metadata=GENERATED)
+    plans, refused = export.plan(tmp_path, 15, include_unreviewed=True)
+    assert [planned['data_source'] for planned in plans] == ['real'] and len(refused) == 1
+    assert "data_source simulation, and the first episode's is real" in refused[0][1]
 
 
 def test_frames_carry_state_action_cameras_and_task_and_the_sidecar_records_provenance(tmp_path):

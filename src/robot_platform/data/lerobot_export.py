@@ -5,7 +5,7 @@ that LeRobot is installed, beside the episodes copied off the robot (docs/data/D
 
     python -m robot_platform.data.lerobot_export --evidence ~/minerva-episodes --out datasets/minerva-handoff \\
         --repo-id minerva/handoff [--joints left,right] [--fps 15] [--task TEXT] [--include-unreviewed]
-        [--pre-takeover-s 1] [--min-stretch-s 0.5] [--dry-run]
+        [--pre-takeover-s 1] [--min-stretch-s 0.5] [--hold-out 10] [--dry-run]
 
 Each episode, as recorded:
   - Only complete episodes reviewed Keep in Replay (the session's reviews.jsonl), unless --include-unreviewed.
@@ -17,6 +17,10 @@ Each episode, as recorded:
     them drove while the arms followed, and each its own LeRobot episode, in recorded order. The holds and the
     alignments to the next driver between them are left out, so no exported episode jumps across them. A policy
     stretch the operator took over from loses its last --pre-takeover-s, where the policy went wrong.
+  - A generated demonstration (`robot_platform.evaluation generate`: data_source simulation, collection_mode
+    scripted_demonstrator) is kept whole, as the demonstrator's one stretch. Its rows say authority 'policy', but no
+    policy session recorded it: nothing held the arms or took over, and the generator kept it only because the
+    scene's own events called it a success.
   - Resampled onto a fixed grid of `fps` by the robot-clock timestamps (`timestamps/telem`): each grid time takes the
     latest recorded frame at or before it, so nothing comes from the future. A grid time more than 2.5 periods after
     its frame (two dropped frames in a row) is a gap in the recording and refuses the episode.
@@ -29,7 +33,7 @@ Each episode, as recorded:
 --joints takes names or groups of the robot definition (robots/definitions/minerva.json): `left,right` is both arms and
 their grippers, the 14 axes policy mode drives, from a format 8 or a format 9 episode alike.
 Episodes with different joints, cameras, image sizes or extra features are never mixed in one dataset: format 8
-recorded the arms alone (14 axes), format 9 the whole robot (16).
+recorded the arms alone (14 axes), format 9 the whole robot (16). Nor are the robot's and the simulation's.
 A sidecar meta/minerva_provenance.json records each exported episode's source, hash, review, span and who drove it.
 
 The selection and resampling need only numpy and h5py; LeRobot is imported only to write.
@@ -58,6 +62,7 @@ EXTRAS = (
 )
 MAX_GAP_PERIODS = 2.5  # One dropped camera frame (a two-period gap) passes; two in a row refuse the episode.
 CORRECTED = ('policy', 'correction')  # Who drives a policy session's frames (helm.teleop._capture_label).
+GENERATED = ('simulation', 'scripted_demonstrator')  # A generated episode's data_source and collection_mode.
 PRE_TAKEOVER_S = 1.0  # A policy stretch the operator took over from loses its last second: where it went wrong.
 MIN_STRETCH_S = 0.5  # A kept stretch shorter than this (after that) is left out.
 
@@ -98,10 +103,11 @@ def resolve_joints(spec, robot='minerva'):
 def read_episode(path, joints=None):
     """An episode's arrays and identity, images left in the file: {'joints', 'recorded_joints', 'roles',
     'image_shape', 'telem', 'qpos', 'actions', 'action_valid', 'authority', 'lifecycle', 'complete', 'collected_at',
-    'language_instruction'}.
+    'language_instruction', 'data_source', 'generated'}.
     `joints`: the joints to export, picked from the recording by name (resolve_joints); None for every recorded joint
     in its recorded order. A recording without one of them is refused.
-    `lifecycle`: a policy session's lifecycle state for each row, from its task state; None for any other episode."""
+    `lifecycle`: a policy session's lifecycle state for each row, from its task state; None for any other episode.
+    `generated`: whether the simulator's scripted demonstrator recorded it (evaluation.generate)."""
     import h5py
     import numpy as np
 
@@ -121,8 +127,11 @@ def read_episode(path, joints=None):
         if len(set(shapes.values())) != 1:
             raise ExportError(f'{path.name}: cameras of different sizes {shapes}')
         authority = [_text(value) for value in f['authority'][:]]
+        source = _text(attrs.get('data_source'))
+        metadata = json.loads(_text(attrs.get('metadata_json', '{}')))
+        generated = (source, metadata.get('collection_mode')) == GENERATED
         lifecycle = None
-        if authority and set(authority) <= set(CORRECTED):
+        if not generated and authority and set(authority) <= set(CORRECTED):
             lifecycle = [json.loads(_text(value)).get('lifecycle') for value in f['task_state'][:]]
         extras = {}
         for name, dataset, mask, width, _names in EXTRAS:
@@ -148,18 +157,20 @@ def read_episode(path, joints=None):
             complete=bool(_text(attrs.get('complete', False))),
             collected_at=_text(attrs.get('collected_at')),
             language_instruction=_text(attrs.get('language_instruction', '')) or '',
+            data_source=source,
+            generated=generated,
         )
 
 
-def usable_span(action_valid, authority):
-    """(first, last) row a human drove with a valid action; every row between must be both."""
-    good = [bool(valid) and who == 'human' for valid, who in zip(action_valid, authority)]
+def usable_span(action_valid, authority, driver='human'):
+    """(first, last) row a human (or `driver`) drove with a valid action; every row between must be both."""
+    good = [bool(valid) and who == driver for valid, who in zip(action_valid, authority)]
     if not any(good):
-        raise ExportError('no row with a human-driven valid action')
+        raise ExportError(f'no row with a {driver}-driven valid action')
     first, last = good.index(True), len(good) - 1 - good[::-1].index(True)
     bad = [i for i in range(first, last + 1) if not good[i]]
     if bad:
-        raise ExportError(f'rows {bad[:5]} inside the span are not human-driven with a valid action')
+        raise ExportError(f'rows {bad[:5]} inside the span are not {driver}-driven with a valid action')
     return first, last
 
 
@@ -256,7 +267,8 @@ def complete_extras(episode, rows):
 
 def plan_episode(path, fps, *, joints=None, pre_takeover_s=PRE_TAKEOVER_S, min_stretch_s=MIN_STRETCH_S):
     """What one episode exports as: its identity and its stretches, each a span and its grid rows (a teleop
-    episode's one human span, a policy session's corrected_stretches), or an ExportError. `joints` as read_episode."""
+    episode's one human span, a generated one's demonstrator's, a policy session's corrected_stretches), or an
+    ExportError. `joints` as read_episode."""
     episode = read_episode(path, joints)
     if not episode['complete']:
         raise ExportError(f'{path.name}: the recording did not finish')
@@ -277,7 +289,10 @@ def plan_episode(path, fps, *, joints=None, pre_takeover_s=PRE_TAKEOVER_S, min_s
             stretch['rows'] = resample(episode['telem'], stretch['first'], stretch['last'], fps)
         rows = [int(row) for stretch in stretches for row in stretch['rows']]
         return dict(episode, path=path, stretches=stretches, exported_extras=complete_extras(episode, rows))
-    first, last = usable_span(episode['action_valid'], episode['authority'])
+    # The generator marks its rows authority 'policy' (evaluation.generate): the demonstrator's, not a policy session's.
+    driver = 'policy' if episode['generated'] else 'human'
+    first, last = usable_span(episode['action_valid'], episode['authority'], driver)
+    who = 'demonstrator' if episode['generated'] else 'human'
     rows = resample(episode['telem'], first, last, fps)
     return dict(
         episode,
@@ -286,7 +301,7 @@ def plan_episode(path, fps, *, joints=None, pre_takeover_s=PRE_TAKEOVER_S, min_s
         last=last,
         rows=rows,
         exported_extras=complete_extras(episode, rows),
-        stretches=[dict(first=first, last=last, authority='human', trimmed_s=0.0, rows=rows)],
+        stretches=[dict(first=first, last=last, authority=who, trimmed_s=0.0, rows=rows)],
     )
 
 
@@ -311,7 +326,7 @@ def frames(plan, task, rows=None):
 def select(evidence, *, include_unreviewed=False):
     """The episodes to export, oldest first: (path, review) for each complete one reviewed Keep (or not reviewed at
     all, with include_unreviewed), never one reviewed Discard. Reviews come from Replay's reviews.jsonl."""
-    from robot_platform.helm.episode_worker import Episodes
+    from robot_platform.helm.episode_worker import Episodes, resolve_episode
 
     root = Path(evidence).expanduser().resolve()
     chosen = []
@@ -320,7 +335,7 @@ def select(evidence, *, include_unreviewed=False):
         if entry['partial'] or not entry['complete'] or entry.get('error'):
             continue
         if verdict == 'keep' or (include_unreviewed and verdict is None):
-            chosen.append((root / entry['session'] / 'episodes' / (entry['name'] + '.hdf5'), entry.get('review')))
+            chosen.append((resolve_episode(root, f'{entry["session"]}/{entry["name"]}'), entry.get('review')))
     return sorted(chosen, key=lambda item: item[0].stat().st_mtime)
 
 
@@ -344,6 +359,15 @@ def plan(
             refused.append((path, str(exc)))
             continue
         planned['review'] = review
+        if plans and planned['data_source'] != plans[0]['data_source']:
+            refused.append(
+                (
+                    path,
+                    f"data_source {planned['data_source']}, and the first episode's is {plans[0]['data_source']}: "
+                    'export the robot and the simulation as their own datasets',
+                )
+            )
+            continue
         key = ('joints', 'roles', 'image_shape', 'exported_extras')
         if plans and tuple(planned[k] for k in key) != tuple(plans[0][k] for k in key):
             refused.append(
@@ -366,16 +390,78 @@ def _sha256(path):
     return digest.hexdigest()
 
 
-def write(plans, out, repo_id, fps, task, *, create=None):
+def hold_out(plans, every):
+    """(the plans to train on, those kept back): one in `every`, spread over the recordings in order, so that the
+    same ones stay back when more are recorded after them. With fewer than `every` none is."""
+    if every is None:
+        return list(plans), []
+    if type(every) is not int or every < 2:
+        raise ExportError('--hold-out keeps back one recording in 2 or more')
+    kept = [planned for index, planned in enumerate(plans) if index % every != every - 1]
+    return kept, [planned for index, planned in enumerate(plans) if index % every == every - 1]
+
+
+def in_memory():
+    """LeRobot's dataset, but an episode's pictures wait in memory for its videos. LeRobot writes each to a file of its
+    own and reads it back twice, and a virus scanner looks at every one: three quarters of the time an export took."""
+    from concurrent.futures import ThreadPoolExecutor
+    from unittest.mock import patch
+
+    from lerobot.common.datasets import compute_stats, lerobot_dataset  # openpi's pinned revision: format v2.1
+
+    class InMemory(lerobot_dataset.LeRobotDataset):
+        pictures = None
+
+        def _save_image(self, image, fpath):
+            if self.pictures is None:
+                self.pictures = {}
+            self.pictures[str(fpath)] = image
+
+        def save_episode(self, *args, **kwargs):
+            read = lambda path, dtype, channel_first: self.pictures[str(path)].transpose(2, 0, 1)  # noqa: E731
+            with patch.object(compute_stats, 'load_image_as_numpy', read):
+                super().save_episode(*args, **kwargs)
+            self.pictures = None
+
+        def encode_episode_videos(self, episode_index):
+            paths = {key: self.root / self.meta.get_video_file_path(episode_index, key) for key in self.meta.video_keys}
+
+            def encode(key):
+                first = self._get_image_file_path(episode_index=episode_index, image_key=key, frame_index=0).parent
+                ours = [image for path, image in self.pictures.items() if Path(path).parent == first]
+                encode_video(ours, paths[key], self.fps)
+
+            with ThreadPoolExecutor(len(paths)) as pool:
+                list(pool.map(encode, paths))
+            return {key: str(path) for key, path in paths.items()}
+
+    return InMemory
+
+
+def encode_video(images, path, fps):
+    """`images` (height, width, 3) as the video LeRobot's encode_video_frames makes of them."""
+    import av
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with av.open(str(path), 'w') as output:
+        stream = output.add_stream('libsvtav1', fps, options={'g': '2', 'crf': '30'})
+        stream.pix_fmt = 'yuv420p'
+        stream.height, stream.width = images[0].shape[:2]
+        for image in images:
+            for packet in stream.encode(av.VideoFrame.from_ndarray(image, format='rgb24')):
+                output.mux(packet)
+        for packet in stream.encode():
+            output.mux(packet)
+
+
+def write(plans, out, repo_id, fps, task, *, create=None, held_out=()):
     """Write the planned episodes as one LeRobot dataset under `out`, with the provenance sidecar: a LeRobot episode
     for each stretch (a teleop episode has one; a policy session's has one per stretch the policy or a correction
     drove), its provenance saying which recorded rows it came from and who drove them."""
     if not plans:
         raise ExportError('nothing to export: no episode is kept for training')
     if create is None:
-        from lerobot.common.datasets.lerobot_dataset import LeRobotDataset  # openpi's pinned revision: format v2.1
-
-        create = LeRobotDataset.create
+        create = in_memory().create
     out = Path(out)
     first = plans[0]
     dataset = create(
@@ -385,10 +471,9 @@ def write(plans, out, repo_id, fps, task, *, create=None):
         robot_type='minerva',
         features=features(first['joints'], first['roles'], first['image_shape'], first['exported_extras']),
         use_videos=True,
-        image_writer_threads=4,
     )
     provenance = []
-    for planned in plans:
+    for number, planned in enumerate(plans, start=1):
         digest = _sha256(planned['path'])
         for stretch in planned['stretches']:
             rows = stretch['rows']
@@ -402,6 +487,7 @@ def write(plans, out, repo_id, fps, task, *, create=None):
                     sha256=digest,
                     recorded_joints=planned['recorded_joints'],
                     collected_at=planned['collected_at'],
+                    data_source=planned['data_source'],
                     review=planned['review'],
                     source_span=[int(stretch['first']), int(stretch['last'])],
                     source_rows=int(stretch['last'] - stretch['first'] + 1),
@@ -411,6 +497,7 @@ def write(plans, out, repo_id, fps, task, *, create=None):
                     trimmed_s=stretch['trimmed_s'],
                 )
             )
+        print(f'wrote demonstration {number} of {len(plans)}', flush=True)
     meta = out / 'meta'
     meta.mkdir(parents=True, exist_ok=True)
     (meta / 'minerva_provenance.json').write_text(
@@ -425,6 +512,15 @@ def write(plans, out, repo_id, fps, task, *, create=None):
                 joints=first['joints'],
                 cameras=first['roles'],
                 episodes=provenance,
+                # Recordings kept out of the dataset, to check a policy on what it never saw.
+                held_out=[
+                    dict(
+                        source=f'{planned["path"].parent.parent.name}/{planned["path"].stem}',
+                        sha256=_sha256(planned['path']),
+                        collected_at=planned['collected_at'],
+                    )
+                    for planned in held_out
+                ],
             ),
             indent=1,
         )
@@ -440,7 +536,11 @@ def main(argv=None):
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument('--evidence', required=True, help='a copy of ~/minerva/evidence (live-*/episodes, reviews)')
+    parser.add_argument(
+        '--evidence',
+        required=True,
+        help="a copy of ~/minerva/evidence (live-*/episodes, reviews), or a generated run's folder",
+    )
     parser.add_argument('--out', help='the dataset directory to create (must not exist)')
     parser.add_argument('--repo-id', default='minerva/handoff')
     parser.add_argument('--fps', type=int, default=15)
@@ -463,6 +563,12 @@ def main(argv=None):
         default=MIN_STRETCH_S,
         help='the shortest policy or correction stretch kept (policy sessions)',
     )
+    parser.add_argument(
+        '--hold-out',
+        type=int,
+        metavar='N',
+        help='keep one recording in N out of the dataset and list it in the provenance, to check a policy on',
+    )
     parser.add_argument('--dry-run', action='store_true', help='show what would be exported; needs no LeRobot')
     args = parser.parse_args(argv)
     if not 1 <= args.fps <= 60:
@@ -481,6 +587,12 @@ def main(argv=None):
         pre_takeover_s=args.pre_takeover_s,
         min_stretch_s=args.min_stretch_s,
     )
+    try:
+        plans, held_out = hold_out(plans, args.hold_out)
+    except ExportError as exc:
+        parser.error(str(exc))
+    for planned in held_out:
+        print(f'held out {planned["path"].parent.parent.name}/{planned["path"].stem}')
     for planned in plans:
         for stretch in planned['stretches']:
             rows = stretch['rows']
@@ -500,7 +612,7 @@ def main(argv=None):
     if Path(args.out).exists():
         parser.error(f'{args.out} exists: LeRobot creates the dataset directory itself')
     try:
-        write(plans, args.out, args.repo_id, args.fps, args.task)
+        write(plans, args.out, args.repo_id, args.fps, args.task, held_out=held_out)
     except ExportError as exc:
         print(exc, file=sys.stderr)
         return 1
