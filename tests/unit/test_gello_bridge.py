@@ -234,11 +234,11 @@ def test_the_bridge_tries_minervas_addresses_in_order_and_remembers_where_it_was
 
     profile = str(Path(__file__).resolve().parents[2] / 'config/devices/minerva-joint-calibration.json')
     address = robot_identity(profile)[0]['address']
-    assert gello_bridge.candidates(profile) == ['10.42.0.1', 'aizee-rover.local', address]
+    assert gello_bridge.candidates(profile) == ['10.42.0.1', 'minerva.local', address]
     assert gello_bridge.candidates(profile, remembered=['192.0.2.43', '10.42.0.1']) == [
         '10.42.0.1',
         '192.0.2.43',
-        'aizee-rover.local',
+        'minerva.local',
         address,
     ]
     assert gello_bridge.candidates(profile, '198.51.100.5, 198.51.100.6') == ['198.51.100.5', '198.51.100.6']
@@ -258,11 +258,11 @@ def test_the_bridge_tries_minervas_addresses_in_order_and_remembers_where_it_was
 
     def connect(address):
         attempts.append(address)
-        if address == 'aizee-rover.local':
+        if address == 'minerva.local':
             raise RuntimeError('SSH host fingerprint mismatch')  # Something answers there, but not Minerva.
         return None, None, lambda: None
 
-    reachable = {'aizee-rover.local', address, '192.0.2.43'}  # Not the tether: no adapter.
+    reachable = {'minerva.local', address, '192.0.2.43'}  # Not the tether: no adapter.
     gello_bridge.run(
         profile=profile,
         key='k',
@@ -273,12 +273,12 @@ def test_the_bridge_tries_minervas_addresses_in_order_and_remembers_where_it_was
     )
     # The tether does not answer; the name answers but is not Minerva; the profile's address is. The next time,
     # the wired address Helm reported comes before the name.
-    assert attempts == ['aizee-rover.local', address, '192.0.2.43']
+    assert attempts == ['minerva.local', address, '192.0.2.43']
     assert sessions == [address, '192.0.2.43']
 
 
 def test_names_resolve_to_ipv4_only(monkeypatch):
-    """Windows answers aizee-rover.local with an IPv6 link-local address first; the bridge key allows IPv4 networks."""
+    """Windows answers minerva.local with an IPv6 link-local address first; the bridge key allows IPv4 networks."""
     import socket
 
     families = []
@@ -290,7 +290,7 @@ def test_names_resolve_to_ipv4_only(monkeypatch):
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('192.0.2.43', port))]
 
     monkeypatch.setattr(gello_bridge.socket, 'getaddrinfo', getaddrinfo)
-    assert gello_bridge.ipv4('aizee-rover.local') == '192.0.2.43'
+    assert gello_bridge.ipv4('minerva.local') == '192.0.2.43'
     assert gello_bridge.ipv4('nowhere.local') is None
     assert set(families) == {socket.AF_INET}
 

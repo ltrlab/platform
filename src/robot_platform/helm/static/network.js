@@ -14,7 +14,7 @@ const MODES = {
 const plain = (address) => String(address).split('/')[0];
 
 // {hidden, tone, text, title, mode, lines, apLabel, apOn, apEnabled, apConfirm}
-export function networkView(network, { host = 'aizee-rover', busy = false } = {}) {
+export function networkView(network, { host = 'minerva', busy = false } = {}) {
   if (!network) return { hidden: true }; // Helm on a PC: the service runs on Minerva.
   if (!network.installed) {
     return {

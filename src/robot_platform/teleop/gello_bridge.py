@@ -6,7 +6,7 @@ Run on the PC the leader arms are plugged into:
 
 It keeps one SSH session to the Jetson, pinned to the robot's host key, whose key may only run Helm's relay. It finds
 Minerva wherever it is (candidates): the tether or access point's 10.42.0.1 first, then the addresses Helm reported
-last time (wired first), the robot's name on the network (aizee-rover.local), then the profile's address; the first
+last time (wired first), the robot's name on the network (minerva.local), then the profile's address; the first
 that answers and proves to be Minerva wins. It says hello, checks the robot's machine id in Helm's welcome, and then
 does what Helm asks:
 
@@ -298,7 +298,7 @@ def reachable(address, port=22, timeout=1.5):
 
 
 def ipv4(address):
-    """`address` as an IPv4 address: a name resolves to IPv4 only, or None. Windows answers aizee-rover.local with
+    """`address` as an IPv4 address: a name resolves to IPv4 only, or None. Windows answers minerva.local with
     Minerva's IPv6 link-local address first, which the bridge key's from= (IPv4 networks) refuses (2026-10-25)."""
     try:
         return socket.getaddrinfo(address, 22, socket.AF_INET, socket.SOCK_STREAM)[0][4][0]

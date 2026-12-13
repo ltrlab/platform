@@ -101,7 +101,7 @@ def test_the_headsets_links_are_the_network_and_the_access_point_and_what_the_ce
         return SimpleNamespace(
             returncode=0,
             stdout='X509v3 Subject Alternative Name: \n'
-            f'    DNS:aizee-rover, DNS:aizee-rover.local, IP Address:{local}, IP Address:127.0.0.1\n',
+            f'    DNS:minerva, DNS:minerva.local, IP Address:{local}, IP Address:127.0.0.1\n',
         )
 
     view = NetworkView(state, run=openssl, clock=lambda: 1000.0, certificate=tmp_path / 'helm.crt', port=8760)
