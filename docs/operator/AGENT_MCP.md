@@ -38,18 +38,26 @@ pictures): for scripts, and for checking the endpoint by hand.
 | When | Tools |
 | --- | --- |
 | Always | `status` (the session, each arm's joints, limits, gripper and hand position, the move, the head, the recording) and `camera` (a picture from `head`, `left_wrist` or `right_wrist`) |
-| In an agent session the operator started and enabled | `engage` (from Hold only), `move_arms` (joint angles or deltas, gripper openings, or the named poses `ready` and `reference`), `move_hand` (the tool point by up to 15 cm in the base frame), `grip`, `stop_move`, `look` (pan and tilt), `hold`, `return_to_reference` (X), `record` (start or stop) |
+| In an agent session, once enabled | `engage` (from Hold only), `move_arms` (joint angles or deltas, gripper openings, or the named poses `ready` and `reference`), `move_hand` (the tool point by up to 15 cm in the base frame), `grip`, `stop_move`, `look` (pan and tilt), `hold`, `return_to_reference` (X), `record` (start or stop) |
+| In simulation; on the robot with the operator's grant | `start_session` (in simulation after setting up the task scene; on the robot Live on both arms) and `power_on` (Idle, then Enable) |
 | Any time | `stop_session`: the arms are lowered first, as for any device |
-| Simulation only | `start_session` (sets up the task scene, starts an agent session) and `power_on` (Idle, then Enable) |
 
-On the robot the operator starts the session and powers the motors:
+On the robot, who starts the session and powers the motors is the operator's choice:
 
-1. Teleop: input **Agent**, Live, Both. Start, and confirm the live session as usual.
-2. Idle (I), then Enable (E). The arms hold where they hang.
-3. The agent engages and drives. Engage aligns to where the arms are, so it moves nothing.
+- **Without the grant** (the default) the operator does: Teleop, input **Agent**, Live, Both; Start and confirm the live
+  session as usual; Idle (I), then Enable (E). The agent then engages and drives; Engage aligns to where the arms are, so
+  it moves nothing.
+- **With the grant** the agent does it all itself: `start_session`, `power_on`, `engage`. The operator switches it on in
+  the Agent card (Teleop, input Agent: "Let the agent start live sessions and enable the motors"), from the device in
+  control, after a confirmation that stands for the live session's: keep the foot switch in reach of someone watching
+  Minerva whenever it is on. Each session the agent starts checks first, as any live start does, that both arms hang
+  still in their reference pose. The grant is saved with the operator's files on Minerva (`agent-grant.json`) and holds
+  across restarts until switched off; switching it off is a stop, open to any logged-in device.
+- **A session the agent started is stopped** (the arms lowered first, then disabled) if the agent calls nothing for
+  5 minutes (`IDLE_STOP_S`). A session the operator started is never stopped for the agent's silence.
 
-Hold (T), Return (X), Disable (H), pedal B and the foot switch stay the operator's throughout. The agent can never press
-Idle, Enable or Disable.
+Hold (T), Return (X), Disable (H), pedal B and the foot switch stay the operator's throughout. The agent never presses
+Disable.
 
 The base frame is Minerva's: +x toward her left, -y ahead, +z up, in metres. `look` pans to her left with a positive
 pan and looks up with a positive tilt.

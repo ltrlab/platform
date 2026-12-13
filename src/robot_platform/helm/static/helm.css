@@ -3596,3 +3596,15 @@ body:is(
   margin: 4px 0;
   font-family: var(--mono);
 }
+
+/* The Agent card's grant (helm/agent.py AgentGrant): the agent starts Live sessions and enables the motors itself. */
+.agent-grant {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-top: 10px;
+  font-weight: 600;
+}
+.agent-grant[hidden] {
+  display: none;
+}

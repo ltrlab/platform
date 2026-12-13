@@ -11,7 +11,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from robot_platform.helm import agent as agent_module
 from robot_platform.helm.agent import AgentDesk, TOOLS, issue_token
 from robot_platform.helm.agent_bridge import Bridge, serve
 
@@ -122,7 +121,7 @@ def test_the_protocol_opens_a_session_lists_the_tools_and_forgets_ended_sessions
 
     result, note, tools, ping, unknown, stranger, ended, after = serve_desk(desk, body)
     assert result['protocolVersion'] == '2025-06-18' and result['capabilities'] == {'tools': {'listChanged': False}}
-    assert result['serverInfo']['name'] == 'minerva-helm' and 'person is beside her' in result['instructions']
+    assert result['serverInfo']['name'] == 'minerva-helm' and 'Someone can stop her' in result['instructions']
     assert note == 202 and ping['result'] == {} and unknown['error']['code'] == -32601
     names = [tool['name'] for tool in tools['result']['tools']]
     assert names == [tool['name'] for tool in TOOLS] and {'status', 'camera', 'move_hand', 'record'} <= set(names)
@@ -264,3 +263,133 @@ def test_the_bridge_reaches_this_computer_only():
 
     with pytest.raises(SystemExit):
         main(['--url', 'http://203.0.113.20:8762/mcp', 'call', 'status'])
+
+
+def test_the_operators_grant_is_off_until_switched_on_and_holds_across_restarts(tmp_path):
+    from robot_platform.helm.agent import AgentGrant
+
+    path = tmp_path / 'operator' / 'agent-grant.json'
+    assert AgentGrant(path).enabled is False  # No file: off.
+    assert AgentGrant(None).enabled is False
+    state = AgentGrant(path).set(True, 'tablet')
+    assert state['enabled'] is True and state['device'] == 'tablet'
+    assert AgentGrant(path).enabled is True  # Helm restarted: still on.
+    AgentGrant(path).set(False, 'phone')
+    assert AgentGrant(path).enabled is False
+    path.write_text('{not json')
+    assert AgentGrant(path).enabled is False  # Unreadable: off.
+    with pytest.raises(ValueError):
+        AgentGrant(path).set('yes', 'tablet')
+
+
+def test_on_the_robot_starting_and_enabling_wait_for_the_grant(tmp_path):
+    started, keys = [], []
+
+    class Teleop(FakeTeleop):
+        def key(self, key):
+            keys.append(key)
+            self.view['state'] = {'I': 'IDLE', 'E': 'HOLD'}[key]
+
+    teleop = Teleop()
+    desk = AgentDesk(tmp_path / 'token', grant_path=tmp_path / 'grant.json')
+
+    async def start():
+        started.append(True)
+        teleop.view.update(phase='running', state='DISABLED', agent={'following': False}, message='started')
+
+    desk.bind(teleop=teleop, hooks={'start_session': start}, simulation=False)
+
+    async def run():
+        refused = await desk.call('start_session', {})
+        status = json.loads((await desk.call('status', {}))[0][0]['text'])
+        desk.grant.set(True, 'tablet')
+        opened = await desk.call('start_session', {})
+        powered = await desk.call('power_on', {})
+        return refused, status, opened, powered
+
+    refused, status, opened, powered = asyncio.run(run())
+    assert refused[1] is True and 'has not let the agent start sessions' in refused[0][0]['text']
+    assert status['may_start_and_enable'] is False and 'operator starts' in status['next']
+    assert opened[1] is False and started == [True] and desk.started is True
+    assert powered[1] is False and keys == ['I', 'E']  # Idle, then Enable; never Disable.
+    assert desk.snapshot()['grant']['enabled'] is True
+
+
+def test_a_session_the_agent_started_is_stopped_when_the_agent_goes_quiet(tmp_path):
+    from robot_platform.helm import agent as agent_module
+
+    class Clock:
+        now = 1000.0
+
+        def __call__(self):
+            return self.now
+
+    clock, teleop = Clock(), FakeTeleop({'phase': 'running', 'state': 'TELEOP', 'agent': {'following': True}})
+    desk = AgentDesk(tmp_path / 'token', clock=clock)
+    desk.bind(teleop=teleop, simulation=True)
+    desk.started, desk.heard = True, clock()
+
+    async def check(after_s):
+        clock.now += after_s
+        await desk._check_idle()
+
+    asyncio.run(check(agent_module.IDLE_STOP_S - 1))
+    assert teleop.stopped == 0 and desk.started  # Still within the time it may be quiet.
+    asyncio.run(check(2))
+    assert teleop.stopped == 1 and not desk.started and desk.snapshot()['idle_stops'] == 1
+    # A session the operator started is never stopped for the agent's silence.
+    desk.heard = clock.now - 10 * agent_module.IDLE_STOP_S
+    asyncio.run(check(1))
+    assert teleop.stopped == 1
+
+
+def test_taking_the_grant_back_is_a_stop_any_logged_in_device_may_make():
+    from robot_platform.helm.access import stop_request
+
+    assert stop_request('/api/helm/agent/grant', {'enabled': False})
+    assert not stop_request('/api/helm/agent/grant', {'enabled': True})  # Granting needs the device in control.
+
+
+def test_granting_needs_the_device_in_control_and_taking_it_back_does_not(tmp_path):
+    from pathlib import Path
+
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from robot_platform.helm.access import Access, save_password
+    from robot_platform.helm.server import create_app
+    from robot_platform.helm.session import HelmSession
+
+    root = Path(__file__).resolve().parents[2]
+    helm = HelmSession(
+        root / 'config/devices/minerva-joint-calibration.json',
+        runs=tmp_path / 'runs',
+        limits=tmp_path / 'limits.json',
+        seed=root / 'docs/devices/MINERVA_ARM_DIRECTIONS_20260924.json',
+    )
+    save_password(tmp_path / 'access.json', 'correct horse battery')
+    desk = AgentDesk(tmp_path / 'token', grant_path=tmp_path / 'operator' / 'agent-grant.json')
+    headers = {'X-Helm-Token': 'secret'}
+
+    async def main():
+        link = SimpleNamespace(running=False, disconnect=lambda: None)
+        server = TestServer(create_app(helm, link, token='secret', access=Access(tmp_path / 'access.json'), agent=desk))
+        async with TestClient(server) as tablet, TestClient(server) as phone:
+            anonymous = await phone.post('/api/helm/agent/grant', json={'enabled': True}, headers=headers)
+            for client, device in ((tablet, 'tablet'), (phone, 'phone')):
+                await client.post('/api/helm/login', json={'password': 'correct horse battery', 'device': device})
+            await tablet.post('/api/helm/control/claim', json={}, headers=headers)
+            refused = await phone.post('/api/helm/agent/grant', json={'enabled': True}, headers=headers)
+            granted = await tablet.post('/api/helm/agent/grant', json={'enabled': True}, headers=headers)
+            on = (await granted.json())['agent']['grant']
+            taken_back = await phone.post('/api/helm/agent/grant', json={'enabled': False}, headers=headers)
+            off = (await taken_back.json())['agent']['grant']
+            return anonymous.status, refused.status, granted.status, on, taken_back.status, off
+
+    try:
+        anonymous, refused, granted, on, taken_back, off = asyncio.run(main())
+    finally:
+        helm.close()
+    assert anonymous == 401 and refused == 403  # A login, then control, to let the agent start and enable.
+    assert granted == 200 and on['enabled'] is True and on['device'] == 'tablet'
+    assert taken_back == 200 and off['enabled'] is False and off['device'] == 'phone'  # A stop: any logged-in device.
+    assert json.loads((tmp_path / 'operator' / 'agent-grant.json').read_text())['enabled'] is False

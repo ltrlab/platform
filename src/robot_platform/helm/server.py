@@ -942,21 +942,56 @@ def create_app(
         await off_loop(lambda: teleop.task_action(action))
 
     async def agent_start_session():
-        """Simulation only: the task scene, then an agent session, with the checks the page's Start passes."""
+        """An agent session started by the agent, with the checks the page's Start passes: in simulation after the task
+        scene; on the robot Live on both arms, only with the operator's grant (helm.agent.AgentGrant), which stands for
+        the live confirmation (the foot switch in reach; the arms hanging in their reference pose, which the start checks
+        again before any motor is powered)."""
         need_teleop()
-        if not simulation_only:
-            raise ValueError('On the robot the operator starts the agent session')
-        if not teleop.task_configured:
+        reason = agent.may_start()
+        if reason:
+            raise ValueError(reason)
+        if teleop.active:
+            raise ValueError('A session is already running: stop it first')
+        if simulation_only and not teleop.task_configured:
             await off_loop(lambda: teleop.task_action('setup'))
         power_ok()
         if leaders is not None and leaders.running:
             raise ValueError('Disconnect the leaders in the Leaders tab before starting a session')
         not_checking()
-        if getattr(teleop, 'simulation', None) is None or teleop.target != 'pc' or teleop.receiver['mode'] != 'virtual':
-            raise ValueError('Simulation mode needs the virtual receiver on this PC')
+        if simulation_only:
+            if (
+                getattr(teleop, 'simulation', None) is None
+                or teleop.target != 'pc'
+                or teleop.receiver['mode'] != 'virtual'
+            ):
+                raise ValueError('Simulation mode needs the virtual receiver on this PC')
+        else:
+            if getattr(cameras, 'write_fault', None):
+                raise ValueError(cameras.write_fault)
+            if camera_change.locked():
+                raise ValueError('A camera change is running; wait for readback before starting')
+            if teleop.receiver != {'mode': 'live', 'arm': 'both'}:
+                teleop.set_receiver('live', 'both')
+            zero_settled()
         async with camera_change:
             await take_motors(arms=True)
-            teleop.start(agent=True)
+            teleop.start(agent=True, confirm=not simulation_only)
+
+    async def agent_grant(request):
+        """Let the agent start live sessions and enable the motors itself, or stop letting it ({'enabled': bool}).
+        Switching it on needs the device in control; switching it off is a stop, open to any logged-in device."""
+        payload = await body(request)
+        if agent is None:
+            raise ValueError('Helm was started without the agent endpoint (--agent-token)')
+        if set(payload) != {'enabled'}:
+            raise ValueError('Expected enabled')
+        device = None
+        if access is not None:
+            from .access import COOKIE
+
+            device = (access.session(request.cookies.get(COOKIE)) or {}).get('device')
+        agent.grant.set(payload['enabled'], device)
+        return state_response()
 
     if agent is not None:
         agent.bind(
@@ -1678,6 +1713,9 @@ def create_app(
     app.router.add_get('/api/helm/state', state)
     if agent is not None:
         app.router.add_route('*', '/mcp', agent.handle)
+        app.router.add_post('/api/helm/agent/grant', agent_grant)
+        app.on_startup.append(agent.watch)
+        app.on_cleanup.append(agent.unwatch)
     app.router.add_get(ROBOT_PLATE, plate)
     if access is not None:
         app.router.add_get('/login', login_page)

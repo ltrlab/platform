@@ -326,7 +326,8 @@ and press Start. See [policy mode](POLICY_MODE.md); it drives 14 axes, takes a p
 
 The **Agent** input hands the arms to an AI agent through Helm's MCP endpoint, after you Enable (E): it engages, moves
 in small checked steps, looks through the cameras and records, its frames labelled `agent`. Hold, Return, Disable and
-the foot switch stay yours. See [an AI agent at the controls](AGENT_MCP.md).
+the foot switch stay yours. Its card's switch lets the agent start live sessions and enable the motors itself, until you
+switch it off. See [an AI agent at the controls](AGENT_MCP.md).
 
 ## Tune
 

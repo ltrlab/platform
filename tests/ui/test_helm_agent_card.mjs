@@ -35,4 +35,20 @@ assert.equal(held.move.state, 'Move #4 stopped');
 assert.equal(held.move.detail, '4 moves, 1 refused');
 assert.match(held.status, /the agent may engage/);
 assert.match(agentView({ phase: 'starting', agent: { loading: true } }, desk).status, /Starting the agent/);
+// The grant: shown on the robot only; on, the agent starts and enables; off, the operator does.
+const robotOff = agentView({ phase: 'stopped' }, { connected: [], grant: { enabled: false }, simulation: false });
+assert.equal(robotOff.grant.shown, true);
+assert.equal(robotOff.grant.checked, false);
+assert.match(robotOff.grant.note, /you start the session/);
+const robotOn = agentView(
+  { phase: 'stopped' },
+  { connected: [], grant: { enabled: true, at: '2026-12-13T21:00:00Z', device: 'tablet' }, simulation: false },
+);
+assert.equal(robotOn.grant.checked, true);
+assert.match(robotOn.grant.note, /tablet.*foot switch/);
+assert.match(robotOn.status, /start the session and enable the motors itself/);
+assert.equal(
+  agentView({ phase: 'stopped' }, { connected: [], grant: { enabled: false }, simulation: true }).grant.shown,
+  false,
+);
 console.log('agent card checks passed');

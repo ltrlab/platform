@@ -33,7 +33,9 @@ export function agentView(t, desk) {
         }
       : { state: '—', detail: '', tone: '' };
   const status = !session
-    ? 'Start the session, then Idle (I) and Enable (E): the agent engages from Hold.'
+    ? desk?.grant?.enabled || desk?.simulation
+      ? 'The agent may start the session and enable the motors itself.'
+      : 'Start the session, then Idle (I) and Enable (E): the agent engages from Hold.'
     : session.loading
       ? "Starting the agent's input."
       : t.state === 'TELEOP'
@@ -41,5 +43,18 @@ export function agentView(t, desk) {
         : t.state === 'HOLD'
           ? 'Enabled and holding: the agent may engage.'
           : 'Idle (I), then Enable (E), so the agent can engage.';
-  return { link, move, status };
+  // The operator's grant: on the robot, whether the agent starts sessions and enables the motors itself.
+  const grant = {
+    shown: !!desk && !desk.simulation,
+    checked: !!desk?.grant?.enabled,
+    note: !desk
+      ? ''
+      : desk.simulation
+        ? ''
+        : desk.grant?.enabled
+          ? `On since ${desk.grant.at} (${desk.grant.device}): the agent starts Live sessions and enables the motors. ` +
+            'Keep the foot switch in reach of someone watching.'
+          : 'Off: you start the session and enable the motors; the agent drives once they hold.',
+  };
+  return { link, move, status, grant };
 }

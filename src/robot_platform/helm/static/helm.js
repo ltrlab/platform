@@ -89,7 +89,7 @@ const pauseStill = new PauseStill(); // Calibrate: the still a pause takes.
 const responseMeta = new WeakMap(),
   stateOrder = new StateOrder();
 let requestId = 0;
-let pendingConfirm = null; // An open live confirmation: {kind: 'start' | 'stop', arm}
+let pendingConfirm = null; // An open live confirmation: {kind: 'start' | 'stop' | 'grant', arm}
 
 const signed = (q, digits = 3) =>
   q == null || !Number.isFinite(q) ? '—' : `${q < 0 ? '−' : '+'}${Math.abs(q).toFixed(digits)}`;
@@ -2601,7 +2601,9 @@ function renderTeleop(t) {
     pendingConfirm &&
     (pendingConfirm.kind === 'start'
       ? running || starting || !live || choice.arm !== pendingConfirm.arm
-      : !running && !starting)
+      : pendingConfirm.kind === 'stop'
+        ? !running && !starting
+        : false)
   )
     closeConfirm();
   const session = $('teleop-session');
@@ -2715,7 +2717,36 @@ function renderAgent(t, shown) {
     element.dataset.tone = row.tone;
   }
   $('t-agent-status').textContent = view.status;
+  $('t-agent-grant-row').hidden = $('t-agent-grant-note').hidden = !view.grant.shown;
+  $('t-agent-grant').checked = view.grant.checked;
+  $('t-agent-grant-note').textContent = view.grant.note;
 }
+// The operator's grant (helm/agent.py AgentGrant): the agent starts Live both-arm sessions and enables the motors
+// itself. Switching it on asks for the live confirmation once; switching it off takes it back at once.
+$('t-agent-grant').onchange = (event) => {
+  const box = event.target;
+  if (!box.checked) {
+    act('/api/helm/agent/grant', { enabled: false }, 'The agent may no longer start sessions or enable the motors.');
+    return;
+  }
+  box.checked = false; // Until confirmed.
+  askConfirm(
+    'grant',
+    'both',
+    'Let the agent start live sessions and enable the motors?',
+    [
+      'The agent may start a Live session on both arms, and power the motors (Idle, then Enable), with no one pressing a key.',
+      'Keep the foot switch in reach of someone watching Minerva whenever this is on.',
+      'Each session it starts checks first that both arms hang still in their reference pose.',
+      'Its moves are checked against the joint ranges, its speed (at most 0.4 rad/s) and the arms, mast and head, ' +
+        'but not the table or anything else around her.',
+      'A session it starts is stopped, the arms lowered first, if the agent goes quiet for 5 minutes.',
+      'It never presses Disable (H). It stays on until you switch it off, across restarts.',
+    ],
+    'Let the agent start and enable',
+    () => act('/api/helm/agent/grant', { enabled: true }, 'The agent may start sessions and enable the motors.'),
+  );
+};
 
 // The Headset input's card: each arm's grip and how its IK follows the hand (the worker's latest answer).
 function renderHeadsetArms(t, shown) {

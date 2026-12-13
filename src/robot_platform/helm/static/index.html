@@ -621,11 +621,15 @@
                 <span class="eyebrow">AGENT</span><b id="t-agent-title">An AI agent drives the arms</b>
               </div>
               <p class="muted">
-                An agent connects through Helm's MCP endpoint on this computer (over SSH with Minerva's key). Start the
-                session, then Idle (I) and Enable (E): the agent may then Engage, move the arms, grippers and head in
-                small checked steps, Hold, Return and record. Hold (T), Return (X), Disable (H) and the foot switch stay
-                yours. Its episodes are labelled agent: they are never exported as demonstrations.
+                An agent connects through Helm's MCP endpoint on this computer (over SSH with Minerva's key). Once the
+                session is started and enabled (Idle I, then Enable E) it may Engage, move the arms, grippers and head
+                in small checked steps, Hold, Return and record. Hold (T), Return (X), Disable (H) and the foot switch
+                stay yours. Its episodes are labelled agent: they are never exported as demonstrations.
               </p>
+              <label class="agent-grant" id="t-agent-grant-row">
+                <input id="t-agent-grant" type="checkbox" /> Let the agent start live sessions and enable the motors
+              </label>
+              <p id="t-agent-grant-note" class="muted"></p>
               <div class="headset-arms">
                 <div class="headset-arm" id="t-agent-link"><span>Agent</span><b>—</b><small></small></div>
                 <div class="headset-arm" id="t-agent-move"><span>Move</span><b>—</b><small></small></div>

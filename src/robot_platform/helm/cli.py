@@ -417,7 +417,9 @@ def main(argv=None):
         if args.agent_token is not None:
             from .agent import AgentDesk
 
-            agent = AgentDesk(args.agent_token)
+            # The operator's grant (the agent may start sessions and enable the motors) is kept with the operator's
+            # files on Minerva, so it holds until switched off.
+            agent = AgentDesk(args.agent_token, grant_path=Path(args.operator_files or args.runs) / 'agent-grant.json')
         app = create_app(
             session,
             link,

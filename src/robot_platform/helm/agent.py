@@ -12,12 +12,14 @@ controls.
 
 What it may do:
 - Always: read the state (status) and the cameras (camera).
-- In an agent session (the operator starts it with the Agent input and enables the motors, Idle I then Enable E): Engage
-  (from Hold only), move the arms and grippers (move_arms, move_hand, grip), stop a move, aim the head (look), Hold,
-  Return (X: lower the arms to the reference), and record (record start/stop: frames labelled agent).
-- Stopping a session is never refused (stop_session), as for any device.
-- In simulation only (Helm --sim): start an agent session, set up the task scene, and Idle and Enable (power_on).
-  On the robot those stay the operator's.
+- In an agent session: Engage (from Hold only), move the arms and grippers (move_arms, move_hand, grip), stop a move,
+  aim the head (look), Hold, Return (X: lower the arms to the reference), and record (record start/stop: frames
+  labelled agent).
+- Start an agent session and Idle and Enable (start_session, power_on): in simulation always; on the robot once the
+  operator has granted it in Helm (the Agent card's switch, saved on the robot until switched off: AgentGrant). Without
+  the grant the operator starts the session and enables the motors. Never Disable (H): that is the operator's.
+- Stopping a session is never refused (stop_session), as for any device. A session the agent started is stopped
+  (the arms lowered first) if the agent calls nothing for IDLE_STOP_S.
 
 Every move is checked here before it reaches the loop (AgentPlanner): each goal inside its joint's usable range, the
 move timed under the agent's speed (teleop.agent_source), no joint asked to turn more than MAX_STEP_RAD at once, and
@@ -39,6 +41,8 @@ import time
 PROTOCOL_VERSIONS = ('2025-06-18', '2025-03-26', '2024-11-05')
 SERVER_NAME = 'minerva-helm'
 SESSION_IDLE_S = 12 * 3600.0
+IDLE_STOP_S = 300.0  # A session the agent started, with no call from it this long, is stopped (the arms lowered first).
+WATCH_S = 5.0
 MAX_SESSIONS = 16
 CLEARANCE_M = 0.01  # A move may not bring keep-out shapes closer than this, unless they started closer.
 DEEPER_M = 0.002  # How much closer shapes that started inside the clearance may come.
@@ -304,6 +308,45 @@ class AgentPlanner:
         }
 
 
+# -- the operator's grant ------------------------------------------------------------------------
+
+
+class AgentGrant:
+    """Whether the operator lets the agent start live sessions and enable the motors itself, saved in `path` (on
+    Minerva beside the operator's other files) so it holds until switched off. Off when the file is missing or unreadable."""
+
+    def __init__(self, path):
+        self.path = None if path is None else Path(path)
+        self.state = {'enabled': False}
+        if self.path is not None and self.path.is_file():
+            try:
+                document = json.loads(self.path.read_text(encoding='utf-8'))
+                if document.get('kind') == 'helm_agent_grant' and document.get('enabled') is True:
+                    self.state = {key: document.get(key) for key in ('enabled', 'device', 'at')}
+            except (OSError, ValueError):
+                pass
+
+    @property
+    def enabled(self):
+        return self.state.get('enabled') is True
+
+    def set(self, enabled, device):
+        if type(enabled) is not bool:
+            raise ValueError('enabled is true or false')
+        state = {
+            'enabled': enabled,
+            'device': str(device or 'this computer')[:64],
+            'at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+        }
+        if self.path is not None:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = self.path.with_name(self.path.name + '.tmp')
+            temporary.write_text(json.dumps(dict(state, kind='helm_agent_grant'), indent=1) + '\n', encoding='utf-8')
+            os.replace(temporary, self.path)
+        self.state = state
+        return dict(state)
+
+
 # -- the endpoint ------------------------------------------------------------------------------
 
 
@@ -441,22 +484,28 @@ TOOLS = [
     {
         'name': 'start_session',
         'description': (
-            'Simulation only: set up the task scene and start an agent session. On the robot the operator starts it.'
+            'Start an agent session: in simulation (the task scene set up first), or on the robot as Live on both arms '
+            'once the operator has let the agent start sessions in Helm. The arms must hang still in their reference '
+            'pose. A session you start is stopped if you call nothing for 5 minutes.'
         ),
         'inputSchema': _schema({}),
     },
     {
         'name': 'power_on',
-        'description': 'Simulation only: Idle (I) then Enable (E), so engage can follow. On the robot the operator does.',
+        'description': (
+            'Idle (I) then Enable (E): the motors hold the arms where they are, so engage can follow. On the robot only '
+            'once the operator has let the agent do so in Helm.'
+        ),
         'inputSchema': _schema({}),
     },
 ]
 TOOL_NAMES = {tool['name'] for tool in TOOLS}
 
 INSTRUCTIONS = (
-    'You are driving Minerva, a two-armed robot, through Helm. A person is beside her and can stop her at any time. '
-    'Call status first. On the robot the operator starts an agent session and enables the motors; you then engage, '
-    'move in small checked steps, look through the cameras before and after moving, and hold or return when unsure. '
+    'You are driving Minerva, a two-armed robot, through Helm. Someone can stop her at any time. Call status first: it '
+    'says whether you may start a session and enable the motors yourself (start_session, power_on) or the operator '
+    'does. Then engage, move in small checked steps, look through the cameras before and after moving, hold or return '
+    'when unsure, and end with return_to_reference or stop_session. '
     'Moves are refused rather than clipped: read the refusal and choose another move. ' + FRAME
 )
 
@@ -465,8 +514,13 @@ class AgentDesk:
     """The MCP endpoint's state: the token, the MCP sessions, the planner of the running agent session, and the
     camera subscription. `bind` gives it Helm's teleop session and its hooks (helm.server.create_app)."""
 
-    def __init__(self, token_path, *, clock=time.monotonic):
+    def __init__(self, token_path, *, grant_path=None, clock=time.monotonic):
         self.token_path = Path(token_path)
+        self.grant = AgentGrant(grant_path)
+        self.started = False  # The running session is one the agent started (stopped if the agent goes quiet).
+        self.heard = None  # When the agent last called (any authorized request).
+        self.idle_stops = 0
+        self._watch = None
         self.token = issue_token(self.token_path)
         self.clock = clock
         self.sessions = {}  # {MCP session id: {'client', 'created', 'seen', 'calls'}}
@@ -490,7 +544,54 @@ class AgentDesk:
             if now - seen < 300
         ]
         last = None if self.last_call is None else dict(self.last_call, ago_s=round(now - self.last_call['at'], 1))
-        return {'connected': connected, 'last_call': last}
+        return {
+            'connected': connected,
+            'last_call': last,
+            'grant': dict(self.grant.state),
+            'simulation': self.simulation,
+            'started': self.started,
+            'idle_stop_s': IDLE_STOP_S,
+            'idle_stops': self.idle_stops,
+        }
+
+    def may_start(self):
+        """Why the agent may not start a session or enable the motors here, or None."""
+        if self.simulation or self.grant.enabled:
+            return None
+        return (
+            'The operator has not let the agent start sessions on the robot: in Helm, Teleop, input Agent, switch on '
+            '"Let the agent start live sessions and enable the motors". Until then the operator starts the session and '
+            'enables the motors (Idle I, then Enable E)'
+        )
+
+    async def watch(self, app=None):
+        """Stop a session the agent started once the agent has called nothing for IDLE_STOP_S (aiohttp on_startup)."""
+        self._watch = asyncio.get_running_loop().create_task(self._watching())
+
+    async def unwatch(self, app=None):
+        if self._watch is not None:
+            self._watch.cancel()
+
+    async def _watching(self):
+        while True:
+            await asyncio.sleep(WATCH_S)
+            try:
+                await self._check_idle()
+            except Exception:  # noqa: BLE001 - the watch goes on; the next check tries again
+                pass
+
+    async def _check_idle(self):
+        if not self.started or self.teleop is None:
+            return
+        view = await self._off(self._view)
+        if view.get('phase') not in ('running', 'starting') or view.get('agent') is None:
+            self.started = False  # Ended: by the agent, the operator or a fault.
+            return
+        if self.heard is not None and self.clock() - self.heard > IDLE_STOP_S:
+            self.started = False
+            self.idle_stops += 1
+            self.last_call = {'tool': 'idle stop', 'at': self.clock(), 'ok': True}
+            await self._off(self.teleop.stop)
 
     def close(self):
         token = self._camera[0] if self._camera else None
@@ -512,6 +613,7 @@ class AgentDesk:
 
         if not self.authorized(request.remote, request.headers.get('Authorization')):
             return web.json_response({'error': 'The agent token is missing or wrong'}, status=401)
+        self.heard = self.clock()
         if request.headers.get('Origin') is not None:
             return web.json_response({'error': 'Browsers may not use the agent endpoint'}, status=403)
         self._expire()
@@ -625,7 +727,7 @@ class AgentDesk:
         return agent
 
     def _next_step(self, view):
-        if self.simulation:
+        if self.may_start() is None:
             return 'No session is running: call start_session, then power_on and engage'
         return (
             'No session is running: the operator starts an agent session in Helm (Teleop, input Agent, Live, Both) and '
@@ -650,6 +752,7 @@ class AgentDesk:
         }
         agent = view.get('agent')
         result['agent_session'] = agent is not None and not agent.get('loading')
+        result['may_start_and_enable'] = self.may_start() is None
         if view.get('phase') not in ('running', 'starting'):
             result['next'] = self._next_step(view)
         elif agent is None:
@@ -659,7 +762,7 @@ class AgentDesk:
         elif view.get('state') in ('DISABLED', 'IDLE'):
             result['next'] = (
                 'Call power_on, then engage'
-                if self.simulation
+                if self.may_start() is None
                 else 'The operator enables the motors (Idle I, then Enable E); then engage'
             )
         elif view.get('state') == 'HOLD':
@@ -803,17 +906,20 @@ class AgentDesk:
         return {'stopped': True}
 
     async def tool_start_session(self):
-        if not self.simulation:
-            raise AgentError('On the robot the operator starts the agent session in Helm')
+        reason = self.may_start()
+        if reason:
+            raise AgentError(reason)
         await self.hooks['start_session']()
+        self.started = True
         view = await self._settle(
             lambda v: v.get('phase') != 'starting' and (v.get('agent') or {}).get('loading') is not True, 120.0
         )
         return {'phase': view.get('phase'), 'message': view.get('message'), 'fault': view.get('fault')}
 
     async def tool_power_on(self):
-        if not self.simulation:
-            raise AgentError('On the robot the operator enables the motors (Idle I, then Enable E)')
+        reason = self.may_start()
+        if reason:
+            raise AgentError(reason)
         self._agent_view()
         for key, state in (('I', 'IDLE'), ('E', 'HOLD')):
             await self._off(lambda key=key: self.teleop.key(key))

@@ -147,7 +147,10 @@ class Access:
 
 
 def stop_request(path, payload):
-    """A request that only stops motion: Disable (H) or Shut down (X), for a teleop session or a sweep."""
+    """A request that only stops motion: Disable (H) or Shut down (X), for a teleop session or a sweep; or taking back
+    the agent's leave to start sessions and enable the motors (helm.agent.AgentGrant)."""
+    if path == '/api/helm/agent/grant':
+        return payload == {'enabled': False}
     return (
         path in ('/api/helm/teleop/key', '/api/helm/tune/key')
         and isinstance(payload, dict)
