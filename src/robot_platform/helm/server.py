@@ -37,7 +37,6 @@ LOGIN_FILES = frozenset(
 )
 # Also before a login: the top of the login card, which says which robot this is (robot_plate).
 ROBOT_PLATE = '/api/helm/robot'
-RETURN_MOVED_RAD = 0.02  # A confirmed return starts only if no joint moved more than this since it was shown.
 
 
 def robot_plate(device, asset_id, ups_view, *, simulation=False):
@@ -214,6 +213,9 @@ def create_app(
         plate_device = session.device
     camera_change = asyncio.Lock()
     video_sockets = set()
+    from .arm_return import ArmReturn
+
+    arm_return = ArmReturn(session, tune) if tune is not None else None  # Return to reference (helm.arm_return).
     from .xr import Headset
 
     headset = Headset()  # The operator's headset steering the head (helm.xr).
@@ -411,6 +413,7 @@ def create_app(
         )
         state['mode'] = 'simulation' if simulation_only else 'robot'
         state['agent'] = agent.snapshot() if agent is not None else None
+        state['arm_return'] = arm_return.snapshot() if arm_return is not None else None
         task = (state['teleop'] or {}).get('task')
         if simulation_only and task is not None:
             task['display_phase'] = task_phase(task.get('task') or {})
@@ -986,6 +989,58 @@ def create_app(
             await take_motors(arms=True)
             teleop.start(agent=True, confirm=not simulation_only)
 
+    async def agent_return_arm(arm):
+        """The agent's Return to reference (helm.arm_return), with the operator's grant: it connects to read the arm,
+        offers and confirms the return from those readings (the grant stands for the operator's look at the arm; the
+        readings must be fresh and inside the swept range), and waits for the arm to arrive and be disabled."""
+        if simulation_only:
+            raise ValueError('The simulated arms start at their reference: there is nothing to return')
+        reason = agent.may_start()
+        if reason:
+            raise ValueError(reason)
+        need_tune()
+        if teleop is not None and teleop.active:
+            raise ValueError('Stop the session first (stop_session): an arm returns with no session running')
+        not_checking()
+        if tune.active:
+            raise ValueError('A sweep or a return is already running')
+        loop = asyncio.get_running_loop()
+        if not link.running:
+            live_view.set_enabled(True)  # As Connect does: the stopped reader reads the arm, motors off.
+            link.connect()
+        deadline = loop.time() + 15.0
+        while True:
+            try:
+                offer = arm_return.show(arm)
+                break
+            except ValueError as exc:
+                if 'Connect to the motors first' not in str(exc) or loop.time() > deadline:
+                    raise
+                await asyncio.sleep(0.3)
+        moving = [joint for joint in offer['joints'] if joint['moves']]
+        off = {joint['label']: round(joint['offset'], 3) for joint in moving}
+        if not moving:
+            arm_return.offer = None
+            return {'arm': arm, 'returned': False, 'note': 'Already at its reference'}
+        offer = arm_return.confirm(arm)
+        zero_settled()
+        power_ok()
+        await take_motors()
+        arm_return.start(offer)
+        deadline = loop.time() + offer['seconds'] + 60.0
+        await asyncio.sleep(1.0)
+        while tune.active and loop.time() < deadline:
+            await asyncio.sleep(0.5)
+        view = tune.snapshot()
+        return {
+            'arm': arm,
+            'off_reference_rad': off,
+            'returned': not tune.active and not view.get('fault'),
+            'phase': view.get('phase'),
+            'message': view.get('message'),
+            'fault': view.get('fault'),
+        }
+
     async def agent_grant(request):
         """Let the agent start live sessions and enable the motors itself, or stop letting it ({'enabled': bool}).
         Switching it on needs the device in control; switching it off is a stop, open to any logged-in device."""
@@ -1006,7 +1061,7 @@ def create_app(
         agent.bind(
             teleop=teleop,
             camera_video=camera_video,
-            hooks={'record': agent_record, 'start_session': agent_start_session},
+            hooks={'record': agent_record, 'start_session': agent_start_session, 'return_arm': agent_return_arm},
             simulation=simulation_only,
         )
 
@@ -1595,10 +1650,10 @@ def create_app(
         tune.start(confirm=payload.get('confirm') is True)
         return state_response()
 
-    async def tune_return(request):
-        """Return an arm from where it rests to its reference. Without confirm: the offer, from the stopped link's
-        readings (the 3D view shows them). With confirm: the arm must still read as offered; the link disconnects
-        and the return starts from that pose."""
+    async def arms_return(request):
+        """Return to reference (helm.arm_return): an arm from where it rests to its reference. Without confirm: the
+        offer, from the stopped link's readings (the 3D view shows them). With confirm: the arm must still read as
+        offered; the link disconnects and the return starts from that pose."""
         payload = await body(request)
         need_tune()
         if not set(payload) <= {'arm', 'confirm'} or payload.get('arm') not in ('left', 'right'):
@@ -1608,23 +1663,14 @@ def create_app(
         not_checking()
         if tune.active:
             raise ValueError('Stop the sweep before returning an arm')
-        offer = tune.return_offer(payload['arm'])
         if payload.get('confirm') is not True:
-            tune.offer = offer
+            arm_return.show(payload['arm'])
             return state_response()
-        shown, tune.offer = tune.offer, None
-        if (
-            not shown
-            or shown['arm'] != offer['arm']
-            or any(
-                abs(a['position'] - b['position']) > RETURN_MOVED_RAD for a, b in zip(shown['joints'], offer['joints'])
-            )
-        ):
-            raise ValueError('The arm moved since its pose was shown: look at it again, then confirm')
+        offer = arm_return.confirm(payload['arm'])
         zero_settled()
         power_ok()
         await take_motors()  # The live receiver needs the CAN links; the reader must be down.
-        tune.start_return(offer['arm'], {row['motor']: row['position'] for row in offer['joints']})
+        arm_return.start(offer)
         return state_response()
 
     async def tune_key(request):
@@ -1771,7 +1817,7 @@ def create_app(
     app.router.add_post('/api/helm/maps/capture', map_capture)
     app.router.add_post('/api/helm/tune/configure', tune_configure)
     app.router.add_post('/api/helm/tune/start', tune_start)
-    app.router.add_post('/api/helm/tune/return', tune_return)
+    app.router.add_post('/api/helm/arms/return', arms_return)
     app.router.add_post('/api/helm/tune/key', tune_key)
     app.router.add_post('/api/helm/tune/stop', tune_stop)
     app.router.add_post('/api/helm/tune/save', tune_save)

@@ -393,3 +393,30 @@ def test_granting_needs_the_device_in_control_and_taking_it_back_does_not(tmp_pa
     assert granted == 200 and on['enabled'] is True and on['device'] == 'tablet'
     assert taken_back == 200 and off['enabled'] is False and off['device'] == 'phone'  # A stop: any logged-in device.
     assert json.loads((tmp_path / 'operator' / 'agent-grant.json').read_text())['enabled'] is False
+
+
+def test_the_agent_returns_an_arm_only_on_the_robot_and_with_the_grant(tmp_path):
+    asked = []
+
+    async def return_arm(arm):
+        asked.append(arm)
+        return {'arm': arm, 'returned': True}
+
+    desk = AgentDesk(tmp_path / 'token', grant_path=tmp_path / 'grant.json')
+    desk.bind(teleop=FakeTeleop(), hooks={'return_arm': return_arm}, simulation=False)
+
+    async def run():
+        refused = await desk.call('return_arm', {'arm': 'left'})
+        wrong = await desk.call('return_arm', {'arm': 'head'})
+        desk.grant.set(True, 'tablet')
+        returned = await desk.call('return_arm', {'arm': 'left'})
+        desk.simulation = True
+        simulated = await desk.call('return_arm', {'arm': 'right'})
+        return refused, wrong, returned, simulated
+
+    refused, wrong, returned, simulated = asyncio.run(run())
+    assert refused[1] and 'has not let the agent' in refused[0][0]['text']
+    assert wrong[1] and 'left or right' in wrong[0][0]['text']
+    assert not returned[1] and json.loads(returned[0][0]['text']) == {'arm': 'left', 'returned': True}
+    assert simulated[1] and 'start at their reference' in simulated[0][0]['text']
+    assert asked == ['left']

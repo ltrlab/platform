@@ -15,6 +15,7 @@ What it may do:
 - In an agent session: Engage (from Hold only), move the arms and grippers (move_arms, move_hand, grip), stop a move,
   aim the head (look), Hold, Return (X: lower the arms to the reference), and record (record start/stop: frames
   labelled agent).
+- Return an arm to its reference (return_arm: helm.arm_return), on the robot with the grant below.
 - Start an agent session and Idle and Enable (start_session, power_on): in simulation always; on the robot once the
   operator has granted it in Helm (the Agent card's switch, saved on the robot until switched off: AgentGrant). Without
   the grant the operator starts the session and enables the motors. Never Disable (H): that is the operator's.
@@ -491,6 +492,16 @@ TOOLS = [
         'inputSchema': _schema({}),
     },
     {
+        'name': 'return_arm',
+        'description': (
+            'Return to reference: bring one arm from where it rests back to the pose it hangs in, slowly, then disable '
+            'it (the motors off, the arm hanging). For an arm a session start refused as off its reference. No session '
+            "may be running. On the robot only, with the operator's grant; it reads the arm first and refuses "
+            'readings outside the swept range.'
+        ),
+        'inputSchema': _schema({'arm': {'type': 'string', 'enum': list(ARMS)}}, ['arm']),
+    },
+    {
         'name': 'power_on',
         'description': (
             'Idle (I) then Enable (E): the motors hold the arms where they are, so engage can follow. On the robot only '
@@ -915,6 +926,19 @@ class AgentDesk:
             lambda v: v.get('phase') != 'starting' and (v.get('agent') or {}).get('loading') is not True, 120.0
         )
         return {'phase': view.get('phase'), 'message': view.get('message'), 'fault': view.get('fault')}
+
+    async def tool_return_arm(self, arm):
+        if arm not in ARMS:
+            raise AgentError('arm is left or right')
+        if self.simulation:
+            raise AgentError('The simulated arms start at their reference: there is nothing to return')
+        reason = self.may_start()
+        if reason:
+            raise AgentError(reason)
+        hook = (self.hooks or {}).get('return_arm')
+        if hook is None:
+            raise AgentError('Return to reference is not available here')
+        return await hook(arm)
 
     async def tool_power_on(self):
         reason = self.may_start()

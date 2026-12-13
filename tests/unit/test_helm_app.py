@@ -434,40 +434,40 @@ def test_an_arm_returns_to_its_reference_only_from_a_pose_confirmed_against_live
 
     async def scenario(client):
         headers = {'X-Helm-Token': 'secret'}
-        refused = await client.post('/api/helm/tune/return', json={'arm': 'right'}, headers=headers)
+        refused = await client.post('/api/helm/arms/return', json={'arm': 'right'}, headers=headers)
         assert refused.status == 422 and 'Connect to the motors first' in (await refused.json())['error']
         await client.post('/api/helm/connect', json={}, headers=headers)
         helm.link_state('reading', 'live')
         helm.on_frame(frame(helm, 1, resting))
         clock.now += 1.5  # Between two stopped scans a resting arm's last reading still counts.
-        state = await (await client.post('/api/helm/tune/return', json={'arm': 'right'}, headers=headers)).json()
-        offer = state['tune']['return_offer']
+        state = await (await client.post('/api/helm/arms/return', json={'arm': 'right'}, headers=headers)).json()
+        offer = state['arm_return']['offer']
         assert [row['motor'] for row in offer['joints'] if row['moves']] == ['right_arm_j1', 'right_arm_j6']
         assert 1.22 / offer['speed'] < offer['seconds'] < (1.22 + 0.58) / offer['speed'] and not started
         # It moved after it was shown: nothing starts.
         helm.on_frame(frame(helm, 2, dict(resting, right_arm_j1=1.1)))
-        moved = await client.post('/api/helm/tune/return', json={'arm': 'right', 'confirm': True}, headers=headers)
+        moved = await client.post('/api/helm/arms/return', json={'arm': 'right', 'confirm': True}, headers=headers)
         assert moved.status == 422 and 'moved since its pose was shown' in (await moved.json())['error']
         assert not started and link.running
         # Shown again and confirmed as it reads: the reader disconnects, then the return starts from that pose.
-        await client.post('/api/helm/tune/return', json={'arm': 'right'}, headers=headers)
+        await client.post('/api/helm/arms/return', json={'arm': 'right'}, headers=headers)
         state = await (
-            await client.post('/api/helm/tune/return', json={'arm': 'right', 'confirm': True}, headers=headers)
+            await client.post('/api/helm/arms/return', json={'arm': 'right', 'confirm': True}, headers=headers)
         ).json()
         assert link.calls == ['connect', 'disconnect'] and len(started) == 1
         confirm, bundle = started[0]
         assert confirm and bundle['mode'] == 'return' and bundle['arm'] == 'right'
         assert bundle['start_pose']['right_arm_j1'] == pytest.approx(1.1) and len(bundle['start_pose']) == 7
-        assert tune.mode == 'tune' and state['tune']['return_offer'] is None  # A later start sweeps again.
+        assert tune.mode == 'tune' and state['arm_return']['offer'] is None  # A later start sweeps again.
         # A reading from a reader that stopped is not moved from.
         await client.post('/api/helm/connect', json={}, headers=headers)
         helm.on_frame(frame(helm, 3, resting))
         clock.now += 2.5
-        stale = await client.post('/api/helm/tune/return', json={'arm': 'right'}, headers=headers)
+        stale = await client.post('/api/helm/arms/return', json={'arm': 'right'}, headers=headers)
         assert stale.status == 422 and 'Connect to the motors first' in (await stale.json())['error']
         # A reading outside its swept range is not moved from.
         helm.on_frame(frame(helm, 4, {'right_arm_j5': 6.2}))
-        outside = await client.post('/api/helm/tune/return', json={'arm': 'right'}, headers=headers)
+        outside = await client.post('/api/helm/arms/return', json={'arm': 'right'}, headers=headers)
         assert (
             outside.status == 422
             and 'Right wrist J5 reads +6.20 rad, outside its swept' in (await outside.json())['error']

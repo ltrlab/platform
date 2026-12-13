@@ -352,9 +352,14 @@ continues. If the receiver trips anyway it brakes the arm to a hold; the sweep t
 reference and disables it. After three trips while lowering the arm is left held: support it, then **H**.
 
 **Finish (X)** returns the joint under test to its reference, then disables. **Disable (H)** removes torque at once (Helm asks
-first). **Return to reference** brings an arm that rests off its reference (moved while limp) back, slowly and together along
-one straight joint-space line: the 3D view shows the arm as its drives read it; press it, compare the model with the real arm
-and confirm; Helm refuses stale readings or ones outside the swept range, and the arm is disabled at the reference.
+first).
+
+**Return to reference** (Teleop, under Start session: Left arm, Right arm; `helm/arm_return.py`) brings an arm that rests off
+its reference (moved while limp; a live start refuses an arm more than 0.1 rad from it) back, slowly and together along one
+straight joint-space line: Connect, so the 3D view shows the arm as its drives read it; press it, compare the model with the
+real arm and confirm; Helm refuses stale readings or ones outside the swept range, and the arm is disabled at the reference.
+It runs on the sweep's loop, so not beside a sweep or a session. With the agent's grant the agent may ask for it too
+(`return_arm`: [an AI agent at the controls](AGENT_MCP.md)).
 
 **What it chooses**, per joint, with reasons on its card: the stiffest stiffness that holds quietly (torque ripple at rest at
 most 0.1 Nm), steps with at most 10 % overshoot, within half the tracking bound under load; the damping with the quickest

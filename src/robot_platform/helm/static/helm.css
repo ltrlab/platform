@@ -3608,3 +3608,14 @@ body:is(
 .agent-grant[hidden] {
   display: none;
 }
+
+/* Return to reference (helm/arm_return.py), beside Start session. */
+.arm-return {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin: 8px 0;
+}
+.arm-return[hidden] {
+  display: none;
+}

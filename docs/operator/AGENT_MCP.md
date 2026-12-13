@@ -40,6 +40,7 @@ pictures): for scripts, and for checking the endpoint by hand.
 | Always | `status` (the session, each arm's joints, limits, gripper and hand position, the move, the head, the recording) and `camera` (a picture from `head`, `left_wrist` or `right_wrist`) |
 | In an agent session, once enabled | `engage` (from Hold only), `move_arms` (joint angles or deltas, gripper openings, or the named poses `ready` and `reference`), `move_hand` (the tool point by up to 15 cm in the base frame), `grip`, `stop_move`, `look` (pan and tilt), `hold`, `return_to_reference` (X), `record` (start or stop) |
 | In simulation; on the robot with the operator's grant | `start_session` (in simulation after setting up the task scene; on the robot Live on both arms) and `power_on` (Idle, then Enable) |
+| On the robot with the operator's grant, no session running | `return_arm`: Return to reference (`helm/arm_return.py`) for an arm a start refused as off its reference: it connects to read the arm, refuses stale readings or ones outside the swept range, returns it slowly and leaves it disabled, hanging |
 | Any time | `stop_session`: the arms are lowered first, as for any device |
 
 On the robot, who starts the session and powers the motors is the operator's choice:
