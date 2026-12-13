@@ -138,6 +138,8 @@ def derive(profile, reference, limits, model, servo=None):
 
 
 REST_MARGIN_RAD = 0.1  # A head resting this far outside its saved limits is not where its setup left it.
+# Past a rest outside the receiver's range, the bound that range gets: the operational margin past the swept range.
+REST_BAND_RAD = 0.02
 
 
 def read_rest(profile, limits, *, open_bus=None):
@@ -165,6 +167,46 @@ def read_rest(profile, limits, *, open_bus=None):
             )
         rest[motor['name']] = raw
     return rest
+
+
+def include_rest(derived, rest, limits):
+    """Widen the head receiver's range just past where the head rests, where it rests outside it: in place, the config's
+    and the lifecycle's bound on that side (and the report's receiver range) go to REST_BAND_RAD past the rest. Returns
+    {motor: (side, old bound, new bound)}.
+
+    Limp, the head rests on whatever it droops against (the user, 2026-12-13: Minerva's tilt rests at 2.1384 rad, past
+    the 2.1552 her saved range gives the receiver, 'if the head is resting then it is interacting with another
+    surface'). The receiver trips on a joint outside its range even before it is enabled, so a session could not start
+    there; with the range reaching the rest it starts, Enable holds the head where it rests, and Engage raises it slowly
+    into its saved range. Nothing is commanded below it: the head's targets keep to its usable range (HeadTeleop
+    clamps them, and Return ends at its edge; the last of the droop happens limp), so the saved limits still keep the
+    head off what it rests on. A rest further than REST_MARGIN_RAD outside the saved limits widens nothing: it raises."""
+    rows = {row['name']: row for row in derived['lifecycle']}
+    report = {row['motor']: row for row in derived['report']}
+    widened = {}
+    for joint in derived['config']['joints']:
+        name = joint['name']
+        if name not in rest:
+            continue
+        q = float(rest[name])
+        saved = limits['joints'][name]
+        if not saved['min_rad'] - REST_MARGIN_RAD <= q <= saved['max_rad'] + REST_MARGIN_RAD:
+            raise ValueError(
+                f'{name} rests at {q:.3f} rad, outside its saved limits {saved["min_rad"]:.3f}…{saved["max_rad"]:.3f} '
+                f'by more than {REST_MARGIN_RAD} rad: set the head up again in Limits → Head'
+            )
+        if q < joint['lower']:
+            side, bound, index = 'lower', q - REST_BAND_RAD, 0
+        elif q > joint['upper']:
+            side, bound, index = 'upper', q + REST_BAND_RAD, 1
+        else:
+            continue
+        widened[name] = (side, joint[side], bound)
+        joint[side] = bound
+        rows[name][side] = bound
+        if name in report and isinstance(report[name].get('receiver'), list):
+            report[name]['receiver'][index] = bound
+    return widened
 
 
 def service_config(profile, reference, derived, *, mode, start=None):

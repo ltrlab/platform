@@ -10,7 +10,9 @@ clearance saved (neck.clearance), each target keeps clear of the shoulder too, a
 The head cannot stay at its reference: limp, it droops to where it rests (the user, 2026-10-30). A session starts
 there (its receiver checks the head is still where it was read resting, neck.head.read_rest), Engage raises it
 slowly, and Return (X), or the session's end, takes it back to its reference, then down to where it rested, before
-its torque goes: it is never dropped from straight ahead, and never crosses the shoulder corner on the way.
+its torque goes: it is never dropped from straight ahead, and never crosses the shoulder corner on the way. Where it
+rests can lie just past its saved range, on what it droops against: the receiver's range then reaches the rest
+(neck.head.include_rest), while its targets keep to the saved range.
 """
 
 from collections import deque
@@ -78,6 +80,7 @@ class HeadTeleop:
         self.clearance = None
         self._stepped, self._aligned, self.limited = None, False, False  # Stepping clear of the shoulder (_clear).
         self.rest = None  # Where the head rested when the session began ({motor: raw rad}): Return ends there.
+        self.rest_widened = {}  # Receiver bounds widened to reach that rest (neck.head.include_rest).
         self.returning = None  # Return's stage: 'centre' (to the reference), then 'rest'; None otherwise.
         # A simulated head's own place to look without a headset ({motor: raw rad}; `bundle['look']`, the neck's CAD
         # angles), and where it started; None for any other head, which goes to its zero.
@@ -93,7 +96,12 @@ class HeadTeleop:
         from robot_platform.neck.head import HeadReceiver, read_rest, service_config
         from robot_platform.ops.release import ROOT
 
+        from robot_platform.neck.head import include_rest
+
         self.rest = read_rest(self.profile, self.bundle['limits'])
+        # Resting past the receiver's range (on what the head droops against): its range reaches the rest, so the
+        # session starts there and Engage raises the head into its saved range. `config` is derived's: both widen.
+        self.rest_widened = include_rest(self.derived, self.rest, self.bundle['limits'])
         service = service_config(self.profile, reference, self.derived, mode='teleop_direct', start=self.rest)
         evidence = Path.home() / 'minerva' / 'evidence' / time.strftime('live-head-%Y%m%dT%H%M%SZ', time.gmtime())
         return HeadReceiver(
@@ -173,6 +181,8 @@ class HeadTeleop:
             self.rest.update(self.bundle.get('rest_pose') or {})
             if self.look is not None:
                 self.rest.update(self.look)  # A simulated head starts, and Return ends, where it looks.
+            # A rehearsal of a head resting past its range starts there too, as the real one does (_open_receiver).
+            self.rest_widened = head.include_rest(derived, self.rest, self.bundle['limits'])
             receiver = self.open_harness(config, [self.rest[name] for name in joints])
             epoch = self._epoch = self.clock()
 

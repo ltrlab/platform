@@ -597,3 +597,46 @@ def test_engage_holds_where_the_head_is_held_not_where_its_weight_sags_it():
         assert sent and min(sent) >= floor - 1e-9
     finally:
         core.close()
+
+
+def test_a_head_resting_past_its_range_starts_there_and_rises_into_it():
+    # Minerva's tilt rests limp at 2.1384 rad, past the 2.1552 her saved range gives the receiver: it rests on what it
+    # droops against (the user, 2026-12-13). The receiver's range reaches the rest, so the session starts there;
+    # Enable lifts the head to the edge of its usable range, Engage raises it to its zero, and Return ends at that edge
+    # before the torque goes. Nothing is commanded below the usable range.
+    core, clock, centre = drooped(span=0.8, rest_tilt=-0.84, corners=False)
+    try:
+        usable_low = core.usable['head_tilt'][0]
+        side, old, new = core.rest_widened['head_tilt']
+        assert side == 'lower' and new == pytest.approx(centre['head_tilt'] - 0.84 - head.REST_BAND_RAD) and new < old
+        assert core.rest_widened.keys() == {'head_tilt'}  # The pan rests inside its range: untouched.
+        lowest = []
+
+        def follow(seconds, action=None):
+            for _ in range(int(seconds / 0.01)):
+                core.cycle(action, clock.now)
+                action = None
+                clock.now += 0.01
+                assert core.fault is None, core.fault
+                if core.state in ('HOLD', 'ENGAGING', 'TELEOP'):
+                    lowest.append(positions(core)['head_tilt'])
+
+        follow(0.2, 'idle')
+        assert positions(core)['head_tilt'] == pytest.approx(centre['head_tilt'] - 0.84)  # Started where it rests.
+        follow(0.5, 'enable')
+        assert core.state == 'HOLD' and positions(core)['head_tilt'] == pytest.approx(usable_low, abs=0.01)
+        follow(0.2, 'engage')
+        follow(5.0)
+        assert core.state == 'TELEOP' and positions(core)['head_tilt'] == pytest.approx(centre['head_tilt'], abs=0.01)
+        follow(0.2, 'shutdown')
+        follow(10.0)
+        assert core.state == 'DISABLED' and positions(core)['head_tilt'] == pytest.approx(usable_low, abs=0.03)
+        lifted = next(i for i, q in enumerate(lowest) if q >= usable_low - 0.01)
+        assert min(lowest[lifted:]) >= usable_low - 0.01  # Once lifted, never commanded back below its usable range.
+    finally:
+        core.close()
+
+
+def test_a_head_resting_far_past_its_saved_limits_starts_nothing():
+    with pytest.raises(ValueError, match='by more than 0.1 rad'):
+        drooped(span=0.8, rest_tilt=-0.95, corners=False)

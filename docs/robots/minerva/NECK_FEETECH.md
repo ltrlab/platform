@@ -129,8 +129,15 @@ position and an engage phase. A live head session or jog starts where it rests:
 - Just before the head's receiver starts, Helm reads the servos limp (`neck.head.read_rest`). The receiver's start
   check then takes that pose (`service_config(start=...)`, tolerance 0.05 rad, the head still) in place of the
   reference. A reading more than 0.1 rad outside the saved limits starts nothing.
+- Where it rests can lie past its saved range, on what it droops against: Minerva's tilt rests at 2.1384 rad, past the
+  2.1552 its saved range gave the receiver (2026-12-13), and the receiver trips on a joint outside its range even
+  disabled, so no session started. In teleop the receiver's range on that side now reaches 0.02 rad past the rest
+  (`neck.head.include_rest`, on the live and the virtual head); the head's targets still keep to its usable range,
+  so Enable lifts it to the edge of that range, Engage raises it on, and Return ends at that edge before the torque
+  goes: nothing is commanded into what it rests on. A virtual head given a `rest_pose` past its range rehearses this.
 - Engage raises it: the jog's first move takes each joint from where it rests to its reference at 0.15 rad/s; in
-  teleop, Enable holds it where it rests and Engage (T) steps it toward the headset at the alignment speed.
+  teleop, Enable holds it where it rests (at the edge of its usable range, if it rests past it) and Engage (T) steps
+  it toward the headset at the alignment speed.
 - Return (X), the end of a jog, a stopped jog and a session's close take it back to its reference first, then down
   to where it rested (inside its usable range and clear of the shoulder), then disable it: it is never dropped from
   straight ahead. Each stage is a straight move toward or away from straight ahead, so neither crosses the shoulder
