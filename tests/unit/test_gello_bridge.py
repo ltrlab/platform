@@ -234,11 +234,12 @@ def test_the_bridge_tries_minervas_addresses_in_order_and_remembers_where_it_was
 
     profile = str(Path(__file__).resolve().parents[2] / 'config/devices/minerva-joint-calibration.json')
     address = robot_identity(profile)[0]['address']
-    assert gello_bridge.candidates(profile) == ['10.42.0.1', 'minerva.local', address]
+    assert gello_bridge.candidates(profile) == ['10.42.0.1', 'minerva.local', 'aizee-rover.local', address]
     assert gello_bridge.candidates(profile, remembered=['192.0.2.43', '10.42.0.1']) == [
         '10.42.0.1',
         '192.0.2.43',
         'minerva.local',
+        'aizee-rover.local',
         address,
     ]
     assert gello_bridge.candidates(profile, '198.51.100.5, 198.51.100.6') == ['198.51.100.5', '198.51.100.6']

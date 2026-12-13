@@ -203,6 +203,15 @@ def create_app(
     from .ups import ups_profile
 
     power_profile = ups_profile()  # Read once: the release's files do not change under a running Helm.
+    # The login card's host name: the robot's name on the network now (ops.ssh.network_names), which the device file,
+    # whose bytes bind the calibration, does not carry once a unit is renamed.
+    try:
+        from robot_platform.ops.ssh import network_names
+
+        names = network_names(session.profile_path)
+        plate_device = dict(session.device, hostname=names[0]) if names else session.device
+    except (OSError, ValueError, KeyError, AttributeError):
+        plate_device = session.device
     camera_change = asyncio.Lock()
     video_sockets = set()
     from .xr import Headset
@@ -438,7 +447,7 @@ def create_app(
     async def plate(_request):
         """Before a login too (robot_plate): read from memory, so asking often costs the robot nothing."""
         card = robot_plate(
-            session.device,
+            plate_device,
             session.asset_id,
             ups.snapshot() if ups is not None else None,
             simulation=simulation_only,

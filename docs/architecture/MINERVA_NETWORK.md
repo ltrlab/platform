@@ -70,16 +70,25 @@ address, or `10.42.0.1`. The AIZEE access point `aizee` at `192.168.50.1` is the
 
 ## The host name
 
-The Jetson is `minerva` on the network (`minerva.local`): the device profile's `hostname`, which the GELLO bridge looks
-for. It was first set up as `aizee-rover`, the older robot's name. To rename a unit still called that, on the Jetson
-(sudo asks for its password):
+The Jetson is `minerva` on the network (`minerva.local`). The name lives in
+`config/devices/minerva-production-01-network.json` (`ops.ssh.network_names`), which the GELLO bridge and Helm's login
+card read; the GELLO bridge also tries the name the device file records, `aizee-rover`, the older robot's name the
+Jetson was first set up under.
+
+**Never rename a unit in its device file (`minerva-production-01.json`).** Its bytes bind the calibration
+(`load_plan`'s `bindings['device']`): changing them, even only `hostname`, makes Helm on the robot start a fresh joint
+direction record (every sign +1, though right J1, J3 and J4 run reversed) and refuse the saved motor tuning and operator
+settings. That happened on 2026-12-13 and was caught before any motor was powered; `tests/unit/test_profiles.py` now
+fails if the file changes.
+
+To rename a unit still called `aizee-rover`, on the Jetson (sudo asks for its password):
 
 ```
 sudo sh -c 'hostnamectl set-hostname minerva && sed -i "s/^127\.0\.1\.1[[:space:]].*/127.0.1.1\tminerva/" /etc/hosts && systemctl restart avahi-daemon'
 ```
 
 Nothing that checks which robot it is uses the name: SSH pins the host key, and Helm's welcome checks the machine id.
-Until a unit is renamed, the bridge finds it at the profile's address instead. Helm's certificate names the host as it
+Until a unit is renamed, the bridge finds it at its old name or the profile's address. Helm's certificate names the host as it
 was when issued, so a headset refuses `https://minerva.local:8760` until it is issued again and accepted once more on
 each device; the addresses it names still work. With no session or check running:
 

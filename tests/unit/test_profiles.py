@@ -132,3 +132,20 @@ def test_bad_robot_definition(edit):
     edit(data)
     with pytest.raises(ConfigurationError):
         RobotSpec.from_dict(data)
+
+
+def test_minervas_device_file_keeps_the_bytes_her_calibration_is_bound_to():
+    """Minerva's saved joint directions, motor tuning and operator settings are bound to the device file's bytes
+    (control.joint_calibration.load_plan's bindings['device']). Any change to it, even the host name, makes Helm on
+    the robot start a fresh direction record (every sign +1, though right J1, J3 and J4 run reversed) and refuse the
+    tuning: a rename did that on 2026-12-13. Her name on the network lives in minerva-production-01-network.json."""
+    import hashlib
+    from pathlib import Path
+
+    from robot_platform.ops.ssh import network_names
+
+    devices = Path(__file__).resolve().parents[2] / 'config/devices'
+    data = (devices / 'minerva-production-01.json').read_bytes().replace(b'\r\n', b'\n')
+    assert hashlib.sha256(data).hexdigest() == 'f99adfb98dbfef2c5230f5bd6c0a6b759385c9faec4724175f866af0d6d87af3'
+    # Her name now first, then the one the device file records (a unit not yet renamed is still found).
+    assert network_names(devices / 'minerva-joint-calibration.json') == ['minerva', 'aizee-rover']

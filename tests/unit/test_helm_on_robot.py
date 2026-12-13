@@ -215,7 +215,8 @@ def test_the_page_needs_a_login_and_changes_need_control_but_any_device_may_stop
         plate = await client.get(ROBOT_PLATE)
         assert plate.status == 200 and plate.headers['Cache-Control'] == 'no-store'
         card = await plate.json()
-        assert (card['robot'], card['unit'], card['host']) == ('Minerva', session.asset_id, session.device['hostname'])
+        # The host is her name on the network now (config/devices/...-network.json), not the device file's older one.
+        assert (card['robot'], card['unit'], card['host']) == ('Minerva', session.asset_id, 'minerva')
         assert card['mode'] == 'robot' and card['reading'] is None  # This Helm has no UPS watch.
         assert (await client.post(ROBOT_PLATE, json={})).status == 401
         wrong = await client.post('/api/helm/login', json={'password': 'nope-nope', 'device': 'Tablet'})

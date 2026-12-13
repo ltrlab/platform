@@ -275,14 +275,13 @@ def candidates(profile, robot='auto', remembered=()):
     """Minerva's addresses to try, in order. 'auto': the tether or access point's 10.42.0.1, the addresses Helm
     reported last time (the wired first), the robot's name on the network (mDNS), then the profile's address.
     Otherwise the addresses given, comma-separated."""
-    from robot_platform.ops.ssh import TETHER, robot_identity
+    from robot_platform.ops.ssh import TETHER, network_names, robot_identity
 
     if robot not in (None, '', 'auto'):
         return [address.strip() for address in str(robot).split(',') if address.strip()]
     device = robot_identity(profile)[0]
     found = [TETHER, *remembered]
-    if device.get('hostname'):
-        found.append(f'{device["hostname"]}.local')
+    found.extend(f'{name}.local' for name in network_names(profile))  # Its name now, then the one it was set up under.
     if device.get('address'):
         found.append(device['address'])
     return list(dict.fromkeys(found))

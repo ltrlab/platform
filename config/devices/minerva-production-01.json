@@ -1,7 +1,7 @@
 {
   "asset_id": "minerva-production-01",
   "robot": "minerva",
-  "hostname": "minerva",
+  "hostname": "aizee-rover",
   "address": "192.168.8.180",
   "module_serial": "1421623029971",
   "machine_id": "661607618a944c90a32de217d0c92476",
