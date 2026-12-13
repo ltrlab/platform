@@ -762,7 +762,8 @@ class AgentDesk:
             'frame': FRAME,
         }
         agent = view.get('agent')
-        result['agent_session'] = agent is not None and not agent.get('loading')
+        running = view.get('phase') == 'running'
+        result['agent_session'] = running and agent is not None and not agent.get('loading')
         result['may_start_and_enable'] = self.may_start() is None
         if view.get('phase') not in ('running', 'starting'):
             result['next'] = self._next_step(view)
@@ -778,12 +779,7 @@ class AgentDesk:
             )
         elif view.get('state') == 'HOLD':
             result['next'] = 'Engage to drive the arms'
-        task = view.get('task') or {}
-        result['recording'] = {
-            'available': view.get('task') is not None,
-            'unavailable': view.get('task_unavailable'),
-            **{key: (task.get('recording') or {}).get(key) for key in ('active', 'state', 'episode', 'frames')},
-        }
+        result['recording'] = _recording(view)
         head = view.get('head') or {}
         joints = head.get('joints') or {}
         result['head'] = {
@@ -908,9 +904,15 @@ class AgentDesk:
             return bool(recording.get('active')) == want and recording.get('state') not in ('starting', 'stopping')
 
         view = await self._settle(settled, 10.0)
-        recording = (view.get('task') or {}).get('recording') or {}
-        keys = ('active', 'state', 'frames', 'complete', 'path', 'error')
-        return {'recording': {key: recording.get(key) for key in keys if key in recording}}
+        recording = _recording(view)
+        last = recording.get('last_command') or {}
+        if last.get('state') == 'failed' or (want and not recording.get('active')):
+            # The capture refused it (its readiness check: a fresh receiver sample, fresh cameras, the head's feed).
+            raise AgentError(
+                f'Recording did not {action}: '
+                + (last.get('error') or recording.get('error') or 'the capture did not start within 10 s')
+            )
+        return {'recording': recording}
 
     async def tool_stop_session(self):
         await self._off(self._need_teleop().stop)
@@ -1093,6 +1095,23 @@ class AgentDesk:
         if result['state'] != 'TELEOP':
             result['message'] = view.get('message')
         return result
+
+
+def _recording(view):
+    """The capture's state for the agent: whether it records, and why not (its last command and error)."""
+    task = view.get('task') or {}
+    recording = task.get('recording') or {}
+    out = {
+        'available': view.get('task') is not None,
+        'unavailable': view.get('task_unavailable'),
+        **{key: recording.get(key) for key in ('active', 'state', 'episode', 'frames', 'complete', 'path')},
+    }
+    for key in ('capture_ready', 'failed', 'error', 'source_age_s'):
+        if key in task:
+            out[key] = task[key]
+    if task.get('last_command') is not None:
+        out['last_command'] = {k: task['last_command'].get(k) for k in ('action', 'state', 'error')}
+    return out
 
 
 def _finite(value):

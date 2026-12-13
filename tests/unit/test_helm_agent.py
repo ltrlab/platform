@@ -420,3 +420,43 @@ def test_the_agent_returns_an_arm_only_on_the_robot_and_with_the_grant(tmp_path)
     assert not returned[1] and json.loads(returned[0][0]['text']) == {'arm': 'left', 'returned': True}
     assert simulated[1] and 'start at their reference' in simulated[0][0]['text']
     assert asked == ['left']
+
+
+def test_a_refused_recording_says_why_and_a_stopped_session_is_no_agent_session(tmp_path):
+    refused_view = {
+        'phase': 'running',
+        'state': 'TELEOP',
+        'agent': {'following': True},
+        'task': {
+            'recording': {'active': False, 'state': 'idle'},
+            'capture_ready': False,
+            'error': 'Capture cameras are not fresh',
+            'last_command': {
+                'id': 3,
+                'action': 'start_record',
+                'state': 'failed',
+                'error': 'Capture cameras are not fresh',
+            },
+        },
+    }
+    teleop, asked = FakeTeleop(dict(refused_view)), []
+
+    async def record(action):
+        asked.append(action)
+
+    desk = AgentDesk(tmp_path / 'token')
+    desk.bind(teleop=teleop, hooks={'record': record}, simulation=True)
+
+    async def run():
+        refused = await desk.call('record', {'action': 'start'})
+        teleop.view.update(phase='stopped', state=None)  # The last view's agent block stays after a session ends.
+        status = await desk.call('status', {})
+        return refused, status
+
+    (refused, refused_failed), (status, status_failed) = asyncio.run(run())
+    assert refused_failed and 'Recording did not start: Capture cameras are not fresh' in refused[0]['text']
+    assert asked == ['start_record']
+    view = json.loads(status[0]['text'])
+    assert not status_failed and view['agent_session'] is False and 'start_session' in view['next']
+    assert view['recording']['last_command']['error'] == 'Capture cameras are not fresh'
+    assert teleop.sent == []  # No setup asked of a session that is not running.
