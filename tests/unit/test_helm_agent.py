@@ -450,13 +450,15 @@ def test_a_refused_recording_says_why_and_a_stopped_session_is_no_agent_session(
     async def run():
         refused = await desk.call('record', {'action': 'start'})
         teleop.view.update(phase='stopped', state=None)  # The last view's agent block stays after a session ends.
+        asked_before = len(teleop.sent)
         status = await desk.call('status', {})
-        return refused, status
+        return refused, status, asked_before
 
-    (refused, refused_failed), (status, status_failed) = asyncio.run(run())
+    (refused, refused_failed), (status, status_failed), asked_before = asyncio.run(run())
     assert refused_failed and 'Recording did not start: Capture cameras are not fresh' in refused[0]['text']
     assert asked == ['start_record']
     view = json.loads(status[0]['text'])
     assert not status_failed and view['agent_session'] is False and 'start_session' in view['next']
     assert view['recording']['last_command']['error'] == 'Capture cameras are not fresh'
-    assert teleop.sent == []  # No setup asked of a session that is not running.
+    assert teleop.sent == [{'op': 'setup'}] * asked_before  # Record warmed the planner first; then nothing more:
+    # no setup is asked of a session that is not running.

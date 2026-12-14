@@ -194,6 +194,15 @@ class AgentPlanner:
             )
         return list(solution.positions)
 
+    def warm(self):
+        """Load what checking a move needs: the model, each arm's kinematics and the collision model."""
+        for arm in self.arms:
+            self.kinematics(arm)
+        try:
+            self.backend()
+        except AgentError:
+            pass  # Said again at the first move, which it refuses.
+
     def backend(self):
         if self._backend is None and self._backend_error is None:
             try:
@@ -540,6 +549,7 @@ class AgentDesk:
         self._planner = None  # (setup digest, AgentPlanner)
         self._camera = None  # (subscription token, last use)
         self._linger = None
+        self._planning = None  # The planner's own low-priority thread (_plan).
         self.last_call = None  # {'tool', 'at', 'ok'} for Helm's page.
         self.clients = {}  # {client name: last heard}: one-shot callers end their MCP session at once.
 
@@ -712,6 +722,18 @@ class AgentDesk:
         self.last_call = {'tool': name, 'at': self.clock(), 'ok': not failed}
         return content, failed
 
+    async def _plan(self, function):
+        """Run planner work (kinematics, the collision model and its checks) on the agent's own thread, at a low CPU
+        priority: on Minerva Helm shares its CPUs with the recording capture, which fails an episode whose head sample
+        is 0.1 s late. The first episode an agent recorded failed so, as its first move loaded the collision model."""
+        if self._planning is None:
+            from concurrent.futures import ThreadPoolExecutor
+
+            self._planning = ThreadPoolExecutor(
+                max_workers=1, thread_name_prefix='helm-agent-plan', initializer=_yield_cpu
+            )
+        return await asyncio.get_running_loop().run_in_executor(self._planning, function)
+
     async def _off(self, function):
         return await asyncio.get_running_loop().run_in_executor(None, function)
 
@@ -745,11 +767,22 @@ class AgentDesk:
             'enables the motors (Idle I, then Enable E); then engage'
         )
 
+    async def _warm(self):
+        """Build and warm the planner if the session lets it; a session that cannot is told so at its first move."""
+        try:
+            await self._setup_planner()
+        except (AgentError, ValueError):
+            pass
+
     async def _setup_planner(self):
+        """The running session's planner, built and warmed (its model, kinematics and collision model loaded) the
+        first time: the agent's status, engage or start of a recording does that before anything records."""
         setup = await self._off(lambda: self.teleop.agent({'op': 'setup'}))
         digest = hashlib.sha256(json.dumps(setup, sort_keys=True, default=str).encode()).hexdigest()
         if self._planner is None or self._planner[0] != digest:
-            self._planner = (digest, AgentPlanner(setup))
+            planner = AgentPlanner(setup)
+            await self._plan(planner.warm)
+            self._planner = (digest, planner)
         return self._planner[1]
 
     async def tool_status(self):
@@ -817,7 +850,7 @@ class AgentDesk:
                 if opening is not None:
                     entry['gripper_opening'] = round(opening, 3)
                 try:
-                    position, rpy = await self._off(lambda arm=arm: planner.hand(arm, measured))
+                    position, rpy = await self._plan(lambda arm=arm: planner.hand(arm, measured))
                     entry['hand_xyz_m'] = [round(v, 4) for v in position]
                     entry['hand_rpy_rad'] = [round(v, 3) for v in rpy]
                 except Exception as exc:  # noqa: BLE001 - the joints still help without the hand
@@ -870,6 +903,7 @@ class AgentDesk:
 
     async def tool_engage(self):
         await self._ask({'op': 'engage'})
+        await self._warm()  # Now, before anything records.
         view = await self._settle(lambda v: v.get('state') == 'TELEOP', 10.0)
         return {'engaged': view.get('state') == 'TELEOP', 'state': view.get('state'), 'message': view.get('message')}
 
@@ -896,6 +930,8 @@ class AgentDesk:
         hook = (self.hooks or {}).get('record')
         if hook is None:
             raise AgentError('Recording is not available here')
+        if action == 'start':
+            await self._warm()  # Its first load is heavy: never in the middle of an episode.
         await hook(f'{action}_record')
         want = action == 'start'
 
@@ -1024,7 +1060,7 @@ class AgentDesk:
         target = self._following(agent)
         if arm not in planner.arms:
             raise AgentError(f'This session has no {arm} arm')
-        joints = await self._off(lambda: planner.reach(arm, target, delta))
+        joints = await self._plan(lambda: planner.reach(arm, target, delta))
         return await self._move(planner, target, planner.motors(arm, joints), duration_s, wait)
 
     def _following(self, agent):
@@ -1050,7 +1086,7 @@ class AgentDesk:
             duration = float(duration_s)
         if duration > MAX_DURATION_S:
             raise AgentError(f'A move takes at most {MAX_DURATION_S:g} s')
-        checked = await self._off(lambda: planner.check(start, goal, named=named))
+        checked = await self._plan(lambda: planner.check(start, goal, named=named))
         answer = await self._ask({'op': 'move', 'goal': goal, 'duration_s': duration})
         result = {'move': answer['move'], 'duration_s': round(duration, 3), 'checked': checked}
         if not wait:
@@ -1112,6 +1148,16 @@ def _recording(view):
     if task.get('last_command') is not None:
         out['last_command'] = {k: task['last_command'].get(k) for k in ('action', 'state', 'error')}
     return out
+
+
+def _yield_cpu():
+    """The planner thread's priority: the lowest, where the system lets a thread set its own (Linux)."""
+    try:
+        import threading
+
+        os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 19)
+    except (AttributeError, OSError):
+        pass
 
 
 def _finite(value):
