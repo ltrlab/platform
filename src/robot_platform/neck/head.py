@@ -276,6 +276,10 @@ def service_config(profile, reference, derived, *, mode, start=None):
 
 
 class HeadReceiver(LiveReceiver):
+    # Its service parks a head it still holds before the torque goes (head_controller, FeetechHardware::park): the pan,
+    # then the tilt, at most 4 s each. Killed first, the servos would keep holding wherever the head then was.
+    CLOSE_WAIT_S = 15.0
+
     """The head's receiver, owned by this process: bin/head_controller with its configuration. Exchange-compatible
     with the harness and the arms' receiver. The service itself checks the servos' identity and, for head teleop,
     the reference pose before it opens its socket, so there is no separate prescan or bus to bring up.

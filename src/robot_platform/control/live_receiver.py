@@ -251,6 +251,8 @@ def _die_with_parent():
 class LiveReceiver:
     """One arm's guarded service (or both arms'), owned by this process. Exchange-compatible with the harness."""
 
+    CLOSE_WAIT_S = 3.0  # How long its service may take to end after it is asked (SIGTERM), before it is killed.
+
     def __init__(
         self,
         config,
@@ -444,7 +446,7 @@ class LiveReceiver:
             if self.process.poll() is None:
                 self.process.terminate()
                 try:
-                    self.process.wait(timeout=3)
+                    self.process.wait(timeout=self.CLOSE_WAIT_S)
                 except subprocess.TimeoutExpired:
                     self.process.kill()
                     self.process.wait(timeout=3)

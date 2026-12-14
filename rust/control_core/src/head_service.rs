@@ -7,6 +7,10 @@
 //! limits, and a stall long enough for the client's command or lease to expire still brakes the head to a hold
 //! with its torque kept (Controller::tick). Stopping cut its torque instead and dropped the head mid-session over
 //! one 15.2 ms tick (2026-11-03).
+//!
+//! Whatever ends the service (its client closing it, a signal, an error or a panic), a head it still holds is parked
+//! before the torque goes (FeetechHardware::park): the pan to where the head rested when its session began, then the
+//! tilt down, slowly. A head faulted mid-session and held straight ahead fell when it was disabled there (2026-12-14).
 use crate::{
     feetech::{sim, FeetechHardware, SerialPort},
     hardware::{Hardware, HardwareError, JointFeedback},
@@ -212,6 +216,8 @@ pub fn run(
                 .map_err(|e| format!("head servo identity: {e}"))?;
             if transmit {
                 hardware.configure_reference(config.reference_positions.clone())?;
+                // An error or a panic ending the service parks the head before its torque goes, as its end does.
+                hardware.park_on_drop = true;
             }
             serve(config, hardware, run_seconds)
         }
@@ -395,11 +401,17 @@ fn serve<P: SerialPort>(
         }
         std::thread::sleep(scheduled.saturating_duration_since(Instant::now()));
     }
+    // Down to where it rests before its torque goes (FeetechHardware::park): never dropped from where it was held,
+    // whatever ended the service (its client closing, a signal, the end of a timed run).
+    let parked = hardware.park(
+        Duration::from_micros(config.period_us),
+        config.mode != HeadMode::VirtualBus,
+    );
     let disabled = hardware.disable().is_ok();
     println!(
         "{}",
         serde_json::json!({"timing": timing, "requests": hardware.requests, "replies": hardware.replies,
-        "disable_operation_succeeded": disabled, "mode": config.mode,
+        "parked": parked, "disable_operation_succeeded": disabled, "mode": config.mode,
         "hardware_failure": hardware.failure(), "hardware_dropped": hardware.dropped(),
         "temperatures": hardware.temperatures()})
     );

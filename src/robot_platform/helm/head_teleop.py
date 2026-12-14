@@ -632,8 +632,22 @@ class HeadTeleop:
             'look': None if self.look is None else dict(self._looks_at(), range=self._look_range()),
         }
 
+    def _at_rest(self):
+        """Whether the head is limp, or reads where it rests (where Return ends): its torque may go there."""
+        if self.state in LIMP or self.state is None:
+            return True
+        goal = self.rest_target or self.rest or {}
+        measured = {row['name']: row['position'] for row in (self.session.last_feedback or [])}
+        return bool(measured) and all(
+            name in measured and name in goal and abs(measured[name] - goal[name]) <= self.tolerance.get(name, 0.05)
+            for name in self.names
+        )
+
     def close(self):
-        if self.session is not None and self.session.owned:
+        # Disabled here only at its rest. Anywhere else (its lowering failed, or never ran) its service takes it down
+        # there as it closes, before the torque goes (head_controller, FeetechHardware::park): a head held straight
+        # ahead and disabled here fell (2026-12-14).
+        if self.session is not None and self.session.owned and self._at_rest():
             try:
                 self.session.controller.disable()
             except Exception:

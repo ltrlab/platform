@@ -61,6 +61,14 @@ pub struct Gate {
     pub failure: Option<String>,
 }
 impl Gate {
+    /// Each motor's reference raw position and its tolerance, in roster order: for a head, where it rested when its
+    /// session began, where it is parked before its torque goes (feetech::FeetechHardware::park).
+    pub fn positions(&self) -> Vec<(f64, f64)> {
+        self.references
+            .iter()
+            .map(|r| (r.raw_position_rad, r.tolerance_rad))
+            .collect()
+    }
     pub fn new(references: Vec<Reference>, names: &[&str]) -> Result<Self, &'static str> {
         if references.is_empty()
             || references.len() != names.len()

@@ -19,8 +19,14 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::f64::consts::TAU;
+use std::time::Duration;
 
 pub const RESOLUTION: f64 = 4096.0;
+/// A powered head parked before its torque goes (FeetechHardware::park): each servo's goal stepped this fast, for at
+/// most PARK_SERVO_S, one servo after the other; PARK_PERIOD between steps where no loop gives one.
+pub const PARK_SPEED_RAD_S: f64 = 0.5;
+pub const PARK_SERVO_S: f64 = 4.0;
+pub const PARK_PERIOD: Duration = Duration::from_millis(10);
 pub const STS3250: u16 = 2825;
 /// The fastest Goal_Position a servo is driven at, in steps/s (~4.6 rad/s): above the STS3250's
 /// no-load speed at 12 V, so it never limits a valid command.
@@ -220,9 +226,15 @@ pub struct FeetechHardware<P: SerialPort> {
     failure: Option<String>,
     dropped: Option<String>,
     temperatures: Vec<TemperatureCheck>,
+    /// Park a powered head before the torque goes when this is dropped (an error or a panic ending the service):
+    /// the head service sets it for a live head (head_service::run).
+    pub park_on_drop: bool,
 }
 impl<P: SerialPort> Drop for FeetechHardware<P> {
     fn drop(&mut self) {
+        if self.park_on_drop {
+            self.park(PARK_PERIOD, true);
+        }
         let _ = self.disable();
     }
 }
@@ -259,7 +271,98 @@ impl<P: SerialPort> FeetechHardware<P> {
             failure: None,
             dropped: None,
             temperatures: vec![TemperatureCheck::default(); n],
+            park_on_drop: false,
         })
+    }
+    /// Where each servo rested when its reference was checked (the pose its session started at, where the head rests
+    /// limp), as a joint position, with its tolerance; empty without a reference (observation, a virtual bus).
+    pub fn rest(&self) -> Vec<(f64, f64)> {
+        let Some(gate) = &self.reference else {
+            return Vec::new();
+        };
+        self.servos
+            .iter()
+            .zip(gate.positions())
+            .map(|(servo, (raw, tolerance))| {
+                let joint = servo.direction * (raw * RESOLUTION / TAU - servo.zero_steps) * TAU
+                    / RESOLUTION;
+                (joint, tolerance)
+            })
+            .collect()
+    }
+    /// A powered head taken down to where it rests before its torque goes, so it is never dropped from where it was
+    /// held: one servo at a time in roster order (the pan to its rest, then the tilt down, as Return goes), its goal
+    /// stepped at PARK_SPEED_RAD_S with the P/D it was holding with, until it reads within its rest's tolerance or
+    /// PARK_SERVO_S passes. A head faulted mid-session and held straight ahead fell when its receiver closed with its
+    /// lowering failed (2026-12-14). `real_time` waits out each `period` (a real bus); a virtual bus only advances.
+    /// True if it moved the head; false with nothing to do (limp, no rest known, observation). It never fails: a
+    /// servo that cannot be read or commanded ends it, and the disable that follows still runs.
+    pub fn park(&mut self, period: Duration, real_time: bool) -> bool {
+        let rest = self.rest();
+        let n = self.servos.len();
+        if !self.transmit || !self.enabled || rest.len() != n || !self.torque.iter().any(|&on| on) {
+            return false;
+        }
+        let period_ms = (period.as_millis() as u64).max(1);
+        let mut feedback = vec![JointFeedback::default(); n];
+        if self
+            .read_inner(self.now_ms + period_ms, &mut feedback)
+            .is_err()
+        {
+            return false;
+        }
+        // Its gains as it holds: a servo left limp stays limp.
+        let gains: Vec<(f64, f64)> = self
+            .gains
+            .iter()
+            .zip(&self.torque)
+            .map(|(gains, &on)| match (gains, on) {
+                (Some((p, d)), true) => (f64::from(*p), f64::from(*d)),
+                _ => (0.0, 0.0),
+            })
+            .collect();
+        let mut goals: Vec<f64> = feedback.iter().map(|f| f.position).collect();
+        let step = PARK_SPEED_RAD_S * period.as_secs_f64();
+        let ticks = (PARK_SERVO_S / period.as_secs_f64()).ceil() as usize;
+        let mut moved = false;
+        for i in 0..n {
+            if gains[i].0 <= 0.0 {
+                continue;
+            }
+            let (target, tolerance) = rest[i];
+            for _ in 0..ticks {
+                if goals[i] == target && (feedback[i].position - target).abs() <= tolerance {
+                    break;
+                }
+                goals[i] += (target - goals[i]).clamp(-step, step);
+                let commands: Vec<JointCommand> = goals
+                    .iter()
+                    .zip(&gains)
+                    .map(|(&position, &(kp, kd))| JointCommand {
+                        position,
+                        velocity: 0.0,
+                        effort: 0.0,
+                        kp,
+                        kd,
+                    })
+                    .collect();
+                if self.apply_inner(&commands).is_err() {
+                    return moved;
+                }
+                moved = true;
+                if real_time {
+                    std::thread::sleep(period);
+                }
+                self.port.advance(period.as_secs_f64());
+                if self
+                    .read_inner(self.now_ms + period_ms, &mut feedback)
+                    .is_err()
+                {
+                    return moved;
+                }
+            }
+        }
+        moved
     }
     /// Per servo, its temperature readings taken and held back.
     pub fn temperatures(&self) -> &[TemperatureCheck] {
@@ -947,6 +1050,75 @@ mod tests {
         assert_eq!(hw.reference_status(), "ready");
         hw.enable().unwrap();
         assert_eq!(hw.reference_status(), "consumed");
+    }
+
+    /// A head made ready at its rest (pan at 2048 steps, tilt at 1000), enabled, then raised: the pan turned to 2300
+    /// steps and the tilt up to 1500, held with the gains a session holds it with.
+    fn raised_head() -> FeetechHardware<SimBus> {
+        let mut hw = head(true);
+        let at = |steps: f64| steps * TAU / RESOLUTION;
+        hw.configure_reference(vec![
+            crate::reference::Reference {
+                name: "head_pan".into(),
+                raw_position_rad: at(2048.0),
+                tolerance_rad: 0.05,
+            },
+            crate::reference::Reference {
+                name: "head_tilt".into(),
+                raw_position_rad: at(1000.0),
+                tolerance_rad: 0.05,
+            },
+        ])
+        .unwrap();
+        let mut feedback = [JointFeedback::default(); 2];
+        for t in [0, 50, 100, 120] {
+            hw.read(t, &mut feedback).unwrap();
+        }
+        hw.enable().unwrap();
+        // A joint position from servo steps, through each servo's own direction and zero.
+        let joint = |hw: &FeetechHardware<SimBus>, i: usize, steps: f64| {
+            let servo = &hw.servos[i];
+            servo.direction * (steps - servo.zero_steps) * TAU / RESOLUTION
+        };
+        for k in 0..100 {
+            hw.apply(&[
+                hold(joint(&hw, 0, 2300.0), 32.0),
+                hold(joint(&hw, 1, 1500.0), 32.0),
+            ])
+            .unwrap();
+            hw.port.advance(0.01);
+            hw.read(130 + 10 * k, &mut feedback).unwrap();
+        }
+        assert!((f64::from(hw.port.servos[0].word(56)) - 2300.0).abs() < 2.0);
+        assert!(
+            (f64::from(hw.port.servos[1].word(56)) - 1500.0).abs() < 2.0,
+            "tilt at {} goal {} torque {}",
+            hw.port.servos[1].word(56),
+            hw.port.servos[1].word(42),
+            hw.port.servos[1].memory[40]
+        );
+        hw
+    }
+
+    #[test]
+    fn a_powered_head_is_parked_at_its_rest_before_its_torque_goes() {
+        // Held straight ahead after a fault, the head fell when its receiver closed with its lowering failed
+        // (2026-12-14): before the torque goes it is taken down to where it rested, the pan first, then the tilt.
+        let mut hw = raised_head();
+        let tolerance_steps = 0.05 * RESOLUTION / TAU;
+        assert!(hw.park(Duration::from_millis(10), false));
+        assert!((f64::from(hw.port.servos[0].word(56)) - 2048.0).abs() <= tolerance_steps);
+        assert!((f64::from(hw.port.servos[1].word(56)) - 1000.0).abs() <= tolerance_steps);
+        assert!(hw.port.servos[0].memory[40] != 0 && hw.port.servos[1].memory[40] != 0); // Still held, at rest.
+        hw.disable().unwrap();
+        assert!(!hw.park(Duration::from_millis(10), false)); // Limp: nothing to park.
+    }
+
+    #[test]
+    fn an_observing_head_is_never_parked() {
+        let mut hw = head(false);
+        assert!(!hw.park(Duration::from_millis(10), false));
+        assert!(hw.rest().is_empty());
     }
 
     #[test]

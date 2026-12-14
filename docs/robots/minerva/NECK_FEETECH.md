@@ -384,6 +384,22 @@ end; there the tools need the release.
   disables once it settles. The assembled head does not rest at its zero without torque (it droops), so Shutdown ends
   where the head rested when the session began (see "Where the head rests").
 
+**A held head is never disabled where it is held.** Every way a session ends lowers it first:
+
+1. **The session's end and Return (X):** the head goes back to its reference, then down to where it rested, and is
+   disabled there.
+2. **A faulted head:** when its process closes (`helm.head_teleop.land`), the head is re-armed where its receiver
+   holds it, asked again for up to 5 s while the receiver brakes or a re-arm comes late, and lowered as in 1.
+   `HeadTeleop.close` sends its own disable only when the head reads at its rest.
+3. **The service itself:** whatever ends it (its client closing it, a signal, an error or a panic), `head_controller`
+   parks a head it still holds before the torque goes (`FeetechHardware::park`): the pan to its rest, then the tilt
+   down, at 0.5 rad/s, at most 4 s each. Its receiver is given 15 s to end before it is killed. A killed service
+   leaves the servos holding their last goal, since they keep no watchdog.
+
+On 2026-12-14 a head that faulted mid-session (a late cycle) was disabled straight ahead when its session closed, and
+fell onto its rest. Disable (H) still cuts the torque at once, and so does losing the head's 12 V or a servo's own
+fault: nothing lowers it then.
+
 ## What is proven and what is not
 
 - **On the robot:** the head's reference and limits were saved in Helm, its first live jog ran on 2026-10-31, and a 12-minute

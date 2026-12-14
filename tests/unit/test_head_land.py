@@ -144,3 +144,38 @@ def test_a_restart_times_its_first_cycle_from_after_the_rearm():
     head.clock = lambda: next(times)
     head.restart()
     assert head.fault is None and cycles == [('disengage', 10.0)]  # Its deadline runs from after the re-arm.
+
+
+def test_closing_disables_a_head_only_at_its_rest_and_leaves_one_held_elsewhere_to_its_service():
+    # Anywhere but its rest the head's service parks it before the torque goes (head_controller); a disable sent
+    # here would drop it from where it is held (2026-12-14).
+    from types import SimpleNamespace
+
+    from robot_platform.helm.head_teleop import HeadTeleop
+
+    def head(position, state='HOLD'):
+        sent = []
+        h = object.__new__(HeadTeleop)
+        h.session = SimpleNamespace(
+            owned=True,
+            last_feedback=[{'name': 'head_pan', 'position': 3.13}, {'name': 'head_tilt', 'position': position}],
+            lifecycle=SimpleNamespace(state=state),
+            controller=SimpleNamespace(disable=lambda: sent.append('disable')),
+        )
+        h.names, h.tolerance = ['head_pan', 'head_tilt'], {'head_pan': 0.05, 'head_tilt': 0.05}
+        h.rest, h.rest_target = {'head_pan': 3.132, 'head_tilt': 2.211}, {'head_pan': 3.132, 'head_tilt': 2.211}
+        h._closers = []
+        h.close()
+        return sent
+
+    assert head(3.129) == []  # Held straight ahead: left to its service, which parks it.
+    assert head(2.22) == ['disable']  # At its rest: its torque may go.
+    assert head(3.129, state='DISABLED') == ['disable']  # Limp already: nothing to drop.
+
+
+def test_the_heads_service_is_given_time_to_park_before_it_is_killed():
+    from robot_platform.control.live_receiver import LiveReceiver
+    from robot_platform.neck.head import HeadReceiver
+
+    # Two servos, at most 4 s each (feetech::PARK_SERVO_S), with room for its last report.
+    assert HeadReceiver.CLOSE_WAIT_S >= 2 * 4.0 + 2 and LiveReceiver.CLOSE_WAIT_S == 3.0
