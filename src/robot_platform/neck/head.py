@@ -77,6 +77,21 @@ def virtual_reference(profile):
     }
 
 
+def model_mapping(reference):
+    """{motor: {joint, scale, offset, unit}}: how each head servo's raw reading poses the 3D model's neck, CAD =
+    sign x (raw - its reference reading), as the head's setup and receiver map it (roster). Replay draws a recording's
+    head columns with it (helm.server's model_mapping)."""
+    return {
+        m['name']: dict(
+            joint=m['joint'],
+            scale=float(m['sign']),
+            offset=-float(m['sign']) * float(m['raw_reference_rad']),
+            unit='rad',
+        )
+        for m in reference['motors']
+    }
+
+
 def virtual_limits(reference, span_rad=1.0):
     """Provisional limits for the simulated head: `span_rad` either side of the reference."""
     return {

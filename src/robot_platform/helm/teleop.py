@@ -3373,6 +3373,25 @@ class TeleopSession:
         except (OSError, ValueError, KeyError):
             return None
 
+    def head_reference(self):
+        """The head's saved reference (Limits → Head), or in simulation its nominal one; None where there is neither.
+        Replay poses the 3D model's neck from a recording's raw head readings with it (helm.server model_mapping),
+        whichever receiver is chosen."""
+        from robot_platform.control.servo_calibration import servo_path
+        from robot_platform.neck import head
+        from robot_platform.ops.release import ROOT
+
+        try:
+            directory = servo_path(
+                self.helm.profile_path, self.helm.asset_id, getattr(self.helm, 'operator_files', None)
+            ).parent
+            reference = head.load_document(head.files(directory, self.helm.asset_id)['reference'])
+            if reference is None and self.simulation is not None:
+                reference = head.virtual_reference(head.load_profile(ROOT / head.PROFILE))
+            return reference
+        except (OSError, ValueError, KeyError):
+            return None
+
     def _load_grip_settings(self):
         from robot_platform.teleop.grip_feedback import SETTINGS, validate_settings
 

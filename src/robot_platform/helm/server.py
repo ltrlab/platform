@@ -568,7 +568,8 @@ def create_app(
 
     def model_mapping():
         """Motor -> URDF joint, scale, offset and unit: how a recorded position poses the 3D model, as the stopped
-        reader's telemetry maps it (helm.telemetry.stopped_packet)."""
+        reader's telemetry maps it (helm.telemetry.stopped_packet), and the head's servos as its setup maps them
+        (neck.head.model_mapping): without them Replay left the neck still while the recording turned it."""
         from contextlib import nullcontext
 
         mapping, transmissions = getattr(session, 'mapping', None) or {}, getattr(session, 'transmissions', None) or []
@@ -585,6 +586,14 @@ def create_app(
                     unit='m',
                     offset=entry['joint_reference_m'] - scale * entry['motor_reference_rad'],
                 )
+        reference = teleop.head_reference() if hasattr(teleop, 'head_reference') else None
+        if reference is not None:
+            from robot_platform.neck.head import model_mapping as head_mapping
+
+            try:
+                rows.update(head_mapping(reference))
+            except (KeyError, TypeError, ValueError):
+                pass  # A reference that cannot map leaves the neck at rest, as before.
         return rows
 
     async def episode_get(request):

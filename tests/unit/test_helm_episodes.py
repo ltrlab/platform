@@ -247,6 +247,16 @@ class Teleop:
     def stop(self):
         pass
 
+    def head_reference(self):
+        # Minerva's head reference as saved on 2026-12-13: the pan turns against its servo.
+        return {
+            'id': 'head-test',
+            'motors': [
+                {'name': 'head_pan', 'joint': 'neck_z', 'sign': -1, 'raw_reference_rad': 3.1400586728019073},
+                {'name': 'head_tilt', 'joint': 'neck_y', 'sign': 1, 'raw_reference_rad': 3.141592653589793},
+            ],
+        }
+
 
 class Link:
     running = False
@@ -278,6 +288,11 @@ def test_the_api_lists_serves_and_caches_episodes_and_waits_for_a_recording(root
             session, name = complete['id'].split('/')
             data = await (await client.get(f'/api/helm/episodes/{session}/{name}')).json()
             assert data['summary']['frames'] == 12 and len(data['series']['t']) == 12
+            # The head's columns pose the 3D model's neck as the head's setup maps them (Replay left it still).
+            pan, tilt = data['model_mapping']['head_pan'], data['model_mapping']['head_tilt']
+            assert (pan['joint'], pan['scale'], tilt['joint'], tilt['scale']) == ('neck_z', -1.0, 'neck_y', 1.0)
+            assert pan['scale'] * 3.4800586728019073 + pan['offset'] == pytest.approx(-0.34)  # Turned 0.34 rad.
+            assert tilt['scale'] * 2.891592653589793 + tilt['offset'] == pytest.approx(-0.25)  # Nodded down 0.25.
             frame = await client.get(f'/api/helm/episodes/{session}/{name}/frame/4/right_wrist')
             assert frame.status == 200 and frame.content_type == 'image/jpeg'
             assert 'immutable' in frame.headers['Cache-Control']
@@ -533,3 +548,32 @@ def test_in_simulation_replay_reviews_episodes_and_lists_policies(reviewed, helm
     finally:
         library.close()
     assert Episodes(root).reviews(root / session)[name]['verdict'] == 'discard'
+
+
+def test_a_simulated_helm_maps_the_head_from_its_nominal_reference(tmp_path):
+    """With no head set up, the simulation's head is the nominal one (neck.head.virtual_reference), as its sessions
+    run it; a robot's Helm with no head set up maps none."""
+    from types import SimpleNamespace
+
+    from robot_platform.helm.teleop import TeleopSession
+    from robot_platform.neck import head
+
+    session = HelmSession(PROFILE, runs=tmp_path / 'runs', limits=tmp_path / 'limits.json')
+    try:
+        teleop = TeleopSession(
+            session,
+            ROOT / 'config/devices/minerva-teleop.json',
+            runs=tmp_path / 'runs',
+            leaders=SimpleNamespace(saved=None, missing=lambda routes: []),
+            simulation={'viewer': False},
+        )
+        reference = teleop.head_reference()
+        assert reference['id'] == 'virtual-head'
+        mapping = head.model_mapping(reference)
+        assert mapping['head_tilt']['scale'] * reference['motors'][1]['raw_reference_rad'] + mapping['head_tilt'][
+            'offset'
+        ] == pytest.approx(0.0)  # The reference reading is the neck's zero.
+        teleop.simulation = None
+        assert teleop.head_reference() is None
+    finally:
+        session.close()
