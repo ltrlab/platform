@@ -146,9 +146,8 @@ class TuneCore:
         from robot_platform.simulation.control_harness import NativeControlHarness
 
         harness = NativeControlHarness(config, initial)
-        self.scheduling['receiver'] = prefer_responsive(harness.process.pid) + prefer_realtime(
-            RECEIVER_PRIORITY, harness.process.pid
-        )
+        self.scheduling['receiver'] = prefer_responsive(harness.process.pid)
+        self.scheduling['receiver_realtime'] = prefer_realtime(RECEIVER_PRIORITY, harness.process.pid)
         harness.step(0)
         harness.timeout_s = 0.035
         return harness
