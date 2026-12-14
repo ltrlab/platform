@@ -53,6 +53,9 @@ PROC = Path('/proc')
 RECEIVER_PRIORITY, LOOP_PRIORITY = 40, 30
 # The head's 40 ms cycles (helm.head_teleop.HeadLoop), on the background CPUs beside the cameras: below the arms'.
 HEAD_LOOP_PRIORITY = 20
+# Live task capture's thread (helm.task_capture), on the background CPUs: it pairs each recorded frame with a receiver
+# sample that must still be fresh when it is written.
+CAPTURE_PRIORITY = 10
 
 
 def _split(path):
