@@ -384,6 +384,8 @@ def new_run(folder, gate):
 
 SERIAL = 'serial'  # Tests that wait on wall-clock progress (pyproject.toml's markers): run alone.
 NO_TESTS = 5  # pytest's exit code when a phase selects nothing (no serial test among those given).
+# The parallel phase's record of the serial tests (tests/conftest.py record_serial_files), and the variable naming it.
+SERIAL_FILES, SERIAL_FILES_ENV = 'serial-files.json', 'ROBOT_GATE_SERIAL_FILES'
 # One BLAS thread per worker: numpy's and scipy's OpenBLAS each commit a buffer per CPU thread at import, and Windows
 # never overcommits. That was 1.4 GB per process on a 22-thread laptop (80 MB with one thread), and 11 workers reached
 # the commit limit: fcl aborted loading meshes in from_urdf (2026-11-01).
@@ -404,8 +406,15 @@ def run_tests(run, env, run_dir, tests, report):
     their order and fixtures as in one process, except files of independent tests), then those marked serial alone: they
     wait on wall-clock progress (real rendering, live loops), which the other workers' load only slows (a capture
     test's 20 s wait ran out at 8 workers). Both phases count, and neither may skip. A worker that crashes fails the
-    run at once, naming its test: xdist's replacement worker crashed its loadgroup scheduler, or hung it for hours."""
+    run at once, naming its test: xdist's replacement worker crashed its loadgroup scheduler, or hung it for hours.
+
+    The parallel phase hands its work out heaviest first (tests/conftest.py heaviest_first; xdist's own reorder, by test
+    count, sent the longest one-test units out last while the other workers idled) and writes down which files hold the
+    serial tests and how many (SERIAL_FILES). The serial phase then collects only those files, rather than all 2,800
+    tests to deselect them, and must run exactly that many: a list that dropped a test fails the gate. Without the
+    record it runs on every file given, as it did before."""
     common = [PYTHON, '-m', 'pytest', '-q', '--strict-markers', '-o', 'xfail_strict=true']
+    serial_files = run_dir / SERIAL_FILES
     run(
         [
             *common,
@@ -415,6 +424,7 @@ def run_tests(run, env, run_dir, tests, report):
             '0',
             '--dist',
             'loadgroup',
+            '--no-loadscope-reorder',
             '-m',
             f'not {SERIAL}',
             '--basetemp',
@@ -423,24 +433,57 @@ def run_tests(run, env, run_dir, tests, report):
             run_dir / 'tests.xml',
             *tests,
         ],
-        {**env, **WORKER_ENV},
+        {**env, **WORKER_ENV, SERIAL_FILES_ENV: str(serial_files)},
         ok=(0, NO_TESTS),
     )
-    run(
-        [
-            *common,
-            '-m',
-            SERIAL,
-            '--basetemp',
-            run_dir / 'pytest-serial',
-            '--junitxml',
-            run_dir / 'tests-serial.xml',
-            *tests,
-        ],
-        env,
-        ok=(0, NO_TESTS),
-    )
-    return required_test_results([run_dir / 'tests.xml', run_dir / 'tests-serial.xml'], report)
+    phases = [run_dir / 'tests.xml']
+    recorded = read_serial_files(serial_files, tests)
+    if recorded is None or recorded['tests']:
+        run(
+            [
+                *common,
+                '-m',
+                SERIAL,
+                '--basetemp',
+                run_dir / 'pytest-serial',
+                '--junitxml',
+                run_dir / 'tests-serial.xml',
+                *(tests if recorded is None else recorded['files']),
+            ],
+            env,
+            ok=(0, NO_TESTS),
+        )
+        phases.append(run_dir / 'tests-serial.xml')
+        if recorded is not None:
+            ran = len(ET.parse(run_dir / 'tests-serial.xml').findall('.//testcase'))
+            if ran != recorded['tests']:
+                raise RuntimeError(
+                    f'The serial phase ran {ran} tests where the parallel phase found {recorded["tests"]} marked serial'
+                )
+    return required_test_results(phases, report)
+
+
+def read_serial_files(path, tests):
+    """The parallel phase's record of the serial tests ({'files', 'tests'}), or None without one (the serial phase
+    then runs on every file given). Each file must be one of those given, or inside one of them."""
+    try:
+        recorded = json.loads(Path(path).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+    files, count = recorded.get('files'), recorded.get('tests')
+    if (
+        not isinstance(files, list)
+        or type(count) is not int
+        or count < 0
+        or (count == 0) != (not files)
+        or not all(isinstance(name, str) and name for name in files)
+    ):
+        raise RuntimeError(f'The serial record {path} is malformed')
+    given = [str(test).replace('\\', '/').rstrip('/') for test in tests]
+    outside = [name for name in files if not any(name == test or name.startswith(test + '/') for test in given)]
+    if outside:
+        raise RuntimeError(f'The serial record names files the gate was not given: {outside}')
+    return {'files': files, 'tests': count}
 
 
 def gate_environment(run_dir):
