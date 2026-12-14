@@ -10,7 +10,8 @@ clearance saved (neck.clearance), each target keeps clear of the shoulder too, a
 The head cannot stay at its reference: limp, it droops to where it rests (the user, 2026-10-30). A session starts
 there (its receiver checks the head is still where it was read resting, neck.head.read_rest), Engage raises it
 slowly, and Return (X), or the session's end, takes it back to its reference, then down to where it rested, before
-its torque goes: it is never dropped from straight ahead, and never crosses the shoulder corner on the way. Where it
+its torque goes: it is never dropped from straight ahead, and never crosses the shoulder corner on the way. A head
+that faulted is re-armed where its receiver holds it and lowered the same way as its process closes (land). Where it
 rests can lie just past its saved range, on what it droops against: the receiver's range then reaches the rest
 (neck.head.include_rest), while its targets keep to the saved range.
 """
@@ -720,6 +721,10 @@ class HeadLoop:
 
 STATUS_S = PERIOD_S  # The head's process reports its status this often, as often as it cycles.
 START_S = 30.0  # Building a live head (its service checks the servos and that the head rests where it was read).
+# Closing a powered head: its Return (to its reference, then down to its rest) before its torque goes, re-arming it
+# first if it faulted, as long as this at most; and how long a re-arm waits while its receiver still brakes the head.
+LAND_S, REARM_S = 30.0, 5.0
+LIMP = ('DISABLED', 'IDLE')  # The head's states with its torque off: nothing left to lower.
 
 
 def serve_head(bundle, live, conn, open_receiver=None, open_harness=None, verified=None):
@@ -790,9 +795,15 @@ def serve_head(bundle, live, conn, open_receiver=None, open_harness=None, verifi
         pass
     finally:
         try:
+            loop, unlanded = land(head, loop, lambda: scheduling)
+            if unlanded:
+                error = f'The head was not lowered to its rest before its torque went: {unlanded}'
+        except Exception as exc:
+            error = f'The head was not lowered to its rest before its torque went: {exc}'
+        try:
             loop.stop()
         except Exception as exc:
-            error = str(exc)
+            error = error or str(exc)
         try:
             head.close()
         except Exception as exc:
@@ -801,6 +812,43 @@ def serve_head(bundle, live, conn, open_receiver=None, open_harness=None, verifi
             conn.send(('closed', error))
         except (OSError, ValueError):
             pass
+
+
+def land(
+    head, loop, placement, *, restart=None, land_s=LAND_S, rearm_s=REARM_S, clock=time.monotonic, sleep=time.sleep
+):
+    """Before the head's process closes it (its torque off, HeadTeleop.close): a head still powered goes back as
+    Return (X) takes it, to its reference, then down to where it rested, and is disabled there. A faulted one is
+    re-armed first where its receiver holds it (HeadTeleop.restart; while the receiver still brakes the head, again
+    for up to `rearm_s`). Closing a faulted head as it was cut its torque wherever it was held: one raised to its
+    zero fell onto its rest (2026-12-14, a head cycle late on crowded CPUs; the user: "The head there dropped at the
+    end of your session. It did not lower safely"). A head already limp, never built, or whose receiver will not
+    re-arm (it cut the torque or faulted itself) closes as it is. Returns (the loop that cycles the head, why it was
+    not lowered or None)."""
+    restart = restart or _restart
+    if head.session is None or not head.restartable:
+        return loop, None
+    deadline, rearm_until, asked = clock() + land_s, None, False
+    while clock() < deadline:
+        if head.fault is not None:
+            loop, refused = restart(head, loop, placement)
+            if refused is None:
+                asked = False
+                continue
+            if 'still stopping' not in refused:
+                return loop, refused
+            rearm_until = rearm_until or clock() + rearm_s
+            if clock() >= rearm_until:
+                return loop, refused
+            sleep(0.1)
+            continue
+        if head.state in LIMP or head.state is None:
+            return loop, None
+        if not asked and head.returning is None and head.state != 'SHUTDOWN':
+            loop.post('shutdown')
+            asked = True
+        sleep(PERIOD_S)
+    return loop, f'it was still {head.state} after {land_s:g} s'
 
 
 def _restart(head, loop, placement):
@@ -827,7 +875,9 @@ class HeadProcess:
     head: actions and headset poses go to a sender thread, the head's status comes back on a reader thread, and the
     arms' side reads the last of it. `open_receiver` and `open_harness` go to the child (module-level callables)."""
 
-    JOIN_S = 10.0  # The head's close (its torque off at its rest, its service stopped) takes a few seconds at most.
+    # The head's close: its Return first, if it was still powered (land, LAND_S at most), then its torque off at its
+    # rest and its service stopped (a few seconds).
+    JOIN_S = LAND_S + 10.0
 
     def __init__(self, bundle, *, live=True, open_receiver=None, open_harness=None, start_s=START_S):
         self.bundle, self.live = bundle, live

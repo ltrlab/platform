@@ -39,6 +39,61 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
+def _header_until_scan(data):
+    """Where the scan (SOS) starts in a JPEG, and whether a Huffman table (DHT) comes before it: its marker segments
+    walked one by one, so a byte pair inside a table is never taken for a marker."""
+    i, tables = 2, False
+    while i + 4 <= len(data):
+        if data[i] != 0xFF:
+            raise ValueError('malformed JPEG header')
+        marker = data[i + 1]
+        if marker == 0xFF:  # A fill byte before a marker.
+            i += 1
+            continue
+        if marker == 0xDA:
+            return i, tables
+        tables = tables or marker == 0xC4
+        i += 2 + int.from_bytes(data[i + 2 : i + 4], 'big')
+    raise ValueError('JPEG has no scan')
+
+
+def standard_dht():
+    """The standard Huffman tables (ITU-T T.81 Annex K.3) as DHT segments, from a JPEG OpenCV encodes with them."""
+    ok, buffer = cv2.imencode('.jpg', np.zeros((16, 16, 3), np.uint8))
+    if not ok:
+        raise RuntimeError('cv2.imencode failed')
+    data, i, segments = buffer.tobytes(), 2, []
+    scan, _ = _header_until_scan(data)
+    while i < scan:
+        if data[i + 1] == 0xFF:
+            i += 1
+            continue
+        end = i + 2 + int.from_bytes(data[i + 2 : i + 4], 'big')
+        if data[i + 1] == 0xC4:
+            segments.append(data[i:end])
+        i = end
+    return b''.join(segments)
+
+
+def mjpeg_frame(raw, dht=b''):
+    """The camera's own JPEG from a passthrough read: its bytes from the start of image to the last end of image (the
+    driver's padding after it dropped), with the standard Huffman tables `dht` put in before the scan when the frame
+    has none of its own (motion JPEG often leaves them out, and not every decoder assumes them)."""
+    if getattr(raw, 'ndim', 1) > 2:
+        raise TypeError('the capture backend decoded the frame: no passthrough')
+    data = raw.tobytes() if hasattr(raw, 'tobytes') else bytes(raw)
+    if data[:2] != b'\xff\xd8':
+        raise ValueError('passthrough frame does not start a JPEG')
+    end = data.rfind(b'\xff\xd9')
+    if end < 0:
+        raise ValueError('passthrough frame has no JPEG end')
+    data = data[: end + 2]
+    scan, tables = _header_until_scan(data)
+    if dht and not tables:
+        data = data[:scan] + dht + data[scan:]
+    return data
+
+
 _FOURCC = {
     'MJPG': cv2.VideoWriter_fourcc('M', 'J', 'P', 'G'),
     'YUYV': cv2.VideoWriter_fourcc('Y', 'U', 'Y', 'V'),
@@ -81,6 +136,11 @@ class GripperCameraNode:
         # Optional MJPG passthrough: avoid decode-then-reencode when the camera
         # is already producing MJPG at the desired resolution/quality.
         self.passthrough_mjpg: bool = bool(color_cfg.get('passthrough_mjpg', False))
+        # Whether this capture hands over the camera's JPEG (initialize_camera), its standard Huffman tables, and the
+        # negotiated size the frames carry. Decoding and re-encoding each 640x480 frame took ~43% of a core per wrist
+        # camera at the ~50 fps they deliver, on the CPUs the capture and the head's loop share (2026-12-14).
+        self._passthrough, self._dht, self._size = False, b'', None
+        self._malformed = 0  # Camera JPEGs dropped as malformed since the last stats line.
 
         # Optional V4L2 controls (gain, exposure, white balance, etc.) applied
         # after the device opens. Dict order matters — `auto_exposure` must be
@@ -213,6 +273,17 @@ class GripperCameraNode:
         ah = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
         afps = cap.get(cv2.CAP_PROP_FPS)
         logger.info(f'Camera negotiated: {aw}x{ah} @ {afps:.1f} fps')
+
+        self._passthrough = False
+        if self.passthrough_mjpg:
+            refused = self._passthrough_refused(aw, ah)
+            if refused:
+                logger.warning(f'{self.camera_id}: MJPG passthrough off: {refused}')
+            elif not cap.set(cv2.CAP_PROP_CONVERT_RGB, 0):
+                logger.warning(f'{self.camera_id}: MJPG passthrough off: the capture backend decodes every frame')
+            else:
+                self._passthrough, self._dht, self._size = True, standard_dht(), (aw, ah)
+                logger.info(f'{self.camera_id}: MJPG passthrough: frames go out as the camera sends them')
 
         self.cap = cap
         self._apply_v4l2_controls()
@@ -401,6 +472,31 @@ class GripperCameraNode:
                 logger.warning(f'ctrl reply failed: {e}')
                 return
 
+    def _passthrough_refused(self, width, height):
+        """Why the camera's JPEG cannot go out as it is (None if it can): only MJPG in, and nothing to do to it."""
+        if self.fourcc != 'MJPG':
+            return f'fourcc is {self.fourcc}, not MJPG'
+        if self.color_flip != 'none':
+            return f'flip {self.color_flip} needs re-encoding'
+        if self.output_w is not None and (self.output_w, self.output_h) != (width, height):
+            return 'a downscale needs re-encoding'
+        return None
+
+    def _color(self, frame):
+        """The frame's JPEG and its size: the camera's own (passthrough) or encoded here; None for a malformed camera
+        JPEG, which is dropped (counted in the stats line) as a failed read would be. A backend that decoded the frame
+        after all turns passthrough off for good, and the frame is encoded."""
+        if self._passthrough:
+            try:
+                return (mjpeg_frame(frame, self._dht), *self._size)
+            except TypeError as exc:
+                logger.warning(f'{self.camera_id}: MJPG passthrough off: {exc}')
+                self._passthrough = False
+            except ValueError:
+                self._malformed += 1
+                return None
+        return self._compress_color(frame)
+
     def _compress_color(self, bgr: np.ndarray) -> tuple[bytes, int, int]:
         """Apply flip / optional downscale, then JPEG-encode. Returns (bytes, w, h)."""
         if self.color_flip == 'horizontal':
@@ -456,7 +552,10 @@ class GripperCameraNode:
                 timestamp = time.time()
 
                 t_enc = time.perf_counter()
-                color_jpeg, cw, ch = self._compress_color(frame_bgr)
+                color = self._color(frame_bgr)
+                if color is None:
+                    continue
+                color_jpeg, cw, ch = color
                 self._stat_encode_ms.append((time.perf_counter() - t_enc) * 1000.0)
 
                 message: dict = {
@@ -496,7 +595,10 @@ class GripperCameraNode:
                         f'({self.frame_count / elapsed:.1f} fps)  '
                         f'encode_ms[{_s(self._stat_encode_ms)}]  '
                         f'send_ms[{_s(self._stat_send_ms)}]'
+                        + (' passthrough' if self._passthrough else '')
+                        + (f' malformed={self._malformed}' if self._malformed else '')
                     )
+                    self._malformed = 0
                     self.frame_count = 0
                     self.last_stats_time = timestamp
                     self._stat_encode_ms.clear()

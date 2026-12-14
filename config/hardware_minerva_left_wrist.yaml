@@ -21,6 +21,8 @@ camera:
       fps: 30
       compression: JPEG
       quality: 85
+      # The camera's own JPEG goes out as it is: no decode and re-encode (gripper_camera_node).
+      passthrough_mjpg: true
       flip: 'none'
   # v4l2-ctl is not installed on this Jetson yet, so leave controls empty and
   # use the camera's own auto-exposure for now (install v4l-utils to tune).

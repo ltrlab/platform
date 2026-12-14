@@ -214,6 +214,8 @@ CORE = [
     'tests/unit/test_helm_head_setup.py',
     'tests/unit/test_head_pose.py',
     'tests/unit/test_head_loop.py',
+    'tests/unit/test_head_land.py',
+    'tests/unit/test_gripper_camera_node.py',
     'tests/unit/test_helm_camera_video.py',
     'tests/unit/test_wrist_calibration.py',
     'tests/unit/test_helm_calibration.py',

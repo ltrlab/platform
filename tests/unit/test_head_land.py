@@ -1,0 +1,105 @@
+"""A head's process never cuts the torque of a head it still holds (helm.head_teleop.land): before it closes, a
+powered head goes back as Return (X) takes it, and a faulted one is re-armed first where its receiver holds it. On
+2026-12-14 a head that faulted on a late cycle was closed as it was, and fell from straight ahead onto its rest."""
+
+from robot_platform.helm import head_teleop
+from robot_platform.helm.head_teleop import land
+
+
+class Clock:
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+class Head:
+    """HeadTeleop's face to land(): its fault, state and return. A posted 'shutdown' takes it, cycle by cycle, back to
+    its reference, then down to its rest, then limp, as its loop would (`steps` sleeps each); `stuck` never gets
+    there."""
+
+    def __init__(self, clock, *, fault=None, state='TELEOP', stuck=False):
+        self.clock, self.fault, self._state, self.stuck = clock, fault, state, stuck
+        self.session, self.restartable, self.returning = object(), True, None
+        self.posted, self.restarts, self._finish = [], 0, None
+
+    @property
+    def state(self):
+        if self._finish is not None and self.clock() >= self._finish and not self.stuck:
+            self._state, self.returning = 'DISABLED', None
+        return self._state
+
+    def shutdown(self):
+        self.posted.append('shutdown')
+        self._state, self.returning, self._finish = 'TELEOP', 'centre', self.clock() + 3.0
+
+
+class Loop:
+    def __init__(self, head, name='first'):
+        self.head, self.name = head, name
+
+    def post(self, action):
+        assert action == 'shutdown'
+        self.head.shutdown()
+
+
+def restarter(refusals):
+    """_restart's stand-in: refuses with each of `refusals` in turn, then re-arms (the head holds, a new loop)."""
+    refusals = list(refusals)
+
+    def restart(head, loop, placement):
+        if refusals:
+            return loop, refusals.pop(0)
+        head.fault, head._state, head.restarts = None, 'HOLD', head.restarts + 1
+        return Loop(head, 'restarted'), None
+
+    return restart
+
+
+def run(head, clock, **options):
+    return land(head, Loop(head), None, clock=clock, sleep=clock.sleep, **options)
+
+
+def test_a_faulted_head_is_rearmed_where_it_is_held_and_lowered_before_its_torque_goes():
+    clock = Clock()
+    head = Head(clock, fault='Head receiver stopping: requested_stop · GUI teleoperation cycle exceeded its deadline')
+    still = 'Its receiver is still stopping the head: restart it again in a moment'
+    loop, unlanded = run(head, clock, restart=restarter([still, still]))
+    assert unlanded is None and head.restarts == 1 and loop.name == 'restarted'
+    assert head.posted == ['shutdown'] and head.state == 'DISABLED'  # Down at its rest, then limp.
+    assert 3.0 <= clock() < 4.0
+
+
+def test_a_receiver_that_will_not_rearm_leaves_the_head_as_it_is_and_says_why():
+    clock = Clock()
+    head = Head(clock, fault='Head receiver fault: servo_error')
+    loop, unlanded = run(head, clock, restart=restarter(['the receiver cut the torque']))
+    assert unlanded == 'the receiver cut the torque' and head.posted == [] and loop.name == 'first'
+    still = 'Its receiver is still stopping the head: restart it again in a moment'
+    head = Head(clock, fault='Head: late')  # Braking for longer than a re-arm waits.
+    _, unlanded = run(head, clock, restart=restarter([still] * 1000), rearm_s=1.0)
+    assert unlanded == still and head.posted == []
+
+
+def test_a_powered_head_is_returned_and_a_limp_or_unbuilt_one_is_left():
+    clock = Clock()
+    head = Head(clock, state='HOLD')
+    _, unlanded = run(head, clock, restart=restarter([]))
+    assert unlanded is None and head.posted == ['shutdown'] and head.restarts == 0
+    for state in head_teleop.LIMP:
+        limp = Head(clock, state=state)
+        assert run(limp, clock, restart=restarter([]))[1] is None and limp.posted == []
+    unbuilt = Head(clock)
+    unbuilt.session = None
+    assert run(unbuilt, clock, restart=restarter([]))[1] is None and unbuilt.posted == []
+
+
+def test_a_head_that_does_not_reach_its_rest_in_time_is_reported():
+    clock = Clock()
+    head = Head(clock, state='TELEOP', stuck=True)
+    _, unlanded = run(head, clock, restart=restarter([]), land_s=5.0)
+    assert unlanded == 'it was still TELEOP after 5 s' and head.posted == ['shutdown']  # Asked once, not again.

@@ -20,6 +20,8 @@ camera:
       fps: 30
       compression: JPEG
       quality: 85
+      # The camera's own JPEG goes out as it is: no decode and re-encode (gripper_camera_node).
+      passthrough_mjpg: true
       flip: 'none'
   # Verified via camera control readback on 2026-10-16. Helm can adjust these
   # at runtime; this startup preset survives camera-service restarts.
