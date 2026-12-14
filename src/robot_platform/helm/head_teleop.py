@@ -547,11 +547,12 @@ class HeadTeleop:
         if self.session is None or self.receiver is None:
             raise ValueError('The head did not start: stop the session to start it again')
         fault = self.fault.split(RESTART_FAILED)[0]
-        started = self.clock()
         try:
             recovered = self.session.recover()  # False while the receiver still brakes the head: nothing changed.
             if recovered:
-                record = self.session.cycle(action='disengage', started_at=started)  # Its shutdown, ended at once.
+                # Its shutdown, ended at once. Its deadline runs from now, not from before the re-arm: a slow re-arm
+                # spent the cycle's budget and the restart failed, so the head was not lowered (2026-12-14).
+                record = self.session.cycle(action='disengage', started_at=self.clock())
                 if self.state != 'HOLD':
                     raise RuntimeError(f'it is {self.state} once re-armed, not holding')
         except Exception as exc:
@@ -697,6 +698,11 @@ class HeadLoop:
             self.placement = self._place()
         except Exception:
             self.placement = []  # A hint, not a condition: the head cycles where it is.
+        # Real-time where the robot user may (control.scheduling): beside the cameras at normal priority this thread
+        # was preempted 10 times in one 54 ms cycle and the head faulted (2026-12-14). It takes 3-6 ms of 40.
+        from robot_platform.control.scheduling import HEAD_LOOP_PRIORITY, prefer_realtime
+
+        self.placement = list(self.placement) + prefer_realtime(HEAD_LOOP_PRIORITY)
         head = self.head
         while not self._stopping and not head.fault:
             self._wake.clear()  # Before taking an action: one posted from here on wakes the wait below.
@@ -833,14 +839,14 @@ def land(
         if head.fault is not None:
             loop, refused = restart(head, loop, placement)
             if refused is None:
-                asked = False
+                asked, rearm_until = False, None
                 continue
-            if 'still stopping' not in refused:
-                return loop, refused
+            # Again for up to rearm_s: while the receiver still brakes the head, and after a re-arm whose first cycle
+            # came late on crowded CPUs (2026-12-14). One that cut the torque keeps refusing, and closes as it is.
             rearm_until = rearm_until or clock() + rearm_s
             if clock() >= rearm_until:
                 return loop, refused
-            sleep(0.1)
+            sleep(0.2)
             continue
         if head.state in LIMP or head.state is None:
             return loop, None

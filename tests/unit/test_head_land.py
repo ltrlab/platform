@@ -77,8 +77,9 @@ def test_a_faulted_head_is_rearmed_where_it_is_held_and_lowered_before_its_torqu
 def test_a_receiver_that_will_not_rearm_leaves_the_head_as_it_is_and_says_why():
     clock = Clock()
     head = Head(clock, fault='Head receiver fault: servo_error')
-    loop, unlanded = run(head, clock, restart=restarter(['the receiver cut the torque']))
+    loop, unlanded = run(head, clock, restart=restarter(['the receiver cut the torque'] * 1000), rearm_s=2.0)
     assert unlanded == 'the receiver cut the torque' and head.posted == [] and loop.name == 'first'
+    assert 2.0 <= clock() < 2.5  # Asked again for rearm_s first: a refusal may pass (a re-arm's late first cycle).
     still = 'Its receiver is still stopping the head: restart it again in a moment'
     head = Head(clock, fault='Head: late')  # Braking for longer than a re-arm waits.
     _, unlanded = run(head, clock, restart=restarter([still] * 1000), rearm_s=1.0)
@@ -103,3 +104,43 @@ def test_a_head_that_does_not_reach_its_rest_in_time_is_reported():
     head = Head(clock, state='TELEOP', stuck=True)
     _, unlanded = run(head, clock, restart=restarter([]), land_s=5.0)
     assert unlanded == 'it was still TELEOP after 5 s' and head.posted == ['shutdown']  # Asked once, not again.
+
+
+def test_a_rearm_whose_first_cycle_came_late_is_asked_again_and_the_head_lowered():
+    # 2026-12-14: the head's restart at close failed once ("GUI teleoperation cycle exceeded its deadline") and the
+    # head was closed where it was held, straight ahead: it fell. Asked again, it re-arms and goes down.
+    clock = Clock()
+    head = Head(clock, fault='Head receiver stopping: requested_stop')
+    late = 'GUI teleoperation cycle exceeded its deadline'
+    loop, unlanded = run(head, clock, restart=restarter([late, late]))
+    assert unlanded is None and head.restarts == 1 and head.posted == ['shutdown'] and head.state == 'DISABLED'
+
+
+def test_a_restart_times_its_first_cycle_from_after_the_rearm():
+    from types import SimpleNamespace
+
+    from robot_platform.helm.head_teleop import HeadTeleop
+
+    times, cycles = iter([10.0, 10.08, 10.09]), []
+
+    class Session:
+        lifecycle = SimpleNamespace(state='HOLD')
+        controller = SimpleNamespace(status={})
+
+        def recover(self):
+            return True  # A slow re-arm: the clock moves on 80 ms meanwhile.
+
+        def cycle(self, *, action, started_at, **options):
+            cycles.append((action, started_at))
+            return {'action': action}
+
+    head = object.__new__(HeadTeleop)
+    head.fault, head.session, head.receiver, head.restarts = (
+        'Head receiver stopping: requested_stop',
+        Session(),
+        object(),
+        0,
+    )
+    head.clock = lambda: next(times)
+    head.restart()
+    assert head.fault is None and cycles == [('disengage', 10.0)]  # Its deadline runs from after the re-arm.

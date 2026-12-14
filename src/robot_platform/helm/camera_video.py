@@ -1,8 +1,8 @@
 """Shared live-camera relay, independent of settings/motion and browser speed.
 
-On the robot the relay (camera_video_worker) runs there, over SSH. A simulation runs the same relay as a child of
-this process (local_relay), on the loopback endpoints its simulated cameras publish on (simulation.live_cameras),
-and never opens SSH."""
+A Helm reaching the robot from another computer runs the relay (camera_video_worker) there, over SSH. Helm on
+Minerva itself runs it as its own child (robot_relay), with no login, and a simulation runs the same relay as a child
+of this process (local_relay), on the loopback endpoints its simulated cameras publish on (simulation.live_cameras)."""
 
 from collections import deque
 import io
@@ -151,6 +151,17 @@ def local_relay(roles, head_pose, *, python=sys.executable):
 
     open_relay.command = command
     return open_relay
+
+
+def robot_relay(*, python=None):
+    """CameraVideo's `open_relay` for Helm on Minerva itself: the relay run as a child of Helm on the robot's own
+    cameras and head pose feed (camera_video_worker.ROLES, HEAD_POSE), not over SSH to this same computer. A browser
+    or headset opening the live view logged in over loopback SSH, and that login's processes on a crowded computer
+    stalled the head's cycles until the head faulted mid-recording (2026-12-14); a logout has stalled the arms'
+    receiver before (helm.calibration.run_helper). The relay keeps itself off the control CPUs."""
+    from .camera_video_worker import HEAD_POSE
+
+    return local_relay(ROLES, HEAD_POSE, python=python or sys.executable)
 
 
 class CameraVideo:
@@ -378,7 +389,7 @@ class CameraVideo:
                 client = channel = sender = None
                 connection_stop = threading.Event()
                 try:
-                    if self.open_relay is not None:  # A simulation's relay, a child of this process: no SSH.
+                    if self.open_relay is not None:  # A relay this process runs itself (robot_relay, local_relay).
                         stdin, channel = self.open_relay()
                     else:
                         from robot_platform.ops.ssh import connect, open_command

@@ -51,6 +51,8 @@ PROC = Path('/proc')
 # SCHED_FIFO priorities, below the limit ops.realtime installs (50): the arms' receiver ticks every 2.5 ms and
 # stops the arms when a tick is 10 ms late; the loop sends it a command every 10 ms.
 RECEIVER_PRIORITY, LOOP_PRIORITY = 40, 30
+# The head's 40 ms cycles (helm.head_teleop.HeadLoop), on the background CPUs beside the cameras: below the arms'.
+HEAD_LOOP_PRIORITY = 20
 
 
 def _split(path):

@@ -296,11 +296,16 @@ def main(argv=None):
         if not args.sim:
             from robot_platform.ops.check import DEFAULT_TELEOP
             from .check import CheckWorkspace
-            from .camera_video import CameraVideo
+            from .camera_video import CameraVideo, robot_relay
             from .cameras import CameraSettings
 
             cameras = CameraSettings(session.profile_path, address=lambda: session.address)
-            camera_video = CameraVideo(session.profile_path, address=lambda: session.address)
+            # On Minerva itself the relay is Helm's child, not an SSH login to this same computer (robot_relay).
+            camera_video = CameraVideo(
+                session.profile_path,
+                address=lambda: session.address,
+                open_relay=robot_relay() if args.on_robot else None,
+            )
             check = CheckWorkspace(
                 profile=session.profile_path,
                 teleop=args.teleop or DEFAULT_TELEOP,

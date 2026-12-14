@@ -1119,3 +1119,20 @@ def test_the_actual_relay_stamps_the_heads_depth_with_its_pose_while_a_session_r
         camera.close(0)
         feed.close(0)
         context.term()
+
+
+def test_helm_on_minerva_runs_the_relay_as_its_own_child_on_the_robots_cameras():
+    # A browser opening the live view on Minerva logged in over loopback SSH, and the login stalled the head until it
+    # faulted mid-recording (2026-12-14): Helm on the robot runs the relay itself, as a simulation does.
+    import json as _json
+    import sys as _sys
+
+    from robot_platform.helm.camera_video import robot_relay
+    from robot_platform.helm.camera_video_worker import HEAD_POSE, ROLES
+
+    command = robot_relay().command
+    assert command[0] == _sys.executable and command[1:3] == ['-I', '-u']
+    assert command[3].endswith('camera_video_worker.py')
+    roles = _json.loads(command[command.index('--roles') + 1])
+    assert roles == {role: [port, identity] for role, (port, identity) in ROLES.items()}
+    assert command[command.index('--head-pose') + 1] == HEAD_POSE == 'tcp://127.0.0.1:5596'
