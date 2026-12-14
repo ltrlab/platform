@@ -1196,23 +1196,3 @@ def test_other_downsample_ratios_keep_box_without_integer_round_up(shape, target
     assert provenance['head']['image_transform']['operation'] == 'resize'
     assert provenance['head']['image_transform']['algorithm'] == 'Pillow.BOX'
     assert 'factor' not in provenance['head']['image_transform']
-
-
-def test_the_capture_thread_runs_real_time_where_the_robot_user_may(tmp_path, monkeypatch):
-    # One late admission at normal priority let a receiver sample expire and failed an episode (2026-12-14).
-    import threading
-
-    from robot_platform.control import scheduling
-
-    asked = []
-    monkeypatch.setattr(
-        scheduling, 'prefer_realtime', lambda priority, pid=None: asked.append((priority, threading.get_ident())) or []
-    )
-
-    def fail():
-        raise RuntimeError('no sockets in this test')
-
-    capture = LiveTaskCapture(tmp_path, NAMES, config(), writer_factory=Writer, context_factory=fail)
-    capture._thread.join(timeout=1.0)
-    assert asked == [(scheduling.CAPTURE_PRIORITY, capture._thread.ident)]  # Its own thread, before anything else.
-    capture.close()

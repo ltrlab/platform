@@ -612,12 +612,6 @@ class LiveTaskCapture:
     def _run(self):
         import zmq
 
-        from robot_platform.control.scheduling import CAPTURE_PRIORITY, prefer_realtime
-
-        # This thread real-time where the robot user may (control.scheduling): at normal priority beside the cameras
-        # and Helm, one late admission let its receiver sample expire and failed an episode in 7 minutes
-        # (2026-12-14). It decodes every camera frame (~half a core), so it stays below the head and the arms.
-        self.realtime = prefer_realtime(CAPTURE_PRIORITY)
         context = None
         sockets, writer = {}, None
         last_sources = None
