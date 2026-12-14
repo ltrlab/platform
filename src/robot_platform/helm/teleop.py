@@ -31,7 +31,7 @@ from types import SimpleNamespace
 from robot_platform.control.guarded_config import CONTROL_LAW, arm_subset, derive_receiver, fit_motor_ranges, to_cad
 from robot_platform.control.joint_calibration import save_json
 from robot_platform.control.live_receiver import fault_detail
-from robot_platform.control.scheduling import prefer_responsive
+from robot_platform.control.scheduling import RECEIVER_PRIORITY, prefer_realtime, prefer_responsive
 from robot_platform.control.plain_data import plain_copy
 from .camera_watch import CameraWatch
 from .limits import utc_now
@@ -565,7 +565,9 @@ class TeleopCore:
         from robot_platform.simulation.control_harness import NativeControlHarness
 
         harness = NativeControlHarness(config, initial)
-        self.scheduling['receiver'] = prefer_responsive(harness.process.pid)
+        self.scheduling['receiver'] = prefer_responsive(harness.process.pid) + prefer_realtime(
+            RECEIVER_PRIORITY, harness.process.pid
+        )
         harness.step(0)
         harness.timeout_s = 0.035
         return harness
@@ -654,7 +656,9 @@ class TeleopCore:
             # A replay's, as recorded (_take_recorded_scene); a policy's own; else posed where they are told.
             grippers=self.simulation.get('grippers'),
         )
-        self.scheduling['receiver'] = prefer_responsive(receiver.harness.process.pid)
+        self.scheduling['receiver'] = prefer_responsive(receiver.harness.process.pid) + prefer_realtime(
+            RECEIVER_PRIORITY, receiver.harness.process.pid
+        )
         return receiver
 
     def _open_receiver(self, config, device, reference):

@@ -26,6 +26,15 @@ ticks started up to 15 ms late, and one late tick stopped the head mid-session
 need the robot user's services to hold an RLIMIT_RTPRIO, which Minerva's
 systemd-user PAM session drops; on a CPU of its own, under a load filling the
 background CPUs, the receiver missed no deadline in 30 s.
+
+At normal priority the arms' receiver still stalled on its own control CPUs:
+13.4 ms between two of its 2.5 ms ticks, past its 10 ms lateness bound, ended a
+session with the arms raised, and the same stall a moment later, while they were
+being lowered, made it stop them where they were (2026-12-14). prefer_realtime
+runs the arms' receiver (RECEIVER_PRIORITY) and the loop's own thread
+(LOOP_PRIORITY) SCHED_FIFO where the robot user may (ops.realtime installs the
+limit through PAM, which the systemd-user session honours); without the limit
+nothing changes.
 """
 
 import json
@@ -39,6 +48,9 @@ PROCESS_POWER_THROTTLING = 4  # PROCESS_INFORMATION_CLASS.ProcessPowerThrottling
 THROTTLE_EXECUTION_SPEED, THROTTLE_IGNORE_TIMER_RESOLUTION = 0x1, 0x4
 PARTITION = '/etc/minerva/cpu-partition.json'
 PROC = Path('/proc')
+# SCHED_FIFO priorities, below the limit ops.realtime installs (50): the arms' receiver ticks every 2.5 ms and
+# stops the arms when a tick is 10 ms late; the loop sends it a command every 10 ms.
+RECEIVER_PRIORITY, LOOP_PRIORITY = 40, 30
 
 
 def _split(path):
@@ -132,6 +144,49 @@ def prefer_head(pid):
     if head is None:
         return ['background_cpus'] if pin_threads(partition[1], pid) else []
     return ['head_cpus'] if pin_threads(head, pid) else []
+
+
+def realtime_limit(pid=None):
+    """The highest SCHED_FIFO priority process `pid` (this one by default) may take: its RLIMIT_RTPRIO; 0 off Linux
+    or where it cannot be read."""
+    if not sys.platform.startswith('linux'):
+        return 0
+    try:
+        if pid is None or pid == os.getpid():
+            import resource
+
+            soft = resource.getrlimit(resource.RLIMIT_RTPRIO)[0]
+            return 99 if soft == resource.RLIM_INFINITY else int(soft)
+        for line in (PROC / str(pid) / 'limits').read_text().splitlines():
+            if line.startswith('Max realtime priority'):
+                soft = line.split()[3]
+                return 99 if soft == 'unlimited' else int(soft)
+    except (OSError, ValueError, ImportError, AttributeError):
+        pass
+    return 0
+
+
+def prefer_realtime(priority, pid=None):
+    """SCHED_FIFO at `priority`, at most the limit (realtime_limit): every thread of process `pid`, or with pid None
+    the calling thread alone, whose later threads and child processes start at normal priority again
+    (SCHED_RESET_ON_FORK): only the loop's own thread, never its views' sender or recorder. Returns the hints that
+    took: [] without the limit, off Linux, or where the system refused."""
+    level = min(priority, realtime_limit(pid))
+    if level < 1:
+        return []
+    try:
+        param = os.sched_param(level)
+        if pid is None:
+            os.sched_setscheduler(0, os.SCHED_FIFO | os.SCHED_RESET_ON_FORK, param)  # 0: the calling thread.
+        else:
+            for task in (PROC / str(pid) / 'task').iterdir():
+                try:
+                    os.sched_setscheduler(int(task.name), os.SCHED_FIFO, param)
+                except ProcessLookupError:
+                    continue  # That thread has ended.
+    except (OSError, ValueError, AttributeError):
+        return []
+    return [f'fifo_{level}']
 
 
 def thread_placement(pid):

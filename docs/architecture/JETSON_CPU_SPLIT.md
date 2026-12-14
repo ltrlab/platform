@@ -152,6 +152,33 @@ release, which the deploy, running as the robot's user, could then not prune. Af
 camera's threads on the background CPUs and the partition in place, and a Start, Idle, Enable hold reports
 `scheduling.loop == ["control_cpus"]`.
 
+## Real-time receiver and loop
+
+At normal priority the arms' receiver still stalled on its own control CPUs. On 2026-12-14 one of its 2.5 ms ticks came
+13.4 ms after the one before, past its 10 ms lateness bound, during an agent session with the arms raised. The loop's
+cycle that waited on it took 17.6 ms, the command expired and the receiver braked the arms. 0.1 s later, while Helm was
+lowering them, an SSH logout from a PC (the agent's driver closing its connection after the fault) stalled the receiver
+again and it stopped itself (`emergency_stop`, torque off): the arms dropped from the ready pose. The same session had
+earlier stalls of 6-8 ms with no login, logout or deep idle around them (c7 stays disabled on CPUs 4-5).
+
+`control.scheduling.prefer_realtime` runs the arms' receiver (every thread, `RECEIVER_PRIORITY` 40) and the loop's own
+thread (`LOOP_PRIORITY` 30) SCHED_FIFO where the robot user may; the loop's later threads and children start at normal
+priority again (`SCHED_RESET_ON_FORK`). Without the limit nothing changes. `ops.realtime` installs the limit where a
+session takes it from: PAM's limits.d. Helm starts each session's loop through its own loopback SSH login, which PAM
+gives the limit, and the receiver is the loop's child, so the next session started holds it and nothing restarts. Run
+once on the Jetson, with no session running:
+
+```bash
+cd ~/minerva/current/src && sudo python3 -B -m robot_platform.ops.realtime install
+python3 -B -m robot_platform.ops.realtime status     # no sudo; during a session it shows the loop's limit
+```
+
+A session's `scheduling.json` evidence (and the receiver's `thread_placement`) then shows `SCHED_FIFO` threads.
+
+Work started over SSH during a session still logs in and out, and a logout can stall the receiver (above, and a still's
+logout on 2026-10-31): anything driving or watching the robot keeps one connection open for the whole session and
+closes it only once the session has stopped.
+
 ## Remaining uncertainty
 
 - The 15 ms stall seen with the cameras paused is not explained by camera load; the partitioned hold had none, but
@@ -159,5 +186,6 @@ camera's threads on the background CPUs and the partition in place, and a Start,
 - The arms' receiver still missed 7 deadlines (3.5 ms late at most) in the partitioned holds, because it shares two
   cores with the loop's Python process. Real-time priority for it was not tried for the arms.
 - Live task capture runs on the background CPUs with this change, but has not been run that way on the robot.
-- The wrist nodes' `passthrough_mjpg` option would cut their decode and re-encode load; it is not used.
+- The wrist nodes now use `passthrough_mjpg` (2026-12-14): ~3 % of a core each instead of ~43 %.
+- The cause of the 6-13 ms receiver stalls with no login nearby is not known; real-time priority is the measure.
 - Tests: `tests/unit/test_cpu_partition.py` and `tests/unit/test_cpu_partition_install.py` are in the gate.

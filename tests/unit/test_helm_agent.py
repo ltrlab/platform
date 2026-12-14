@@ -462,3 +462,14 @@ def test_a_refused_recording_says_why_and_a_stopped_session_is_no_agent_session(
     assert view['recording']['last_command']['error'] == 'Capture cameras are not fresh'
     assert teleop.sent == [{'op': 'setup'}] * asked_before  # Record warmed the planner first; then nothing more:
     # no setup is asked of a session that is not running.
+
+
+def test_a_faulted_session_still_answers_status_with_its_fault_and_what_comes_next(tmp_path):
+    fault = 'Receiver stopping: command_expired'
+    teleop = FakeTeleop({'phase': 'running', 'state': 'FAULT', 'fault': fault, 'agent': {'following': False}})
+    desk = AgentDesk(tmp_path / 'token')
+    desk.bind(teleop=teleop, simulation=False)
+    status, failed = asyncio.run(desk.call('status', {}))
+    view = json.loads(status[0]['text'])
+    assert not failed and view['session']['fault'] == fault and view['agent_session'] is False
+    assert 'stop_session' in view['next'] and teleop.sent == []  # No planner setup asked of a faulted session.
