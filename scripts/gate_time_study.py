@@ -4,6 +4,9 @@
     python scripts/gate_time_study.py RUN [RUN...]     runs by folder name or path; with two or more, also the files
                                                        whose time changed most from the first to the last
     python scripts/gate_time_study.py --json RUN       the same as JSON
+    python scripts/gate_time_study.py --durations RUN  write tests/gate_durations.json from RUN: each unit of the
+                                                       parallel phase's work and its seconds, for tests/conftest.py
+                                                       to hand the heaviest out first
 
 Stages come from the run's start (its folder name), pytest's start (tests.xml), the serial phase's length
 (tests-serial.xml, after the parallel phase) and the report's write; tests and files from both reports. With the
@@ -23,6 +26,8 @@ import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNS = ROOT / 'build' / 'dev-check'
+CONFTEST = ROOT / 'tests' / 'conftest.py'  # Its unit_of says what xdist hands out as one unit of work.
+DURATIONS = ROOT / 'tests' / 'gate_durations.json'  # What --durations writes and tests/conftest.py reads.
 
 
 def module_path(classname):
@@ -73,6 +78,22 @@ def study(folder):
     }
 
 
+def durations(folder):
+    """{unit: seconds} of one run's parallel phase (tests.xml): a test file, or one test of a file conftest splits
+    across the workers (its SPLIT), as xdist hands them out. The serial phase is left out: its tests do not run in the
+    parallel phase, and their seconds would make their files look heavier there than they are."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location('gate_conftest', CONFTEST)
+    conftest = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(conftest)
+    units = defaultdict(float)
+    for case in suite_of(Path(folder) / 'tests.xml').iter('testcase'):
+        path = module_path(case.get('classname'))
+        units[conftest.unit_of(f'{path}::{case.get("name")}')] += float(case.get('time') or 0.0)
+    return {unit: round(seconds, 2) for unit, seconds in sorted(units.items(), key=lambda item: -item[1])}
+
+
 def changes(first, last, count=10):
     """The files whose time changed most between two studies: (change, first, last, file)."""
     names = set(first['files_s']) | set(last['files_s'])
@@ -101,6 +122,9 @@ def main(argv=None):
     )
     parser.add_argument('runs', nargs='*', help='run folders (names under build/dev-check, or paths)')
     parser.add_argument('--json', action='store_true', help='print the studies as JSON')
+    parser.add_argument(
+        '--durations', action='store_true', help='write tests/gate_durations.json from the run (one run only)'
+    )
     args = parser.parse_args(argv)
     folders = [resolve(run) for run in args.runs]
     if not folders:
@@ -108,6 +132,18 @@ def main(argv=None):
         if not finished:
             parser.error(f'No finished gate run under {RUNS}')
         folders = finished[-1:]
+    if args.durations:
+        if len(folders) != 1:
+            parser.error('--durations takes one run')
+        folder = folders[0]
+        report = json.loads((folder / 'report.json').read_text(encoding='utf-8'))
+        if report.get('passed') is not True:
+            parser.error(f'{folder.name} did not pass: take the durations from a passing run')
+        units = durations(folder)
+        table = {'source': folder.name, 'units': units}
+        DURATIONS.write_text(json.dumps(table, indent=1) + '\n', encoding='utf-8')
+        print(f'{DURATIONS.name}: {len(units)} units, {sum(units.values()):.0f} s, from {folder.name}')
+        return 0
     studies = [study(folder) for folder in folders]
     if args.json:
         print(json.dumps(studies if len(studies) > 1 else studies[0], indent=1))
