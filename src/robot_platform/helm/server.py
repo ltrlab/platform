@@ -14,6 +14,7 @@ Teleop, the servo sweep and Minerva Check exclude each other.
 
 import asyncio
 import contextvars
+import json
 from pathlib import Path
 import secrets
 import socket
@@ -118,8 +119,12 @@ def task_visual_label(capabilities):
 
 # The logged-in session of the request being handled (helm.access), for the state it answers with.
 CURRENT_SESSION = contextvars.ContextVar('helm_session', default=None)
+# The paired device (helm.pairing) the request being handled came from, or None for a person's login.
+CURRENT_PAIRED = contextvars.ContextVar('helm_paired', default=None)
 # The remote headset's WebRTC offer needs a login, not control, as its socket does: the session the device in control
 # engages decides whether the head moves.
+PAIR = '/api/helm/pair'  # A one-time code for a token (helm.pairing): open, the code its own check.
+LOOPBACK_ADDRESSES = ('127.0.0.1', '::1')
 OPEN_POSTS = ('/api/helm/logout', '/api/helm/control/claim', '/api/helm/control/release', '/api/helm/xr/remote')
 
 # A camera viewer on a slow link (a tablet on Minerva's Wi-Fi) gets fewer, fresh frames, not a closed stream or old
@@ -302,25 +307,54 @@ def create_app(
         local_only=access is None,
         mesh_store=mesh_store,
     )
+    pairing = None
     if access is not None:
         from .access import COOKIE, stop_request
+        from .pairing import Pairing, bearer, default_path
+
+        # Computers that reach Helm on their own (the Kitchen): a one-time code, then a token each (helm.pairing).
+        pairing = Pairing(default_path(access.path))
 
         @web.middleware
         async def gate(request, handler):
-            """Logged-in devices only; changes only from the device in control, except stopping."""
+            """Logged-in devices only, or paired ones; changes only from the device in control, except stopping."""
             path = request.path
             if path == '/mcp' and agent is not None:
                 return await handler(request)  # The agent's own token and loopback (helm.agent), not a login.
-            if path in ('/login', '/api/helm/login') or (
+            if path in ('/login', '/api/helm/login', PAIR) or (
                 request.method == 'GET' and path in LOGIN_FILES | {ROBOT_PLATE}
             ):
                 return await handler(request)
-            session_token = request.cookies.get(COOKIE)
-            if access.session(session_token) is None:
-                if request.method == 'GET' and not path.startswith('/api/'):
-                    remote = '?remote' if 'remote' in request.query else ''  # Back to the page as it was opened.
-                    raise web.HTTPFound(f'/login?next=/xr{remote}' if path == '/xr' else '/login')
-                return web.json_response({'error': 'Log in to Helm first', 'login': True}, status=401)
+            access.drop_unpaired(pairing.device_ids())  # Unpaired since its last request: it has no session left.
+            CURRENT_PAIRED.set(None)
+            paired_token = bearer(request.headers)
+            if paired_token is not None:
+                device = pairing.device(paired_token)
+                if device is None:
+                    return web.json_response(
+                        {
+                            'error': 'This device is not paired with Helm, or was unpaired: pair it with a new code',
+                            'paired': False,
+                        },
+                        status=401,
+                    )
+                CURRENT_PAIRED.set(device)
+                if device['scope'] != 'operate':
+                    if request.method not in ('GET', 'HEAD'):
+                        return web.json_response(
+                            {'error': f'{device["name"]} is paired to watch: it changes nothing', 'view_only': True},
+                            status=403,
+                        )
+                    CURRENT_SESSION.set(None)
+                    return await handler(request)
+                session_token = access.paired_session(device, address=request.remote)
+            else:
+                session_token = request.cookies.get(COOKIE)
+                if access.session(session_token) is None:
+                    if request.method == 'GET' and not path.startswith('/api/'):
+                        remote = '?remote' if 'remote' in request.query else ''  # Back to the page as it was opened.
+                        raise web.HTTPFound(f'/login?next=/xr{remote}' if path == '/xr' else '/login')
+                    return web.json_response({'error': 'Log in to Helm first', 'login': True}, status=401)
             CURRENT_SESSION.set(session_token)
             if request.method == 'POST' and path not in OPEN_POSTS and not access.in_control(session_token):
                 payload = None
@@ -428,6 +462,7 @@ def create_app(
             state['telemetry'] = display.telemetry(state['telemetry'])
         state['action_token'] = token
         state['access'] = access.view(CURRENT_SESSION.get()) if access is not None else {'enabled': False}
+        state['pairing'] = pairing.snapshot() if pairing is not None else None
         state['bridge'] = bridge.snapshot() if bridge is not None else None
         state['network'] = None
         if network is not None:  # With the headset's links on the network and the access point.
@@ -494,6 +529,61 @@ def create_app(
         response = web.json_response({'ok': True})
         response.del_cookie(COOKIE, path='/')
         return response
+
+    async def pair(request):
+        """A computer trades a one-time code for a token of its own (helm.pairing). Before any login: the code is the
+        check. Over HTTPS only, or on loopback, so the token is never sent in the clear."""
+        from .pairing import PairingError
+
+        if not request.secure and request.remote not in LOOPBACK_ADDRESSES:
+            return web.json_response({'error': 'Pair with Helm over HTTPS only'}, status=403)
+        try:
+            payload = await request.json()
+        except Exception:  # noqa: BLE001 - not JSON
+            payload = None
+        if not isinstance(payload, dict) or not isinstance(payload.get('code'), str) or len(payload['code']) > 64:
+            raise ValueError('Pairing is {"code": "XXXX-XXXX", "device": "what this computer is"}')
+        try:
+            paired_token, device = await off_loop(
+                lambda: pairing.pair(payload['code'], device=payload.get('device'), address=request.remote)
+            )
+        except PairingError as exc:
+            return web.json_response({'error': str(exc)}, status=403)
+        print(f'Helm: paired {device["name"]} ({device["scope"]}) from {request.remote}', flush=True)
+        return web.json_response({'token': paired_token, 'device': device})
+
+    def person_only(what):
+        if CURRENT_PAIRED.get() is not None:
+            raise web.HTTPForbidden(
+                text=json.dumps({'error': f'Only a person logged in to Helm {what}'}), content_type='application/json'
+            )
+
+    async def pairing_code(request):
+        """A one-time code to pair a computer (helm.pairing), shown once to the person who made it."""
+        payload = await body(request)
+        person_only('makes a pairing code')
+        made_by = access.view(CURRENT_SESSION.get())['device'] or 'a person'
+        code, expires_at = await off_loop(
+            lambda: pairing.make_code(payload.get('name'), payload.get('scope', 'watch'), made_by=made_by)
+        )
+        return web.json_response(
+            {
+                'code': code,
+                'expires_in_s': round(expires_at - time.time()),
+                'pairing': pairing.snapshot(),
+            }
+        )
+
+    async def pairing_unpair(request):
+        """Unpair a computer: its token stops working at once. Any logged-in device may, as with stopping."""
+        payload = await body(request)
+        person_only('unpairs a device')
+        device = str(payload.get('id') or '')
+        if not await off_loop(lambda: pairing.unpair(device)):
+            raise ValueError(f'No paired device {device}')
+        access.drop_unpaired(pairing.device_ids())
+        print(f'Helm: unpaired {device}', flush=True)
+        return state_response()
 
     async def control_claim(request):
         """This device takes control of Helm (from whichever had it)."""
@@ -1787,6 +1877,9 @@ def create_app(
         app.router.add_post('/api/helm/logout', logout)
         app.router.add_post('/api/helm/control/claim', control_claim)
         app.router.add_post('/api/helm/control/release', control_release)
+        app.router.add_post(PAIR, pair)
+        app.router.add_post('/api/helm/pairing/code', pairing_code)
+        app.router.add_post('/api/helm/pairing/unpair', pairing_unpair)
     app.router.add_post('/api/helm/connect', connect)
     app.router.add_post('/api/helm/disconnect', disconnect)
     app.router.add_post('/api/helm/connection', connection)

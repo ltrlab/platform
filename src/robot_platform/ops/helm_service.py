@@ -22,6 +22,10 @@ Once, by the user (root): the unit keeps running when nobody is logged in only w
     sudo loginctl enable-linger ltr
 and Helm's password is the operator's to choose (it asks for it):
     cd ~/minerva/current && PYTHONPATH=src python3 -m robot_platform.helm.access set-password ~/minerva/helm/access.json
+A computer that reaches Helm on its own (the Kitchen) is paired by a one-time code, never given that password: make one
+in Helm's Settings → Paired devices, or here (helm.pairing; `list` and `unpair NAME` as well):
+    cd ~/minerva/current && PYTHONPATH=src python3 -m robot_platform.helm.pairing code ~/minerva/helm/pairing.json \
+        --name kitchen --scope watch
 
 Layout:
     ~/minerva/helm/deps/<lock>/   Helm's dependencies for a release's requirements/helm-robot.lock, installed from the
@@ -31,6 +35,8 @@ Layout:
                                   from the operator PC, to 127.0.0.1
     ~/minerva/helm/tls/           the HTTPS certificate and key
     ~/minerva/helm/access.json    the login password's scrypt hash (helm.access)
+    ~/minerva/helm/pairing.json   paired devices, each by its token's SHA-256, and the one-time codes waiting
+                                  (helm.pairing)
     ~/minerva/helm/operator/      the joint limits, servo calibration and leader ranges the operator saves
                                   (helm.operator_files)
     ~/minerva/helm/runs/          Helm's sessions and evidence

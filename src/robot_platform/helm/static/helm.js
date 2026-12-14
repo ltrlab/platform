@@ -569,6 +569,7 @@ function renderAccess(state) {
     bridgePill.title = bridge.title;
   }
   renderNetwork(state.network);
+  renderPairing(state.pairing);
   const access = state.access || {},
     pill = $('access-pill'),
     claim = $('access-claim');
@@ -633,6 +634,72 @@ $('network-ap').onclick = () => {
   if (!view.apConfirm || !window.confirm(view.apConfirm)) return;
   say(view.apOn ? 'Switching the access point off…' : 'Switching the access point on…');
   act('/api/helm/network/ap', { on: !view.apOn }, view.apOn ? 'Access point off.' : 'Access point on.');
+};
+
+// Settings → Paired devices (helm/pairing.py): computers like the Kitchen, each with a token of its own, paired by a
+// one-time code made here and typed there. The code is shown once, here, and never again.
+function pairingAge(seconds) {
+  if (seconds == null) return 'not seen since Helm started';
+  if (seconds < 90) return `seen ${Math.round(seconds)} s ago`;
+  return `seen ${Math.round(seconds / 60)} min ago`;
+}
+let pairingShown = null; // The name the code on screen pairs, until it is used or runs out.
+function renderPairing(pairing) {
+  $('pairing-make').disabled = !pairing;
+  if (!pairing) {
+    $('pairing-devices').replaceChildren();
+    $('pairing-status').textContent = 'Helm runs on this PC: only Helm on Minerva pairs devices.';
+    return;
+  }
+  const rows = (pairing.devices || []).map((device) => {
+    const item = document.createElement('li');
+    const words = document.createElement('span');
+    words.textContent =
+      `${device.name}: ${device.scope === 'operate' ? 'operate' : 'watch'}, paired ${device.paired_at || ''}` +
+      `${device.paired_from ? ` from ${device.paired_from}` : ''}, ${pairingAge(device.last_seen_s)}`;
+    const unpair = document.createElement('button');
+    unpair.type = 'button';
+    unpair.textContent = 'Unpair';
+    unpair.onclick = () => {
+      if (!window.confirm(`Unpair ${device.name}? Its token stops working at once; it needs a new code to pair again.`))
+        return;
+      act('/api/helm/pairing/unpair', { id: device.id }, `Unpaired ${device.name}.`);
+    };
+    item.append(words, unpair);
+    return item;
+  });
+  for (const code of pairing.codes || []) {
+    const item = document.createElement('li');
+    item.dataset.tone = 'muted';
+    item.textContent = `A code for ${code.name} (${code.scope}) is waiting: ${Math.max(0, Math.ceil(code.expires_in_s / 60))} min left.`;
+    rows.push(item);
+  }
+  $('pairing-devices').replaceChildren(...rows);
+  if (pairingShown && !(pairing.codes || []).some((code) => code.name === pairingShown)) {
+    // The code shown here was used, or ran out: it is no longer worth showing.
+    const paired = (pairing.devices || []).some((device) => device.name === pairingShown);
+    $('pairing-code').hidden = true;
+    $('pairing-status').textContent = paired ? `${pairingShown} is paired.` : 'The code ran out unused.';
+    pairingShown = null;
+  }
+  if (!rows.length && !pairingShown && !$('pairing-status').textContent)
+    $('pairing-status').textContent = 'No paired devices.';
+}
+$('pairing-make').onclick = async () => {
+  const name = $('pairing-name').value.trim(),
+    scope = $('pairing-scope').value;
+  if (!name) return say('Name the device the code pairs, like kitchen.', 'bad');
+  try {
+    const made = await request('/api/helm/pairing/code', { name, scope });
+    const shown = $('pairing-code');
+    shown.hidden = false;
+    shown.textContent = `${made.code}  pairs ${name} to ${scope}, once, for ${Math.round(made.expires_in_s / 60)} minutes.`;
+    $('pairing-status').textContent = 'Type it into that computer now. It is not shown again.';
+    pairingShown = name.split(/\s+/).join(' ').slice(0, 40);
+    renderPairing(made.pairing);
+  } catch (error) {
+    say(error.message, 'bad');
+  }
 };
 
 function renderUps(ups) {

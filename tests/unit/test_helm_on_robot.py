@@ -673,3 +673,81 @@ def test_teleop_on_the_robot_binds_its_link_where_the_bridge_reached_minerva(tmp
         assert 'leader link runs over Wi-Fi' in session.snapshot()['message']  # Allowed, and said.
     finally:
         session.stop()
+
+
+def test_a_paired_device_watches_or_operates_with_its_own_token_and_never_the_password(tmp_path):
+    """The Kitchen's way in (helm.pairing): a person in control makes a one-time code, the computer trades it for a
+    token, and that token reads (watch) or is a device like a browser (operate). Unpairing ends it at once, control
+    and all, and a device not in control may unpair, as it may stop."""
+    import aiohttp
+    from aiohttp.test_utils import TestClient, TestServer
+
+    save_password(tmp_path / 'access.json', 'minerva-helm')
+    session = HelmSession(PROFILE, runs=tmp_path / 'runs', limits=tmp_path / 'limits.json', on_robot=True)
+
+    async def scenario(client):
+        password = {'password': 'minerva-helm', 'device': 'Tablet'}  # ltr-code: allow password-assignment (a test's)
+        await client.post('/api/helm/login', json=password)
+        state = await (await client.get('/api/helm/state')).json()
+        assert state['pairing'] == {'devices': [], 'codes': []}
+        headers = {'X-Helm-Token': state['action_token']}
+        refused = await client.post('/api/helm/pairing/code', json={'name': 'kitchen'}, headers=headers)
+        assert refused.status == 403  # Making a code is a change: it needs control.
+        await client.post('/api/helm/control/claim', json={}, headers=headers)
+        made = await (await client.post('/api/helm/pairing/code', json={'name': 'kitchen'}, headers=headers)).json()
+        assert made['pairing']['codes'][0]['name'] == 'kitchen' and made['expires_in_s'] > 590
+
+        # The computer: no cookies, no login. The code is the check, and wrong codes are refused.
+        async with aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar()) as computer:
+
+            def call(method, path, **options):
+                return computer.request(method, client.make_url(path), **options)
+
+            wrong = await call('POST', '/api/helm/pair', json={'code': '0000-0000', 'device': 'Kitchen'})
+            assert wrong.status == 403
+            await asyncio.sleep(1.1)  # The wait after one wrong code.
+            paired = await call('POST', '/api/helm/pair', json={'code': made['code'], 'device': 'Kitchen'})
+            assert paired.status == 200
+            watch = {'Authorization': f'Bearer {(await paired.json())["token"]}'}
+            read = await call('GET', '/api/helm/state', headers=watch)
+            assert read.status == 200 and (await read.json())['access']['device'] is None
+            token = (await read.json())['action_token']
+            for path, payload in (('/api/helm/control/claim', {}), ('/api/helm/teleop/key', {'key': 'H'})):
+                changed = await call('POST', path, json=payload, headers={**watch, 'X-Helm-Token': token})
+                assert changed.status == 403 and (await changed.json())['view_only'] is True
+            unknown = await call('GET', '/api/helm/state', headers={'Authorization': 'Bearer nope'})
+            assert unknown.status == 401 and (await unknown.json())['paired'] is False
+
+            # One paired to operate is a device like the tablet: it takes control, and may not make codes.
+            again = {'name': 'kitchen-2', 'scope': 'operate'}
+            code = (await (await client.post('/api/helm/pairing/code', json=again, headers=headers)).json())['code']
+            second = await (await call('POST', '/api/helm/pair', json={'code': code})).json()
+            operate = {'Authorization': f'Bearer {second["token"]}', 'X-Helm-Token': token}
+            claimed = await (await call('POST', '/api/helm/control/claim', json={}, headers=operate)).json()
+            assert claimed['access']['device'] == 'kitchen-2' and claimed['access']['in_control'] is True
+            made_by_it = await call('POST', '/api/helm/pairing/code', json={'name': 'x'}, headers=operate)
+            assert made_by_it.status == 403
+            # The tablet, no longer in control, unpairs it: its control and its token end at once.
+            listed = (await (await client.get('/api/helm/state')).json())['pairing']['devices']
+            ident = next(each['id'] for each in listed if each['name'] == 'kitchen-2')
+            gone = await client.post('/api/helm/pairing/unpair', json={'id': ident}, headers=headers)
+            assert gone.status == 200 and (await gone.json())['access']['holder'] is None
+            assert (await call('GET', '/api/helm/state', headers=operate)).status == 401
+            assert (await call('GET', '/api/helm/state', headers=watch)).status == 200  # The other stays paired.
+
+    async def run():
+        app = create_app(
+            session,
+            Link(),
+            teleop=Teleop(),
+            token='secret',
+            access=Access(tmp_path / 'access.json'),
+            simulation_only=False,
+        )
+        async with TestClient(TestServer(app)) as client:
+            await scenario(client)
+
+    try:
+        asyncio.run(run())
+    finally:
+        session.close()

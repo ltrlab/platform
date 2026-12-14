@@ -3619,3 +3619,32 @@ body:is(
 .arm-return[hidden] {
   display: none;
 }
+
+/* Settings → Paired devices (helm.js renderPairing). */
+.pairing-devices {
+  display: grid;
+  gap: 6px;
+  margin: 10px 0;
+  padding: 0;
+  list-style: none;
+}
+.pairing-devices li {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+}
+.pairing-devices li[data-tone='muted'] {
+  color: var(--muted);
+}
+.pairing-make {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: end;
+}
+.pairing-code {
+  font-family: var(--mono, monospace);
+  font-size: 1.4rem;
+  letter-spacing: 0.08em;
+}
