@@ -407,3 +407,19 @@ def test_fault_detail_leads_with_the_receivers_own_account():
     }
     detail = fault_detail(result, {'joints': []}, {'left_arm_j3': 'Left J3'})
     assert detail == 'Left J3 0.0512 rad from its command, over its 0.0462 rad bound'
+
+
+def test_once_up_the_receiver_runs_real_time_on_every_thread(tmp_path, monkeypatch):
+    from robot_platform.control import scheduling
+
+    asked = []
+    monkeypatch.setattr(
+        scheduling, 'prefer_realtime', lambda priority, pid=None: asked.append((priority, pid)) or ['fifo_40']
+    )
+    process = Process()
+    process.pid = 4242
+    live, _, _ = receiver(tmp_path, process=process)
+    assert live.start().realtime == ['fifo_40']
+    # After it reported disarmed, so the threads it started are there to be taken.
+    assert asked == [(scheduling.RECEIVER_PRIORITY, 4242)]
+    live.close()

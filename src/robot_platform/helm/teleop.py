@@ -677,7 +677,7 @@ class TeleopCore:
             maximum_lateness_us=live['maximum_lateness_us'],
         )
         evidence = Path.home() / 'minerva' / 'evidence' / time.strftime('live-%Y%m%dT%H%M%SZ', time.gmtime())
-        return LiveReceiver(
+        receiver = LiveReceiver(
             service,
             device=device,
             reference=reference,
@@ -685,6 +685,9 @@ class TeleopCore:
             directory=evidence,
             labels=self.labels,
         ).start()
+        if isinstance(getattr(self, 'scheduling', None), dict):
+            self.scheduling['receiver_realtime'] = receiver.realtime
+        return receiver
 
     def _open_leaders(self, profile):
         from robot_platform.teleop.leader_bridge import SAMPLER_HZ, LatestLeaderInputs

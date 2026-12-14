@@ -278,6 +278,8 @@ class LiveReceiver:
         self.transport_factory, self.clock = transport_factory, clock
         self.process = self.transport = self.log = self.scan = self.exit_code = None
         self.links_up = []  # The buses this brought up, to take down again.
+        # Its threads' SCHED_FIFO once it is up (control.scheduling.prefer_realtime): the hints that took, or [].
+        self.realtime = []
 
     @property
     def last(self):
@@ -292,6 +294,12 @@ class LiveReceiver:
         except BaseException:
             self.close()
             raise
+        # Real-time once it is up, so every thread it started is taken (a stall of its 2.5 ms ticks past its 10 ms
+        # bound stops the arms: control.scheduling). Without the robot user's limit nothing changes.
+        from robot_platform.control.scheduling import RECEIVER_PRIORITY, prefer_realtime
+
+        pid = getattr(self.process, 'pid', None)
+        self.realtime = prefer_realtime(RECEIVER_PRIORITY, pid) if pid else []
         return self
 
     def exchange(self, request):
