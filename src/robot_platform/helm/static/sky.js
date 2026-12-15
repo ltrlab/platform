@@ -80,7 +80,16 @@ function scatter(x, y) {
   for (let each = 0; each < 16; each += 1) {
     const angle = Math.random() * Math.PI * 2;
     const speed = between(50, 230);
-    sparks.push({ x, y, vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed, life: between(0.6, 1.3), age: 0, size: pick([1, 1, 2]), colour: pick(COLOURS) });
+    sparks.push({
+      x,
+      y,
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed,
+      life: between(0.6, 1.3),
+      age: 0,
+      size: pick([1, 1, 2]),
+      colour: pick(COLOURS),
+    });
   }
   sparks.push({ x, y, vx: 0, vy: 0, life: 0.9, age: 0, size: 3, colour: COLOURS[0], cross: true });
 }
@@ -147,7 +156,13 @@ function frame(now) {
   // Now and then a star shoots across the sky, a line that fades behind it.
   if (!shooting && now > nextShooting) {
     const right = Math.random() < 0.5;
-    shooting = { x: between(width * 0.15, width * 0.85), y: between(-20, height * 0.3), vx: right ? 620 : -620, vy: 300, age: 0 };
+    shooting = {
+      x: between(width * 0.15, width * 0.85),
+      y: between(-20, height * 0.3),
+      vx: right ? 620 : -620,
+      vy: 300,
+      age: 0,
+    };
     nextShooting = now + between(9000, 18000);
   }
   if (shooting) {
@@ -155,7 +170,12 @@ function frame(now) {
     shooting.x += shooting.vx * seconds;
     shooting.y += shooting.vy * seconds;
     const tail = 0.16;
-    const trail = pen.createLinearGradient(shooting.x, shooting.y, shooting.x - shooting.vx * tail, shooting.y - shooting.vy * tail);
+    const trail = pen.createLinearGradient(
+      shooting.x,
+      shooting.y,
+      shooting.x - shooting.vx * tail,
+      shooting.y - shooting.vy * tail,
+    );
     trail.addColorStop(0, 'rgba(255, 255, 255, 0.95)');
     trail.addColorStop(1, 'rgba(228, 216, 255, 0)');
     pen.strokeStyle = trail;
@@ -194,7 +214,8 @@ if (pen) {
     window.addEventListener('pointerdown', (event) => {
       follow(event);
       // On the sky only: a click in a form, on a link or a button is for that.
-      if (!event.target.closest('.box, a, button, input, label, select, textarea')) scatter(event.clientX, event.clientY);
+      if (!event.target.closest('.box, a, button, input, label, select, textarea'))
+        scatter(event.clientX, event.clientY);
     });
     // A scroll stirs the stars the way the page went, by up to about four fifths of it for the nearest. Where the
     // page cannot scroll that way, as the sign-in page cannot when it fits the window, a turn of the wheel or a drag

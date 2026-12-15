@@ -125,7 +125,13 @@ assert.equal(arms.summary, 'about 47.7 V (47.6–47.8 V across 2 drives)');
 assert.deepEqual(
   arms.sides.map((side) => [side.title, side.drives.map((drive) => [drive.name, drive.volts, drive.age, drive.stale])]),
   [
-    ['Left arm', [['left_arm_j1', '47.8 V', '', false], ['left_gripper', '47.6 V', '', false]]],
+    [
+      'Left arm',
+      [
+        ['left_arm_j1', '47.8 V', '', false],
+        ['left_gripper', '47.6 V', '', false],
+      ],
+    ],
     ['Right arm', [['right_arm_j1', '46.9 V', '2 min ago', true]]],
   ],
 );

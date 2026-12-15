@@ -191,8 +191,7 @@ function armsView(state) {
 }
 
 function headView(setup) {
-  if (!setup)
-    return { status: 'The head is read on Helm on Minerva (Limits → Head).', tone: 'muted', servos: [] };
+  if (!setup) return { status: 'The head is read on Helm on Minerva (Limits → Head).', tone: 'muted', servos: [] };
   const servos = (setup.servos || []).map((servo) => ({
     label: servo.label || servo.name,
     volts: Number.isFinite(servo.voltage_v) ? `${servo.voltage_v.toFixed(1)} V` : '—',
