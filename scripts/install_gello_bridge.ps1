@@ -116,7 +116,22 @@ while (`$true) {
 # minute whenever it is not running (a watchdog trigger). In the desktop session the bridge died with the window
 # Windows 11 showed for it or a console event (0xC000013A), which Task Scheduler's restart does not count as a failure.
 if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) {
+    # Outside the desktop Windows hides the bridge's command line and refuses to end it from here, so the search below
+    # cannot see it. Stopping the task ends what it started: note those processes first, by their parents, and see.
+    $service = New-Object -ComObject Schedule.Service
+    $service.Connect()
+    $started = @(foreach ($instance in $service.GetFolder('\').GetTask($taskName).GetInstances(0)) { [int]$instance.EnginePID })
+    $processes = @(Get-CimInstance Win32_Process)
+    for ($n = 0; $n -lt $started.Count; $n++) {
+        $started += @($processes | Where-Object { $_.ParentProcessId -eq $started[$n] -and $started -notcontains $_.ProcessId } |
+            ForEach-Object { [int]$_.ProcessId })
+    }
     Stop-ScheduledTask -TaskName $taskName
+    $left = { @(Get-Process -Id $started -ErrorAction SilentlyContinue) }
+    foreach ($n in 1..50) { if (-not $started -or -not (& $left)) { break }; Start-Sleep -Milliseconds 200 }
+    if ($started -and (& $left)) {
+        throw "The bridge running now did not end (process $((& $left).Id -join ', ')): restart the PC, then install again"
+    }
     Unregister-ScheduledTask -TaskName $taskName -Confirm:$false
 }
 # Stopping the task ends its runner, not the bridge it started: end every bridge (and leader link) run from this
