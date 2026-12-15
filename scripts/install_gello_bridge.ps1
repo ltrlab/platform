@@ -10,7 +10,10 @@ Run as the operator, not as administrator, on the PC the GELLO leader arms are p
 It checks every file of the package against its manifest, unpacks it into %LOCALAPPDATA%\Minerva, installs the
 hash-locked dependencies (requirements\gello-bridge.lock) into a per-lock environment, makes the bridge's SSH key once,
 and registers the task Minerva-GELLO-Bridge: the bridge without a window from startup, started again within a
-minute if it ever stops. Running it again with a newer package moves the bridge to it. The bridge finds Minerva by
+minute if it ever stops. It also puts the bridge's icon in the notification area, from each logon (a shortcut in the
+Startup folder, which Settings > Apps > Startup can switch off) and from the Start menu: the bridge itself runs outside
+the desktop, where Windows shows no icon. Running it again with a newer package moves both to it. The bridge finds
+Minerva by
 itself (-Robot auto): on the tether or its access point at 10.42.0.1, else on the network (docs/development/
 MINERVA_NETWORK.md); -Robot takes a fixed address instead.
 
@@ -26,7 +29,8 @@ param(
 $ErrorActionPreference = 'Stop'
 $base = Join-Path $env:LOCALAPPDATA 'Minerva'
 $taskName = 'Minerva-GELLO-Bridge'
-New-Item -ItemType Directory -Force -Path $base, (Join-Path $base 'logs'), (Join-Path $base 'keys') | Out-Null
+$control = Join-Path $base 'run'  # Where the bridge and its icon meet (teleop.gello_desk).
+New-Item -ItemType Directory -Force -Path $base, (Join-Path $base 'logs'), (Join-Path $base 'keys'), $control | Out-Null
 
 # The package: every file as its manifest lists it, nothing else.
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -102,7 +106,7 @@ $log = Join-Path $base 'logs\gello-bridge.log'
 `$env:PYTHONUNBUFFERED = '1'
 Set-Location -LiteralPath '$root'
 while (`$true) {
-    & '$venv\Scripts\python.exe' -m robot_platform.teleop.gello_bridge --key '$key' --robot '$Robot' --log '$log'
+    & '$venv\Scripts\python.exe' -m robot_platform.teleop.gello_bridge --key '$key' --robot '$Robot' --log '$log' --control '$control'
     Add-Content -LiteralPath '$log' -Encoding ascii -Value "`$(Get-Date -Format s) the bridge exited (`$LASTEXITCODE); starting it again in 5 s"
     Start-Sleep -Seconds 5
 }
@@ -116,10 +120,10 @@ if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) {
     Unregister-ScheduledTask -TaskName $taskName -Confirm:$false
 }
 # Stopping the task ends its runner, not the bridge it started: end every bridge (and leader link) run from this
-# folder too, so only one ever holds the leader arms.
+# folder too, so only one ever holds the leader arms, and the icon of the earlier package.
 $running = { @(Get-CimInstance Win32_Process | Where-Object {
     $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine.Contains($base) -and
-    ($_.CommandLine -match '-m robot_platform\.teleop\.gello_bridge|--multiprocessing-fork|Run-GelloBridge\.ps1') }) }
+    ($_.CommandLine -match '-m robot_platform\.teleop\.gello_(bridge|tray)|--multiprocessing-fork|Run-GelloBridge\.ps1') }) }
 foreach ($process in (& $running)) { Stop-Process -Id $process.ProcessId -Force -ErrorAction SilentlyContinue }
 foreach ($n in 1..50) { if (-not (& $running)) { break }; Start-Sleep -Milliseconds 200 }
 if (& $running) { throw 'An earlier bridge is still running; end it before installing' }
@@ -134,6 +138,24 @@ $principal = New-ScheduledTaskPrincipal -UserId $identity -LogonType S4U -RunLev
 $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew
 Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $triggers -Principal $principal -Settings $settings -Description 'The GELLO bridge for Helm on Minerva: the leader arms and their link over the tether' | Out-Null
 Start-ScheduledTask -TaskName $taskName
+
+# The icon, in the operator's desktop: from each logon, from the Start menu, and now.
+$icon = Join-Path $base 'gello-bridge.ico'
+$source = Join-Path $root 'src'
+Push-Location -LiteralPath $source  # -m finds the package in the working folder.
+try { & "$venv\Scripts\python.exe" -m robot_platform.teleop.gello_tray --write-icon $icon } finally { Pop-Location }
+if ($LASTEXITCODE) { throw 'Writing the icon failed' }
+$shell = New-Object -ComObject WScript.Shell
+foreach ($folder in 'Startup', 'Programs') {
+    $shortcut = $shell.CreateShortcut((Join-Path ([Environment]::GetFolderPath($folder)) 'GELLO bridge.lnk'))
+    $shortcut.TargetPath = "$venv\Scripts\pythonw.exe"
+    $shortcut.Arguments = "-m robot_platform.teleop.gello_tray --control `"$control`" --log `"$log`""
+    $shortcut.WorkingDirectory = $source
+    $shortcut.IconLocation = $icon
+    $shortcut.Description = 'The GELLO bridge for Helm on Minerva: its icon and menu'
+    $shortcut.Save()
+}
+Start-Process -FilePath (Join-Path ([Environment]::GetFolderPath('Programs')) 'GELLO bridge.lnk')
 Start-Sleep -Seconds 5
 
 [pscustomobject]@{
@@ -142,6 +164,7 @@ Start-Sleep -Seconds 5
     environment = $venv
     task        = (Get-ScheduledTask -TaskName $taskName).State.ToString()
     log         = $log
+    icon        = @(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'robot_platform\.teleop\.gello_tray' }).Count -gt 0
     public_key  = (Get-Content -LiteralPath "$key.pub" -Raw).Trim()
     log_tail    = (Get-Content -LiteralPath $log -Tail 5 -ErrorAction SilentlyContinue) -join "`n"
 } | ConvertTo-Json

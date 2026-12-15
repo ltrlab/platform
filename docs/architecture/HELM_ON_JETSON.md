@@ -46,7 +46,10 @@ episodes and the UPS. Each checks the robot's host key and machine id.
 
 ## The leader arms and the bridge
 
-The GELLO bridge (`teleop.gello_bridge`) runs on the operator station as a task with no window, from startup.
+The GELLO bridge (`teleop.gello_bridge`) runs on the operator station as a task with no window, from startup. Its icon
+in the notification area is a second program in the operator's desktop (`teleop.gello_tray`): the two share a status
+file and a request file (`teleop.gello_desk`), and the bridge decides what it does of what the icon asks
+([the icon](../getting-started/INSTALL_OPERATOR_STATION.md#the-icon)).
 
 - **Connection.** The bridge holds one pinned SSH session to the Jetson. Its key may run only Helm's relay, as a forced
   command, and only from the tether and access point network (`10.42.0.0/16`) and the network of the device profile's
