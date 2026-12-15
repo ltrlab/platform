@@ -215,6 +215,30 @@ def test_the_headset_gets_a_coarse_copy_of_each_mesh_never_the_3d_view(tmp_path)
     asyncio.run(run())
 
 
+def test_a_paired_computer_gets_the_models_own_urdf_and_its_meshes_names_and_digests(tmp_path):
+    # The Kitchen keeps a copy of the model Helm draws: the URDF as it is, and each mesh by its index.
+    from aiohttp.test_utils import TestClient, TestServer
+    from robot_platform.viewer.server import create_app
+
+    p = profile(tmp_path, mesh=True)
+
+    async def run():
+        async with TestClient(TestServer(create_app([p]))) as client:
+            said = await (await client.get('/api/models/fixture/source')).json()
+            raw = (tmp_path / 'machine.urdf').read_bytes()
+            assert said['urdf'].encode() == raw and said['urdf_sha256'] == hashlib.sha256(raw).hexdigest()
+            assert said['id'] == 'fixture' and said['urdf_name'] == 'machine.urdf'
+            stl = (tmp_path / 'shape.stl').read_bytes()
+            assert said['assets'] == [
+                {'index': 0, 'file': 'package://parts/shape.stl', 'sha256': hashlib.sha256(stl).hexdigest()}
+            ]
+            assert (await client.get('/api/models/missing/source')).status == 404
+            (tmp_path / 'machine.urdf').write_bytes(raw + b' ')  # Changed since it was read: not served as it was.
+            assert (await client.get('/api/models/fixture/source')).status != 200
+
+    asyncio.run(run())
+
+
 def test_http_routes_scoped_assets_post_validation_and_embedded_mount(tmp_path):
     from aiohttp import web
     from aiohttp.test_utils import TestClient, TestServer

@@ -397,6 +397,12 @@ def create_app(profiles, selected=None, local_only=True, guide=None, index_html=
         model = await offline(store.model, request.match_info['model'])
         return web.json_response(model.metadata())
 
+    async def source(request):
+        """The model's URDF and its meshes' names and digests (UrdfModel.source): what a paired Kitchen keeps a
+        copy of, with each mesh from /meshes/{index}."""
+        model = await offline(store.model, request.match_info['model'])
+        return web.json_response(await offline(model.source), headers={'Cache-Control': 'no-cache'})
+
     def gzipped(request, body, etag):
         headers = {'ETag': etag, 'Cache-Control': 'no-cache'}
         if etag in request.headers.get('If-None-Match', ''):
@@ -451,6 +457,7 @@ def create_app(profiles, selected=None, local_only=True, guide=None, index_html=
     app.router.add_get('/api/calibration-guide', calibration_guide)
     app.router.add_get('/api/models/{model}', metadata)
     app.router.add_get('/api/models/{model}/limit-review', limit_review)
+    app.router.add_get('/api/models/{model}/source', source)
     app.router.add_get('/api/models/{model}/meshes/{index}', mesh)
     app.router.add_post('/api/models/{model}/collisions', collision)
     app.router.add_get('/api/models/{model}/runtime-model', runtime_geometry)

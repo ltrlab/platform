@@ -331,6 +331,7 @@ class UrdfModel:
         if ungrouped:
             self.groups['Other joints' if self.groups else 'Joints'] = ungrouped
         self.assets, self.geometry = [], []
+        self.asset_names = []  # Each asset as the URDF first names it: its <mesh filename>.
         materials = {m.get('name'): m for m in root.findall('material')}
         for link in root.findall('link'):
             for kind in ('visual', 'collision'):
@@ -353,6 +354,7 @@ class UrdfModel:
                         mesh = profile.resolve_mesh(shape.get('filename', ''))
                         if mesh not in self.assets:
                             self.assets.append(mesh)
+                            self.asset_names.append(shape.get('filename', ''))
                         desc.update(
                             asset=self.assets.index(mesh),
                             scale=numbers(shape.get('scale', '1 1 1'), 3, 'mesh scale', True),
@@ -420,6 +422,28 @@ class UrdfModel:
             if not math.isfinite(value) or bounds is not None and not bounds[0] - 1e-12 <= value <= bounds[1] + 1e-12:
                 raise ValueError(f'Position outside URDF range: {n}')
         return result
+
+    def source(self):
+        """The model as its files say it, for a computer that keeps a copy of it (the Kitchen, paired with Helm): the
+        URDF's own text, checked against the digest it was read with; the profile's id, title and front; and each
+        mesh by the index the viewer serves it under, as the URDF names it, with its digest. Nothing on a robot is
+        read but these files."""
+        raw = self.profile.urdf.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != self.sha256:
+            raise ValueError(f'{self.profile.urdf.name} has changed since it was read')
+        return dict(
+            id=self.profile.id,
+            title=self.profile.title,
+            urdf_sha256=self.sha256,
+            profile_sha256=self.profile.profile_sha256,
+            front_direction=self.profile.front_direction,
+            urdf_name=self.profile.urdf.name,
+            urdf=raw.decode('utf-8'),
+            assets=[
+                {'index': index, 'file': name, 'sha256': asset_digest(path)}
+                for index, (name, path) in enumerate(zip(self.asset_names, self.assets))
+            ],
+        )
 
     def metadata(self):
         return dict(
