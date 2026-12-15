@@ -1121,18 +1121,52 @@ def test_the_actual_relay_stamps_the_heads_depth_with_its_pose_while_a_session_r
         context.term()
 
 
+def test_the_robots_relay_keeps_its_folder_off_the_import_path_and_the_users_packages_on(tmp_path):
+    """RUN_WORKER, as Helm on Minerva starts the relay: the script's own folder is not importable (as under -I), its
+    arguments arrive as they would to the script, and the user's site-packages are not switched off (-I switched them
+    off, and Minerva's pyzmq lives there)."""
+    import json as _json
+    import subprocess as _subprocess
+    import sys as _sys
+
+    from robot_platform.helm.camera_video import RUN_WORKER
+
+    folder = tmp_path / 'helm'
+    folder.mkdir()
+    (folder / 'shadowing.py').write_text('raise SystemExit("the worker\'s folder was on the import path")\n')
+    (folder / 'worker.py').write_text(
+        'import importlib.util, json, sys\n'
+        'print(json.dumps({"argv": sys.argv, "name": __name__, "no_user_site": sys.flags.no_user_site,\n'
+        '                  "shadowed": importlib.util.find_spec("shadowing") is not None}))\n'
+    )
+    done = _subprocess.run(
+        [_sys.executable, '-E', '-u', '-c', RUN_WORKER, str(folder / 'worker.py'), '--roles', '{}'],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        cwd=folder,
+    )
+    assert done.returncode == 0, done.stderr
+    said = _json.loads(done.stdout)
+    assert said == {'argv': [str(folder / 'worker.py'), '--roles', '{}'], 'name': '__main__', 'no_user_site': 0,
+                    'shadowed': False}  # fmt: skip
+
+
 def test_helm_on_minerva_runs_the_relay_as_its_own_child_on_the_robots_cameras():
     # A browser opening the live view on Minerva logged in over loopback SSH, and the login stalled the head until it
     # faulted mid-recording (2026-12-14): Helm on the robot runs the relay itself, as a simulation does.
     import json as _json
     import sys as _sys
 
-    from robot_platform.helm.camera_video import robot_relay
+    from robot_platform.helm.camera_video import RUN_WORKER, robot_relay
     from robot_platform.helm.camera_video_worker import HEAD_POSE, ROLES
 
     command = robot_relay().command
-    assert command[0] == _sys.executable and command[1:3] == ['-I', '-u']
-    assert command[3].endswith('camera_video_worker.py')
+    # Not -I: Minerva's pyzmq is in the user's site-packages, which -I drops, and the relay exited at once
+    # (2026-12-15). The worker's folder stays off its import path all the same (RUN_WORKER).
+    assert command[0] == _sys.executable and command[1:5] == ['-E', '-u', '-c', RUN_WORKER]
+    assert '-I' not in command and '-s' not in command
+    assert command[5].endswith('camera_video_worker.py')
     roles = _json.loads(command[command.index('--roles') + 1])
     assert roles == {role: [port, identity] for role, (port, identity) in ROLES.items()}
     assert command[command.index('--head-pose') + 1] == HEAD_POSE == 'tcp://127.0.0.1:5596'

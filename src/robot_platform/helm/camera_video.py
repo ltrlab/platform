@@ -121,16 +121,26 @@ class ProcessChannel:
                 pass
 
 
-def local_relay(roles, head_pose, *, python=sys.executable):
+# Runs the worker as a script with its own folder (among Helm's modules) off the import path, as -I does, but keeps
+# the user's site-packages, which -I also drops: Minerva's pyzmq and numpy are installed there (~/.local), and under
+# -I the relay on the robot exited at once with "No module named 'zmq'" (2026-12-15). runpy.run_path adds nothing to
+# sys.path for a file; -c's own '' (the working folder) is taken off first.
+RUN_WORKER = (
+    "import runpy, sys; sys.path[:] = [p for p in sys.path if p not in ('', '.')]; "
+    "sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')"
+)
+
+
+def local_relay(roles, head_pose, *, python=sys.executable, user_site=False):
     """CameraVideo's `open_relay` for a simulation: the robot's relay (camera_video_worker) run as a child of this
     process on `roles` ({role: (port, camera identity)}, simulation.live_cameras.relay_roles) and the head pose feed
     at `head_pose`, both on loopback. Like the robot's, it exits when its stdin closes or its heartbeats stop, so it
-    never outlives this process. Isolated (-I): the worker's folder is not on its import path."""
+    never outlives this process. Isolated (-I): the worker's folder is not on its import path. `user_site`: keep the
+    user's site-packages (Helm on Minerva, robot_relay), the environment's PYTHON* variables still ignored (-E)."""
     worker = Path(__file__).with_name('camera_video_worker.py')
     command = [
         python,
-        '-I',
-        '-u',
+        *(('-E', '-u', '-c', RUN_WORKER) if user_site else ('-I', '-u')),
         str(worker),
         '--roles',
         json.dumps({role: [int(port), identity] for role, (port, identity) in roles.items()}),
@@ -161,7 +171,7 @@ def robot_relay(*, python=None):
     receiver before (helm.calibration.run_helper). The relay keeps itself off the control CPUs."""
     from .camera_video_worker import HEAD_POSE
 
-    return local_relay(ROLES, HEAD_POSE, python=python or sys.executable)
+    return local_relay(ROLES, HEAD_POSE, python=python or sys.executable, user_site=True)
 
 
 class CameraVideo:
