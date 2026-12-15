@@ -119,10 +119,11 @@ def test_the_bridge_reports_and_does_what_the_icon_asks(tmp_path):
 def test_a_session_is_never_cut_off_from_the_icon_and_old_or_unknown_requests_are_dropped(tmp_path):
     desk, driving = Desk(tmp_path), Session({'host': 'minerva'}, leaders='session')
     desk.began(driving, '192.0.2.43')
-    for do in ('reconnect', 'pause'):
+    for do in ('reconnect', 'pause', 'end'):
         ask(tmp_path, do)
         desk.tick()
-        assert not driving.left and not desk.paused and read_json(tmp_path / STATUS)['refused'] == BUSY
+        assert not driving.left and not desk.paused and not desk.stop.is_set()
+        assert read_json(tmp_path / STATUS)['refused'] == BUSY
     driving.leaders_in = None
     ask(tmp_path, 'pause', clock=lambda: time.time() - COMMAND_STALE_S - 1)  # Asked before the bridge started again.
     desk.tick()
@@ -133,6 +134,26 @@ def test_a_session_is_never_cut_off_from_the_icon_and_old_or_unknown_requests_ar
     assert not driving.left and not desk.paused
     with pytest.raises(ValueError):
         ask(tmp_path, 'stop')
+
+
+def test_the_installer_asks_the_bridge_to_end_and_it_does(tmp_path, monkeypatch):
+    """The task's bridge runs outside the desktop: the installer cannot end it, and stopping the task leaves it."""
+    monkeypatch.setattr(gello_bridge, 'LOG_FILE', None)
+    monkeypatch.setattr(gello_bridge, 'reachable', lambda address: False)
+    real, probed = gello_bridge.run, threading.Event()
+
+    def run(**options):
+        return real(**options, probe=lambda address: probed.set() or False, resolve=lambda name: name)
+
+    monkeypatch.setattr(gello_bridge, 'run', run)
+    codes = []
+    arguments = ['--key', 'k', '--robot', '192.0.2.43', '--log', str(tmp_path / 'log'), '--control', str(tmp_path)]
+    thread = threading.Thread(target=lambda: codes.append(gello_bridge.main(arguments)), daemon=True)
+    thread.start()
+    assert probed.wait(10.0)
+    ask(tmp_path, 'end')
+    thread.join(10.0)
+    assert codes == [0] and read_json(tmp_path / STATUS)['state'] == 'stopped'
 
 
 def test_the_bridge_leaves_when_asked_but_not_while_a_session_opens_or_uses_the_leaders():

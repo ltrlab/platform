@@ -64,8 +64,9 @@ The installer:
 3. makes the bridge's SSH key once, `%LOCALAPPDATA%\Minerva\keys\gello_bridge_ed25519`, readable only by you;
 4. writes `Run-GelloBridge.ps1`, which restarts the bridge five seconds after it exits;
 5. registers the task `Minerva-GELLO-Bridge`: no window, from startup, run as you (S4U), and started again within a
-   minute if it is not running. A reinstall ends any older bridge and moves the task to the new package. The log is
-   `%LOCALAPPDATA%\Minerva\logs\gello-bridge.log`;
+   minute if it is not running. A reinstall asks the older bridge to end and moves the task to the new package; a
+   bridge older than 2026-12-15 cannot be asked, so Windows asks for an administrator's permission to end it. It stops
+   if a session is using the leaders. The log is `%LOCALAPPDATA%\Minerva\logs\gello-bridge.log`;
 6. puts the bridge's icon in the notification area, now and from each logon, and **GELLO bridge** in the Start menu.
 
 ### The icon

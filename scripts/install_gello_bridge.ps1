@@ -21,16 +21,36 @@ The bridge's key does nothing until the Jetson authorizes it, for Helm's relay o
 access point or Minerva's network:
     cd ~/minerva/current && PYTHONPATH=src python3 -m robot_platform.ops.helm_service authorize-bridge --name <pc> --key "<the public key it prints>"
 #>
+[CmdletBinding(DefaultParameterSetName = 'Install')]
 param(
-    [Parameter(Mandatory = $true)][string]$Package,
-    [string]$Robot = 'auto',
-    [string]$Python = ''
+    [Parameter(Mandatory = $true, ParameterSetName = 'Install')][string]$Package,
+    [Parameter(ParameterSetName = 'Install')][string]$Robot = 'auto',
+    [Parameter(ParameterSetName = 'Install')][string]$Python = '',
+    # The installer's own, as administrator: end every bridge run from this folder, and nothing else.
+    [Parameter(Mandatory = $true, ParameterSetName = 'End')][string]$EndBridgesOf
 )
 $ErrorActionPreference = 'Stop'
+if ($EndBridgesOf) {
+    foreach ($process in @(Get-CimInstance Win32_Process | Where-Object {
+        $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine.Contains($EndBridgesOf) -and
+        $_.CommandLine -match '-m robot_platform\.teleop\.gello_bridge|Run-GelloBridge\.ps1' })) {
+        & taskkill.exe /F /T /PID $process.ProcessId | Out-Null
+    }
+    exit 0
+}
 $base = Join-Path $env:LOCALAPPDATA 'Minerva'
 $taskName = 'Minerva-GELLO-Bridge'
 $control = Join-Path $base 'run'  # Where the bridge and its icon meet (teleop.gello_desk).
 New-Item -ItemType Directory -Force -Path $base, (Join-Path $base 'logs'), (Join-Path $base 'keys'), $control | Out-Null
+
+# Never under a session: ending the bridge would leave the arms holding.
+$statusFile = Join-Path $control 'status.json'
+if (Test-Path -LiteralPath $statusFile) {
+    $status = Get-Content -LiteralPath $statusFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($status.leaders -eq 'session' -and [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - $status.at -lt 15) {
+        throw 'A teleop session is using the leaders: stop it in Helm, then install'
+    }
+}
 
 # The package: every file as its manifest lists it, nothing else.
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -117,7 +137,8 @@ while (`$true) {
 # Windows 11 showed for it or a console event (0xC000013A), which Task Scheduler's restart does not count as a failure.
 if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) {
     # Outside the desktop Windows hides the bridge's command line and refuses to end it from here, so the search below
-    # cannot see it. Stopping the task ends what it started: note those processes first, by their parents, and see.
+    # cannot see it, and stopping the task ends only its runner (2026-12-14). Note what the task started, by their
+    # parents; then ask the bridge to end itself (teleop.gello_desk), and one too old for that, as administrator.
     $service = New-Object -ComObject Schedule.Service
     $service.Connect()
     $started = @(foreach ($instance in $service.GetFolder('\').GetTask($taskName).GetInstances(0)) { [int]$instance.EnginePID })
@@ -126,11 +147,25 @@ if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) {
         $started += @($processes | Where-Object { $_.ParentProcessId -eq $started[$n] -and $started -notcontains $_.ProcessId } |
             ForEach-Object { [int]$_.ProcessId })
     }
-    Stop-ScheduledTask -TaskName $taskName
-    $left = { @(Get-Process -Id $started -ErrorAction SilentlyContinue) }
-    foreach ($n in 1..50) { if (-not $started -or -not (& $left)) { break }; Start-Sleep -Milliseconds 200 }
-    if ($started -and (& $left)) {
-        throw "The bridge running now did not end (process $((& $left).Id -join ', ')): restart the PC, then install again"
+    $left = { @(if ($started) { Get-Process -Id $started -ErrorAction SilentlyContinue }) }
+    $waited = { param($tenths) foreach ($n in 1..$tenths) { if (-not (& $left)) { break }; Start-Sleep -Milliseconds 100 } }
+    Disable-ScheduledTask -TaskName $taskName | Out-Null  # Or its watchdog starts the next one meanwhile.
+    try {
+        Stop-ScheduledTask -TaskName $taskName
+        $request = @{ schema = 1; do = 'end'; at = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() } | ConvertTo-Json -Compress
+        [IO.File]::WriteAllText((Join-Path $control 'command.json'), $request)  # UTF-8 without a byte order mark.
+        & $waited 80
+        Remove-Item -LiteralPath (Join-Path $control 'command.json') -ErrorAction SilentlyContinue
+        if (& $left) {
+            Write-Host 'The bridge running now is too old to end itself. Windows asks for permission to end it.'
+            Start-Process -FilePath powershell.exe -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList (
+                "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" -EndBridgesOf `"$base`"")
+            & $waited 50
+        }
+        if (& $left) { throw "The bridge running now did not end (process $((& $left).Id -join ', '))" }
+    } catch {
+        Enable-ScheduledTask -TaskName $taskName | Out-Null
+        throw
     }
     Unregister-ScheduledTask -TaskName $taskName -Confirm:$false
 }
