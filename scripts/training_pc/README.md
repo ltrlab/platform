@@ -29,7 +29,7 @@ Once, if this drive is short of room, say where recordings and trainings go (100
 about 15 GB):
 
 ```powershell
-python scripts/training_pc/train_policy.py keep G:\minerva-training
+python scripts/training_pc/train_policy.py keep D:\minerva-training
 ```
 
 Make a project:
