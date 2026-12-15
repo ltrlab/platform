@@ -5,6 +5,7 @@ it parses the file as CommonJS first. Checked as a module, as the page loads it,
 """
 
 from pathlib import Path
+import re
 import shutil
 import subprocess
 
@@ -18,6 +19,20 @@ SCRIPTS = sorted(
 
 def test_every_page_script_is_checked():
     assert {p.name for p in SCRIPTS} >= {'helm.js', 'settings.js', 'viewer.js'}
+
+
+def test_every_element_helm_js_names_is_on_its_page():
+    """A $('id') with no element is null, and the first property set on it throws: render() then stops on every poll,
+    the views after it never draw, and the page says the server is unreachable (Tune's Return button, removed from
+    index.html in a23096f and still set in helm.js until 2026-12-15)."""
+    static = ROOT / 'src/robot_platform/helm/static'
+    page = set(re.findall(r'\bid="([^"]+)"', (static / 'index.html').read_text(encoding='utf-8')))
+    made = set()
+    for script in static.glob('*.js'):
+        made |= set(re.findall(r"""\bid\s*[:=]\s*['"`]([A-Za-z0-9_-]+)['"`]""", script.read_text(encoding='utf-8')))
+    named = set(re.findall(r"""\$\(\s*'([A-Za-z0-9_-]+)'\s*\)""", (static / 'helm.js').read_text(encoding='utf-8')))
+    assert len(named) > 200
+    assert sorted(named - page - made) == []
 
 
 @pytest.mark.parametrize('script', SCRIPTS, ids=lambda path: path.name)

@@ -3559,7 +3559,6 @@ function renderTune(u, state) {
   const session = $('u-session');
   session.textContent = running ? 'Stop session' : live ? 'Start LIVE sweep' : 'Start sweep';
   session.disabled = u.phase === 'starting';
-  $('u-return').disabled = running || !live || choice.arm === 'head'; // The head has no return yet.
   if (tuneConfirm && running) closeTuneConfirm();
 
   const container = $('tune-results');
@@ -4003,12 +4002,24 @@ setTimeout(() => {
 }, 15000);
 
 async function poll() {
+  let state = null;
   try {
-    if (!busy) render(await request('/api/helm/state'));
+    if (!busy) state = await request('/api/helm/state');
   } catch (error) {
     document.body.dataset.feed = 'fault';
     pedalControls.disconnect();
     $('feed-text').textContent = 'Helm server unreachable';
+  }
+  if (state) {
+    try {
+      render(state);
+    } catch (error) {
+      // Helm answered and this page could not draw it: say so, not that the server is gone (2026-12-15: a stale
+      // element in the Tune tab threw on every poll, and the page said the server was unreachable).
+      console.error('Helm page error', error);
+      document.body.dataset.feed = 'fault';
+      $('feed-text').textContent = `Helm page error: ${error.message}. Reload the page`;
+    }
   }
   setTimeout(poll, 250);
 }
