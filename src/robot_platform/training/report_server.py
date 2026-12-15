@@ -8,7 +8,9 @@ read it or start anything. Nothing it can start reaches a robot.
 import asyncio
 import hmac
 import json
+import os
 import re
+import secrets
 
 from aiohttp import web
 
@@ -18,6 +20,7 @@ from .store import NAME, StoreError, iso
 
 PORT = 8796
 LOOPBACK = ('127.0.0.1', 'localhost', '::1')
+TOKEN_FILE = 'report-token'  # In the data folder: the token other computers ask with, made the first time.
 TRIES = ('success', 'dropped_cube', 'hit_something', 'timeout', 'stopped')
 REPORT = web.AppKey('report', Report)
 MAKING = web.AppKey('making', dict)
@@ -247,6 +250,31 @@ def note_try(report, project_, asked):
         for score in report.scores(project_['name'])
         if score['policy'] == row['policy'] and score['source'] == 'robot'
     )
+
+
+def token_for(store, host, *, environ=None, say=print):
+    """The token other computers ask with: MINERVA_REPORT_TOKEN if it is set; else, for an address other computers
+    reach, the one kept in the data folder (`report-token`, readable by this user only), made there the first time. On
+    this computer alone, none unless MINERVA_REPORT_TOKEN gives one."""
+    given = (os.environ if environ is None else environ).get('MINERVA_REPORT_TOKEN') or None
+    if given or host in LOOPBACK:
+        return given
+    path = store.data / TOKEN_FILE
+    try:
+        kept = path.read_text(encoding='utf-8').strip()
+    except FileNotFoundError:
+        kept = ''
+    if kept:
+        return kept
+    token = secrets.token_urlsafe(32)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w', encoding='utf-8') as handle:
+        handle.write(token + '\n')
+    say(
+        f'A token for other computers is kept in {path}. Give it to The Kitchen once, on its computer: '
+        '`kitchen training token NAME`, with the token on stdin.'
+    )
+    return token
 
 
 def application(report, *, host='127.0.0.1', port=PORT, token=None):

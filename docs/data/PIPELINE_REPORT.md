@@ -5,8 +5,9 @@ The training PC holds the demonstrations, the datasets, the training and the sco
 page elsewhere can show it: The Kitchen's **Policies** page reads it. The server
 (`src/robot_platform/training/report_server.py`) knows the files; the page knows only this.
 
-- It listens on this computer only (`127.0.0.1:8796`) unless `--host` says otherwise, and then it needs a token, in the
-  environment variable `MINERVA_REPORT_TOKEN`.
+- It listens on this computer only (`127.0.0.1:8796`) unless `--host` says otherwise, and then it needs a token. The
+  token is kept in the data folder as `report-token`, readable by this user only, and made there the first time it
+  serves another computer; `MINERVA_REPORT_TOKEN`, if set, is used instead.
 - It answers programs, not web pages: a request that names the page it came from is refused.
 - It shows; it starts nothing, unless it was started with `--allow-start`.
 - Nothing it can start reaches a robot. Copying recordings from the robot, and copying a policy to it, are done at the

@@ -234,7 +234,9 @@ def parse(argv=None):
     each = add('status', status, 'where everything is', project=False)
     each.add_argument('name', nargs='?', metavar='NAME')
     each = add('serve', serve, 'report to The Kitchen', project=False)
-    each.add_argument('--host', default='127.0.0.1', help='other computers need this, and MINERVA_REPORT_TOKEN set')
+    each.add_argument(
+        '--host', default='127.0.0.1', help="other computers need this; their token is the data folder's report-token"
+    )
     each.add_argument('--port', type=int, default=8796)
     each.add_argument('--allow-start', action='store_true', help='let it start and stop the steps above')
     each = add('helm', helm, 'open Helm on the simulated arms', project=False)

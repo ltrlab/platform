@@ -95,6 +95,19 @@ def test_other_computers_need_the_token(store):
     asking(store, talk, token=TOKEN, host='0.0.0.0')
 
 
+def test_the_token_for_other_computers_is_kept_in_the_data_folder_and_made_once(store):
+    told = []
+    assert report_server.token_for(store, '127.0.0.1', environ={}, say=told.append) is None  # This computer alone.
+    made = report_server.token_for(store, '192.0.2.7', environ={}, say=told.append)
+    kept = store.data / 'report-token'
+    assert len(made) >= 32 and kept.read_text(encoding='utf-8').strip() == made
+    assert len(told) == 1 and str(kept) in told[0] and made not in told[0]  # Where it is, never the token itself.
+    assert report_server.token_for(store, '192.0.2.7', environ={}, say=told.append) == made and len(told) == 1
+    assert report_server.token_for(store, '127.0.0.1', environ={}, say=told.append) is None
+    assert report_server.token_for(store, '192.0.2.7', environ={'MINERVA_REPORT_TOKEN': TOKEN}) == TOKEN
+    assert report_server.token_for(store, '127.0.0.1', environ={'MINERVA_REPORT_TOKEN': TOKEN}) == TOKEN
+
+
 def test_it_starts_nothing_unless_it_was_told_it_may(store, monkeypatch):
     store.create('handoff')
     started = []

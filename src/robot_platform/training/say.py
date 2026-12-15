@@ -1,7 +1,6 @@
 """`train_policy.py status` and `serve`: where everything is, in words or for The Kitchen to read."""
 
 import argparse
-import os
 import sys
 
 from . import jobs
@@ -59,10 +58,11 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.serve:
-            from .report_server import serve
+            from .report_server import serve, token_for
 
-            token = os.environ.get('MINERVA_REPORT_TOKEN') or None
-            serve(Store(), host=args.host, port=args.port, token=token, allow_start=args.allow_start)
+            store = Store()
+            token = token_for(store, args.host)
+            serve(store, host=args.host, port=args.port, token=token, allow_start=args.allow_start)
         else:
             for line in words(Report(Store()), args.name):
                 print(line)

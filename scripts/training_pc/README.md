@@ -71,9 +71,10 @@ python scripts/training_pc/train_policy.py status
 python scripts/training_pc/train_policy.py serve --allow-start
 ```
 
-Without `--allow-start` the page only shows. To let another computer ask, set `MINERVA_REPORT_TOKEN` to a long random
-text, here and in The Kitchen's connector, and add `--host` with this PC's address. What it answers is in
-[PIPELINE_REPORT.md](../../docs/data/PIPELINE_REPORT.md).
+Without `--allow-start` the page only shows. To let another computer ask, add `--host` with this PC's address, such as
+its tailnet address. The first time, it makes a token in the data folder (`report-token`) and says where; give it to
+The Kitchen once, on the Kitchen's computer, with `kitchen training token NAME` and the token on stdin. What it answers
+is in [PIPELINE_REPORT.md](../../docs/data/PIPELINE_REPORT.md).
 
 **In Helm**, on the simulated arms, with the policies to run and the project's demonstrations to replay:
 
