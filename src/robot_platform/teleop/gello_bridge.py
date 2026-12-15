@@ -434,10 +434,7 @@ def main(argv=None):
         except OSError as exc:  # No icon then; the bridge works without one.
             log(f'no status for the icon: {exc}')
     try:
-        stop = None if desk is None else desk.stop
-        run(profile=args.profile, robot=args.robot, key=args.key, synthetic=args.synthetic, desk=desk, stop=stop)
-        if stop is not None and stop.is_set():
-            log('ended, as asked')
+        run(profile=args.profile, robot=args.robot, key=args.key, synthetic=args.synthetic, desk=desk)
     except KeyboardInterrupt:
         pass
     except Exception:

@@ -7,11 +7,10 @@ operator's account writes (`--control`):
 - `status.json`, the bridge's: what it is doing, written when that changes and at least every WRITE_EVERY_S. One older
   than STALE_S means the bridge is not running.
 - `command.json`, the icon's: one request (DO), taken within half a second. One older than COMMAND_STALE_S is dropped,
-  so nothing asked before a restart happens after it. `end` is the installer's (scripts/install_gello_bridge.ps1):
-  outside the desktop, only the bridge itself or an administrator can end it.
+  so nothing asked before a restart happens after it.
 
-The bridge decides, not the icon: while a teleop session uses the leaders it refuses to reconnect, pause or end. None
-of this touches a leader sample: those are served by the link's own process (teleop.leader_link).
+The bridge decides, not the icon: while a teleop session uses the leaders it refuses to reconnect or pause. None of
+this touches a leader sample: those are served by the link's own process (teleop.leader_link).
 """
 
 import json
@@ -22,7 +21,7 @@ import time
 
 SCHEMA = 1
 STATUS, COMMAND = 'status.json', 'command.json'
-DO = ('reconnect', 'pause', 'resume', 'end')
+DO = ('reconnect', 'pause', 'resume')
 WRITE_EVERY_S = 5.0
 STALE_S = 15.0
 COMMAND_STALE_S = 10.0
@@ -70,7 +69,6 @@ class Desk:
         self.folder.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
         self._wake, self._ended = threading.Event(), threading.Event()
-        self.stop = threading.Event()  # Set when the bridge is asked to end: what gello_bridge.run stops on.
         self.paused, self.session, self.address = False, None, None
         self.refused = None  # Why the last request was not done.
         self._said, self._said_at = None, 0.0
@@ -146,8 +144,6 @@ class Desk:
                 return
             elif do == 'pause':
                 self.paused = True
-            elif do == 'end':
-                self.stop.set()
         self._wake.set()
 
     def status(self):
