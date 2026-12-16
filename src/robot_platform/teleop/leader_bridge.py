@@ -34,6 +34,7 @@ GRIP_REFRESH_S = 0.02
 # so a trigger already squeezed past it is not kicked.
 WALL_KEYS = frozenset({'wall', 'k', 'cap'})
 WALL_ONSET_S = 0.06
+BOARD_TICK_S = 0.001  # A leader board's clock counts whole milliseconds: two stamps are this near their true spacing.
 
 
 class CachedLeaderSampleStale(LeaderSampleSkipped):
@@ -257,6 +258,7 @@ class LeaderSnapshotClient:
         self.epoch, self.previous, self.fault = None, {}, None
         self.allow_repeated = allow_repeated
         self.grip = None  # The loop's force-feedback strengths {leader: mA}, sent with each request; None: off.
+        self.waited_s = 0.0  # Set by an exchange that answers with an earlier request's reply: how much earlier.
 
     def poll(self):
         if self.fault:
@@ -267,9 +269,10 @@ class LeaderSnapshotClient:
             request = dict(type='sample', nonce=nonce)
             if self.grip is not None:
                 request['grip'] = dict(self.grip)
+            self.waited_s = 0.0
             reply = self.exchange(request)
             received = self.clock()
-            elapsed = received - started
+            elapsed = received - started + self.waited_s  # Since the request this answers was sent.
             if (
                 reply.get('protocol_version') != 1
                 or reply.get('nonce') != nonce
@@ -324,7 +327,7 @@ class LeaderSnapshotClient:
                     tuple(q * 2 * math.pi / 4096 for q in raw),
                     tuple(raw),
                     sequence,
-                    received - age,
+                    self._sampled_at(previous, row, received - age, received),
                     received,
                     tuple(row['joystick']),
                     row['board_sample_ms'],
@@ -341,6 +344,23 @@ class LeaderSnapshotClient:
         except Exception as exc:
             self.fault = str(exc) or type(exc).__name__
             raise
+
+    @staticmethod
+    def _sampled_at(previous, row, bound, received):
+        """When the sample was taken, on this clock, never later than it was.
+
+        `bound` assumes the request arrived at once, so it is early by however long the request travelled. When that
+        changes from one request to the next, the time between two samples looks shorter or longer than it was, and a
+        steady hand can read as a jump. The board's own clock says how long after the last sample this one was taken:
+        the last one's bound plus that is a bound too, and the later of the two is the better. It is never later than
+        the age the leaders' computer gave the sample when it answered allows.
+        """
+        if previous is None:
+            return bound
+        spacing = ((row['board_sample_ms'] - previous.board_sample_ms) & 0xFFFFFFFF) / 1000 - BOARD_TICK_S
+        if spacing <= 0:
+            return bound
+        return max(bound, min(previous.sampled_at + spacing, received - row['age_s']))
 
 
 class LeaderZmqInput(LeaderSnapshotClient):

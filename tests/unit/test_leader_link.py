@@ -1,11 +1,13 @@
 """Authenticated UDP leader link over loopback: freshness, skips, faults and keys."""
 
+import socket
 import time
 
 import pytest
 
 from robot_platform.teleop.leader_link import LeaderLinkInput, LeaderLinkProcess, LeaderLinkServer, seal, unseal
 from robot_platform.teleop.openrb import LeaderSample, LeaderSampleSkipped
+from robot_platform.transport.wire import pack_msg
 
 PROFILE = {
     'leaders': {'left': {'usb_serial': 'A1'}, 'right': {'usb_serial': 'B2'}},
@@ -87,6 +89,139 @@ def test_another_key_is_ignored_and_the_robot_times_out(link):
     with pytest.raises(LeaderSampleSkipped, match='No leader reply within'):
         robot.poll()
     assert server.rejected == 1 and robot.late == 1 and robot.fault is None
+
+
+class SlowNetwork:
+    """The robot's socket on a virtual clock: the test says when each reply lands and what the PC put in it."""
+
+    def __init__(self):
+        self.now, self.nonces, self.replies, self.timeout = 0.0, [], [], 0.0
+
+    def settimeout(self, seconds):
+        self.timeout = seconds
+
+    def send(self, packet):
+        self.nonces.append(unseal(KEY, packet)['nonce'])
+
+    def recv(self, _size):
+        self.replies.sort(key=lambda reply: reply[0])
+        if self.replies and self.replies[0][0] <= self.now + self.timeout:
+            at, message = self.replies.pop(0)
+            self.now = max(self.now, at)
+            return seal(KEY, pack_msg(message))
+        self.now += self.timeout + 1e-9
+        raise socket.timeout
+
+    def close(self):
+        pass
+
+    def answer(self, request, lands_at, **fields):
+        """The PC's reply to the robot's `request`-th poll, landing at `lands_at`."""
+        self.replies.append((lands_at, dict(protocol_version=1, epoch='e', nonce=self.nonces[request], **fields)))
+
+    def sample(self, request, lands_at, *, sequence, age_s=0.005):
+        leaders = {
+            name: dict(
+                usb_serial=item['usb_serial'],
+                raw_positions=[0] * 7,
+                sequence=sequence,
+                age_s=age_s,
+                joystick=[0] * 4,
+                board_sample_ms=6 * sequence,
+                board_reply_ms=6 * sequence + 1,
+            )
+            for name, item in PROFILE['leaders'].items()
+        }
+        self.answer(request, lands_at, leaders=leaders)
+
+
+@pytest.fixture
+def slow():
+    """A robot that waits 4 ms a poll, as at 100 Hz, and its network."""
+    network = SlowNetwork()
+    robot = LeaderLinkInput(KEY, PROFILE, bind=('127.0.0.1', 0), timeout_s=0.004, clock=lambda: network.now)
+    robot.socket.close()
+    robot.socket, robot.peer, robot.allow_repeated = network, ('pc', 1), True
+
+    def miss(at):
+        network.now = at
+        with pytest.raises(LeaderSampleSkipped, match='No leader reply within 4 ms'):
+            robot.poll()
+
+    return robot, network, miss
+
+
+def test_a_reply_too_late_for_its_own_poll_serves_the_next(slow):
+    robot, network, miss = slow
+    miss(0.0)
+    network.sample(0, 0.006, sequence=10)
+    network.now = 0.010
+    sample = robot.poll()['left']
+    assert sample.sequence == 10 and (robot.late, robot.used_late) == (1, 1)
+    # Its age runs from the request it answers, sent at 0: never from the poll that happened to read it.
+    assert sample.sampled_at == pytest.approx(-0.005) and sample.received_at == pytest.approx(0.014)
+
+
+def test_a_poll_prefers_its_own_reply_to_a_late_one(slow):
+    robot, network, miss = slow
+    miss(0.0)
+    network.now = 0.010
+    network.sample(0, 0.006, sequence=10)
+    network.nonces.append(None)  # The next poll's own nonce is known only once it is sent.
+    send = network.send
+
+    def answer_at_once(packet):
+        network.nonces.pop()
+        send(packet)
+        network.sample(1, 0.0105, sequence=12)
+
+    network.send = answer_at_once
+    assert robot.poll()['left'].sequence == 12 and robot.used_late == 0
+
+
+def test_a_late_reply_whose_sample_is_nearly_stale_is_not_used(slow):
+    robot, network, miss = slow
+    miss(0.0)
+    network.sample(0, 0.032, sequence=10)  # Read at 32 ms, 37 ms old: 15 ms of its 50 must be left.
+    miss(0.030)
+    assert robot.used_late == 0 and robot.fault is None
+
+
+def test_a_late_reply_is_used_once_and_silence_is_still_silence(slow):
+    robot, network, miss = slow
+    miss(0.0)
+    network.sample(0, 0.006, sequence=10)
+    network.sample(0, 0.007, sequence=10)  # The network delivered it twice.
+    network.now = 0.010
+    robot.poll()
+    for cycle in range(2, 12):
+        miss(cycle / 100)
+    assert robot.used_late == 1 and robot.fault is None
+
+
+def test_replies_that_overtook_each_other_neither_go_back_nor_fault(slow):
+    robot, network, miss = slow
+    miss(0.0)
+    miss(0.010)
+    network.sample(0, 0.018, sequence=13)  # The first request reached the PC after the second.
+    network.now = 0.020
+    assert robot.poll()['left'].sequence == 13
+    network.sample(1, 0.025, sequence=12)
+    miss(0.030)
+    assert robot.fault is None
+    network.sample(3, 0.035, sequence=16)
+    network.now = 0.040
+    assert robot.poll()['left'].sequence == 16
+
+
+def test_a_late_error_from_the_pc_still_faults(slow):
+    robot, network, miss = slow
+    miss(0.0)
+    network.answer(0, 0.006, error='Leader left is missing or ambiguous')
+    network.now = 0.010
+    with pytest.raises(RuntimeError, match='Leader PC: Leader left is missing'):
+        robot.poll()
+    assert robot.fault
 
 
 def test_nothing_is_requested_before_the_pc_says_hello():

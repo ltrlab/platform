@@ -28,6 +28,14 @@ timing). In two virtual sessions over the tether, 25,657 requests at 100 Hz went
 the station answered within 0.4 ms (recorded, 2026-10-24). The CPU partition ([JETSON_CPU_SPLIT.md](JETSON_CPU_SPLIT.md))
 exists because camera load on shared cores stretched loop cycles past the command lifetime.
 
+The loop waits at most 4 ms a cycle (0.4 of its period) for its own reply. One that comes later serves the next cycle, if
+its sample is newer than the last one used and has at least 15 ms left of the 50 ms a sample may be old, counted from when
+that earlier request was sent. So a station whose round trip is 5 to 8 ms is followed about 10 ms later instead of
+holding; a wired one is unchanged. Nothing usable for 80 ms still holds. Before this, a later reply was discarded, and a
+round trip near 5 ms held the arms within a second of every Engage (simulated with the link's own code, not measured on
+a session that held). A sample's time is judged from the request and from the leader board's own clock, whichever places
+it later, so a request's uneven travel does not read as a fast hand.
+
 ## The guarded 25 Hz path (analysis of 2026-10-04)
 
 ## The path
