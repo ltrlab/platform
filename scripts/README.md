@@ -32,6 +32,7 @@ tools and the older AIZEE path.
 | `setup_minerva_system.sh` | One-time system setup on the Jetson (needs sudo, reads `scripts/.jetson_password`, which is git-ignored): CAN helpers, udev, USB autosuspend off. |
 | `setup_operator_station.ps1` | One-time setup of the operator station as Administrator: OpenSSH server, sleep and USB suspend off, tether adapter power saving off. |
 | `install_gello_bridge.ps1` | Install or update the GELLO bridge on the operator station. See [HELM_ON_JETSON.md](../docs/architecture/HELM_ON_JETSON.md). |
+| `release_gello_bridge.py` | Make the GELLO bridge's download for another operator computer, and publish it as a release on the forge. |
 | `install_scene_cam.sh`, `deploy_scene_cam.sh` | Install or deploy the head D435 publisher (unit `aizee-scene-cam`). |
 | `aizee-can-up`, `aizee-reset-usb-can`, `aizee-can-reset` | CAN interface helpers, installed to `/usr/local/bin` by `setup_minerva_system.sh` (`canL`, `canR`, 1 Mbit). |
 | `helm.ps1` | Starts Helm on a Windows PC against the robot over the tether, with the guarded `minerva-teleop.json`. This is the retired operator-PC deployment; Minerva's Helm runs on the Jetson. `robot-platform helm --sim` is the simulation entry. |
