@@ -1,5 +1,6 @@
 // The Teleop tab's Head card without the DOM: the head (helm/head_teleop.py) and the headset steering it (helm/xr.py,
-// static/xr.html). The head follows the headset while a session follows (T); without one it holds at its zero.
+// static/xr.html). The head follows the headset while a session follows (T); without one it looks where the card's
+// sliders aim it, its zero until they do.
 
 const SOURCES = {
   headset: 'following the headset',
@@ -7,6 +8,8 @@ const SOURCES = {
   zero: 'at its zero',
   look: 'looking where it is aimed',
 };
+// The head's states in which an aim moves it at once (helm/head_teleop.py's cycle).
+const MOVES = ['HOLD', 'ENGAGING', 'TELEOP'];
 
 export const signedDegrees = (radians) => `${radians >= 0 ? '+' : ''}${((radians * 180) / Math.PI).toFixed(0)}°`;
 
@@ -28,8 +31,10 @@ export function headView(teleop, xr, host) {
     view.fault = true;
   } else if (head) {
     view.readout =
-      `Head ${head.state ? head.state.toLowerCase() : 'starting'}` +
-      (head.source && head.state === 'TELEOP' ? ` · ${SOURCES[head.source] || head.source}` : '');
+      head.source === 'posing' && head.state !== 'HOLD'
+        ? 'Head posed from here · the arms hold'
+        : `Head ${head.state ? head.state.toLowerCase() : 'starting'}` +
+          (head.source && head.state === 'TELEOP' ? ` · ${SOURCES[head.source] || head.source}` : '');
   } else {
     view.readout =
       teleop?.phase === 'running'
@@ -43,24 +48,28 @@ export function headView(teleop, xr, host) {
     : headset.connected
       ? `${name} connected: start head tracking in it.`
       : head?.look
-        ? 'No headset: the sliders aim the simulated head. It moves while the arms are engaged (T).'
+        ? 'No headset: the sliders aim the head. ' +
+          (MOVES.includes(head.state)
+            ? 'It moves slowly, while the arms hold or follow.'
+            : 'It goes there once it is engaged (T).')
         : `No headset: the head holds at its zero. On the Quest, open https://${host}/xr`;
   return view;
 }
 
-// A simulated head's sliders, in whole degrees: {pan, tilt}, each {value, min, max}; null for any other head.
+// The head's sliders, in whole degrees: {pan, tilt}, each {value, min, max}; `table` whether it is known where the table
+// is, and `locked` why they cannot act now, or null. Null without a running head.
 export function lookView(teleop) {
   const look = teleop?.phase === 'running' ? teleop.head?.look : null;
   if (!look) return null;
   const degrees = (radians) => (radians * 180) / Math.PI;
-  return Object.fromEntries(
-    ['pan', 'tilt'].map((axis) => [
-      axis,
-      {
-        value: Math.round(degrees(look[axis])),
-        min: Math.ceil(degrees(look.range[axis][0])),
-        max: Math.floor(degrees(look.range[axis][1])),
-      },
-    ]),
-  );
+  const axis = (name) => ({
+    value: Math.round(degrees(look[name])),
+    min: Math.ceil(degrees(look.range[name][0])),
+    max: Math.floor(degrees(look.range[name][1])),
+  });
+  let locked = null;
+  if (teleop.head.fault) locked = 'The head faulted.';
+  else if (teleop.head.returning) locked = 'The head is going back to its rest.';
+  else if (teleop.task?.recording?.active) locked = 'An episode is recording: the head stays where it is.';
+  return { pan: axis('pan'), tilt: axis('tilt'), table: Boolean(look.table), locked };
 }

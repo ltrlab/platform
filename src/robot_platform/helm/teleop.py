@@ -2158,10 +2158,17 @@ class TeleopCore:
             )
 
     def head_look(self, request):
-        """Aim the simulated head for when no headset steers it (helm.head_teleop.HeadTeleop.aim)."""
+        """Aim the head for when no headset steers it (helm.head_teleop.HeadTeleop.aim): it goes there while the arms
+        hold or follow. Never during an episode: its camera's view is part of what the episode shows."""
         head = getattr(self, 'head', None)
-        if head is None or getattr(head, 'aim', None) is None or head.session is None:
-            raise ValueError('This session has no simulated head')
+        if head is None or head.session is None:
+            raise ValueError('This session has no head')
+        if head.fault:
+            raise ValueError(f'The head faulted: {head.fault}')
+        capture = getattr(self, 'task_capture', None)
+        health = getattr(capture, 'health', None) or getattr(capture, 'snapshot', None)
+        if health is not None and (health().get('recording') or {}).get('active'):
+            raise ValueError('An episode is recording: stop it before moving the head')
         return head.aim(request)
 
     def _head_status(self):
@@ -3175,6 +3182,9 @@ class TeleopSession:
         self.grip_defaults = GripFeedback(self.profile.get('grip_feedback')).settings()
         self.grip_saved = self._load_grip_settings()
         self.grip_settings = dict(self.grip_defaults, **self.grip_saved)
+        # Where the operator last aimed the head (head_look), for every later session; a simulation's own starts at
+        # its table each time.
+        self.head_aim_path = Path(runs) / (helm.asset_id + '-teleop') / 'head-aim.json'
         self.core_factory = core_factory  # Tests: run a core in a thread instead of a process.
         self.leader_factory = leader_factory  # Previews/tests: 'module:function' instead of USB leaders.
         if target not in self.TARGETS:
@@ -3374,6 +3384,7 @@ class TeleopSession:
                 'servo': load_servo(paths['servo']),
                 'camera': head.load_document(paths['camera']),
                 'twin': twin,
+                'aim': self._load_head_aim(),
             }
         except (OSError, ValueError, KeyError):
             return None
@@ -3395,6 +3406,20 @@ class TeleopSession:
                 reference = head.virtual_reference(head.load_profile(ROOT / head.PROFILE))
             return reference
         except (OSError, ValueError, KeyError):
+            return None
+
+    def _load_head_aim(self):
+        """The operator's last aim of the head ({neck joint: CAD rad}), or None: its zero. An unreadable file is None
+        too; the next aim rewrites it."""
+        from robot_platform.neck import clearance
+
+        if self.simulation is not None:
+            return None
+        try:
+            saved = json.loads(self.head_aim_path.read_text(encoding='utf-8'))
+            aim = {joint: float(saved[axis]) for axis, joint in (('pan', clearance.PAN), ('tilt', clearance.TILT))}
+            return aim if all(math.isfinite(value) for value in aim.values()) else None
+        except (OSError, ValueError, TypeError, KeyError):
             return None
 
     def _load_grip_settings(self):
@@ -3941,10 +3966,16 @@ class TeleopSession:
         return self._request('agent', payload, timeout=timeout)
 
     def head_look(self, payload, timeout=5.0):
-        """Aim the simulated head for when no headset steers it ({'pan', 'tilt'} or {'home': True})."""
+        """Aim the running session's head for when no headset steers it ({'pan', 'tilt'}, CAD rad, or {'table': True};
+        helm.head_teleop.HeadTeleop.aim), and keep the aim for every later session."""
+        if self._view.get('phase') != 'running':
+            raise ValueError('Start a teleop session first')
+        self._wait_for_still()
+        aim = self._request('head_look', payload, timeout=timeout)
         if self.simulation is None:
-            raise ValueError('Only a simulated head is aimed without a headset')
-        return self._request('head_look', payload, timeout=timeout)
+            self.head_aim_path.parent.mkdir(parents=True, exist_ok=True)
+            self.head_aim_path.write_text(json.dumps(aim) + '\n', encoding='utf-8')
+        return aim
 
     def set_zero(self, timeout=5.0):
         """The leaders' pose now becomes the zero; saved through the Leaders workspace."""

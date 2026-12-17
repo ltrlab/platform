@@ -820,6 +820,53 @@ def test_saved_settings_stay_within_bounds():
             validate_settings(bad)
 
 
+def test_the_heads_aim_is_kept_for_every_later_session(tmp_path):
+    import json
+    from robot_platform.helm.teleop import TeleopSession
+
+    helm = SimpleNamespace(
+        profile_path=ROOT / 'config/devices/minerva-joint-calibration.json',
+        bindings={},
+        mapping={},
+        saved_limits={'joints': {}},
+        asset_id='minerva-production-01',
+    )
+    fake = FakeCore()
+    fake.head_look = lambda request: {'pan': 0.1, 'tilt': -0.6} if request == {'table': True} else request
+    leaders = SimpleNamespace(saved=None, missing=lambda routes: [], store_reference=lambda zero: None)
+    make = lambda **options: TeleopSession(  # noqa: E731
+        helm,
+        ROOT / 'config/devices/minerva-teleop.json',
+        runs=tmp_path,
+        leaders=leaders,
+        core_factory=lambda bundle: fake,
+        **options,
+    )
+    session = make()
+    assert session._head_bundle()['aim'] is None  # Never aimed: its zero.
+    with pytest.raises(ValueError, match='Start a teleop session'):
+        session.head_look({'pan': 0.1})
+    session.start()
+    try:
+        deadline = time.monotonic() + 5.0
+        while session.snapshot()['phase'] != 'running':
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        assert session.head_look({'table': True}) == {'pan': 0.1, 'tilt': -0.6}
+        session._view['state'], session.still_busy = 'HOLD', lambda: True
+        with pytest.raises(ValueError, match='still'):  # A camera still needs the head where it is.
+            session.head_look({'pan': 0.0})
+    finally:
+        session.stop()
+    assert make()._head_bundle()['aim'] == {'neck_z': 0.1, 'neck_y': -0.6}
+    for unreadable in ('{', '[]', '{"pan": 1}', '{"pan": NaN, "tilt": 0}'):
+        session.head_aim_path.write_text(unreadable, encoding='utf-8')
+        assert make()._head_bundle()['aim'] is None
+    session.head_aim_path.write_text(json.dumps({'pan': 0.1, 'tilt': -0.6}), encoding='utf-8')
+    simulated = make(simulation={'task_scene': False})
+    assert simulated._head_bundle()['aim'] is None  # A simulated head starts at its own table.
+
+
 def test_an_earlier_laws_saved_settings_are_dropped_not_fatal(tmp_path):
     import json
     from robot_platform.helm.teleop import TeleopSession

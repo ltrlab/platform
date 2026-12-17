@@ -183,7 +183,7 @@ position commands, **collision checking off**.
 
 | Row | Options |
 |---|---|
-| **Receiver** | **Virtual** (no motors move). **Live**: **Left**, **Right**, **Both**, or **Head** (the head alone, steered by the headset; the arms are left as they are). Live needs the wired route and the loop on the Jetson. |
+| **Receiver** | **Virtual** (no motors move). **Live**: **Left**, **Right**, **Both**, or **Head** (the head alone, steered by the headset or the Head card; the arms are left as they are). Live needs the wired route and the loop on the Jetson. |
 | **Mode** | **Direct** (drive and record, pedal A), **Calibrate** (camera stills, nothing recorded), **Policy** (a trained policy drives) |
 | **Input** | **GELLO** (the leaders) or **Headset** (the Quest's controllers drag the grippers; not recorded) |
 
@@ -261,8 +261,16 @@ session start (**Apply for next session**, **Revert edits**, **Restore profile d
 
 The neck is two Feetech servos on their own receiver; **Head** appears in the Teleop panel while a session drives it. A
 teleop session runs the head with the arms and uses the same keys. The head follows the headset while its latest pose is at most
-0.2 s old, holds its last target until that pose is a second old, then returns to its zero; without a headset it holds at zero.
-It follows at most 0.7 rad/s inside its limits and shoulder clearance.
+0.2 s old, holds its last target until that pose is a second old, then looks where the Head card aims it (straight ahead until
+you aim it). It follows at most 0.7 rad/s inside its limits and shoulder clearance.
+
+**Pose it without a headset**, as when the leaders drive the arms: the Head card's **Pan** and **Tilt** sliders aim it, **Look at
+the table** aims it at the table where the measured workcell has it (a start: set it finely with the sliders and the head camera's
+picture), and **Straight ahead** levels it. Hold the arms first (T, or pedal B), so you can let go of the leaders: the head moves
+while the arms hold, at 0.3 rad/s at most, and stays there when you engage again. It moves while the arms follow too. Limp (Idle),
+it goes there once it is engaged. The aim is kept for every later session, so the head camera sees the same view in each; check the
+picture before recording. An episode locks it. Return (X) takes the head back to its rest as always. To pose the head
+with the arms' motors off, choose the receiver **Live: Head**.
 
 To steer it: on the Quest's browser open `https://<robot-address>:8760/xr` (accept the certificate, log in), look straight
 ahead and level and press Start head tracking. The head follows once the session is engaged (T). A trigger pull, a thumbstick

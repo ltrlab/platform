@@ -140,7 +140,7 @@ Helm's cameras: left wrist (port 5563), right wrist (5565), head (5564), all on 
 
 - The page will not load or says to log in: open `https://<robot-address>:8760/xr`, accept the certificate, log in. A Helm
   restart ends the login.
-- The head does not move: the session must be engaged (T) and the head included (a head fault shows in the Head card). Press
+- The head does not move: the session must be engaged (T), or the arms hold while the Head card aims it, and the head included (a head fault shows in the Head card). Press
   **Start head tracking** after looking straight ahead; **Zero headset** re-centres.
 - The picture is nearly still on a hotspot or the internet: use `/xr?remote` ([remote headset](REMOTE_HEADSET.md)). If the
   button beside Start says "Use the remote link" you are on the ordinary one.

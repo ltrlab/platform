@@ -173,3 +173,14 @@ def test_the_neck_looks_where_the_workcells_own_head_camera_does():
         assert abs(across) < 1e-6 and abs(down) < 1e-6 and 0.3 < ahead < 1.5
     with pytest.raises(ValueError, match='cannot look at'):
         neck.look_at(neck.camera.pose({})[:3, 3])  # Where it is itself.
+
+
+def test_the_head_profiles_table_is_where_the_measured_workcells_is():
+    """Helm's Look at the table on the robot, whose releases leave the workcell file out: a workcell measured again
+    needs the profile's angles written again."""
+    from robot_platform.simulation.workcell import head_camera_target, resolve
+
+    profile = json.loads((ROOT / 'config/devices/minerva-head.json').read_text(encoding='utf-8'))['table_look']
+    workcell = resolve(str(ROOT / 'config/devices/simulation/minerva-production-01-workcell.json'))
+    looks = Neck(SPEC).look_at(head_camera_target(workcell))
+    assert {joint: profile[joint] for joint in looks} == pytest.approx(looks, abs=1e-3)

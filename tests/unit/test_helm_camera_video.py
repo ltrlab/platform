@@ -474,7 +474,7 @@ def test_the_page_aims_the_overview_in_simulation_only(helm):
     asyncio.run(run())
 
 
-def test_only_a_simulated_head_is_aimed_from_the_page(helm):
+def test_the_page_aims_the_sessions_head_simulated_or_not(helm):
     from types import SimpleNamespace
 
     from aiohttp.test_utils import TestClient, TestServer
@@ -491,15 +491,15 @@ def test_only_a_simulated_head_is_aimed_from_the_page(helm):
     async def run():
         app = create_app(helm, SimulationLink(), simulation_only=True, teleop=teleop, token='secret')
         async with TestClient(TestServer(app)) as client:
-            assert (await client.post('/api/helm/sim/head', json={'pan': 0.1})).status == 403  # No token.
-            reply = await client.post('/api/helm/sim/head', json={'pan': 0.1}, headers=headers)
+            assert (await client.post('/api/helm/teleop/head/look', json={'pan': 0.1})).status == 403  # No token.
+            reply = await client.post('/api/helm/teleop/head/look', json={'pan': 0.1}, headers=headers)
             assert reply.status == 200 and (await reply.json())['look'] == {'pan': 0.1, 'tilt': -0.5}
         async with TestClient(TestServer(create_app(helm, SimulationLink(), teleop=teleop, token='secret'))) as client:
-            robot = await client.post('/api/helm/sim/head', json={'pan': 0.1}, headers=headers)
-            assert robot.status == 422 and 'Only a simulated head' in await robot.text()
+            robot = await client.post('/api/helm/teleop/head/look', json={'table': True}, headers=headers)
+            assert robot.status == 200 and (await robot.json())['look'] == {'pan': 0.1, 'tilt': -0.5}
 
     asyncio.run(run())
-    assert aimed == [{'pan': 0.1}]
+    assert aimed == [{'pan': 0.1}, {'table': True}]
 
 
 def test_slow_websocket_has_bounded_send_and_does_not_block_state(helm, monkeypatch):

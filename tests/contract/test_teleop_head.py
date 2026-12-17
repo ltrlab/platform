@@ -86,6 +86,30 @@ def test_a_headset_pose_steers_the_head_while_the_arms_follow_the_leaders(core):
     assert core.head.state == 'DISABLED'
 
 
+def test_the_operator_aims_the_head_from_helm_while_the_arms_hold_but_never_during_an_episode(core):
+    core, clock = core
+    for key in ('I', 'E'):
+        run(core, clock, key)
+    run(core, clock, 'T', until='TELEOP', limit=1000)
+    run(core, clock, 'T', until='HOLD', limit=100)
+    arms = dict(core._measured())
+    assert core.head_look({'pan': 0.2, 'tilt': -0.3}) == pytest.approx({'pan': 0.2, 'tilt': -0.3})
+    run(core, clock, limit=400)
+    assert core.view()['head']['joints'] == pytest.approx({'neck_z': 0.2, 'neck_y': -0.3}, abs=0.01)
+    assert core.session.lifecycle.state == 'HOLD' and core._measured() == pytest.approx(arms, abs=1e-3)
+    core.task_capture = type('Capture', (), {'health': lambda self: {'recording': {'active': True}}})()
+    with pytest.raises(ValueError, match='An episode is recording'):
+        core.head_look({'pan': 0.0})
+    core.task_capture = None
+    run(core, clock, 'T', until='TELEOP', limit=1000)
+    run(core, clock, limit=100)
+    assert core.head.state == 'TELEOP' and core.head.source == 'look'
+    core.head.fault = 'test'
+    with pytest.raises(ValueError, match='The head faulted'):
+        core.head_look({'pan': 0.0})
+    core.head.fault = None
+
+
 def test_a_head_fault_holds_the_arms(core):
     core, clock = core
     for key in ('I', 'E'):
@@ -151,6 +175,51 @@ def live(core, key=None, *, until=None, limit=1):
             return
         time.sleep(max(0.0, started + core.period_s - time.perf_counter()))
     assert until is None, f'still {core.session.lifecycle.state}: {core.message}'
+
+
+@pytest.mark.serial  # Real time: the head's process, answering at its ticks.
+def test_a_live_heads_process_takes_the_operators_aim():
+    from robot_platform.helm.head_teleop import HeadProcess
+
+    process = HeadProcess(drooped_head(), live=False, open_harness=Ticking)
+    with pytest.raises(ValueError, match='still starting'):
+        process.aim({'pan': 0.1})
+
+    def wait(test, what):
+        end = time.perf_counter() + 20.0
+        while not test():
+            assert time.perf_counter() < end, (what, process.status())
+            time.sleep(0.02)
+
+    near = lambda pan, tilt: (
+        lambda: (
+            process.status().get('joints')
+            == pytest.approx(  # noqa: E731
+                {'neck_z': pan, 'neck_y': tilt}, abs=0.02
+            )
+        )
+    )
+    process.build()
+    try:
+        wait(lambda: process.status().get('look'), 'its first status')
+        process.post('idle')
+        wait(lambda: process.state == 'IDLE', 'idle')
+        process.post('enable')
+        wait(lambda: process.state == 'HOLD', 'enable')
+        process.aim({'pan': -0.2})  # Two sliders' aims in one status: the second keeps the first's axis.
+        assert process.aim({'tilt': -0.3}) == pytest.approx({'pan': -0.2, 'tilt': -0.3})
+        wait(near(-0.2, -0.3), 'the aim')
+        assert process.status()['source'] == 'posing'
+        table = process.status()['look']['table']  # The head profile's, as low as this head goes.
+        assert table['tilt'] < -0.6 and process.aim({'table': True}) == pytest.approx(table)
+        wait(near(table['pan'], table['tilt']), 'the table')
+        assert process.aim({'pan': 9.0})['pan'] == pytest.approx(process.status()['look']['range']['pan'][1])
+        for wrong in ({}, {'pan': float('nan')}, {'table': False}):
+            with pytest.raises(ValueError):
+                process.aim(wrong)
+        assert process.fault is None
+    finally:
+        process.close()
 
 
 @pytest.mark.serial  # The arms' 8 ms ticks on this computer's clock: 10 slow ones beside the gate's workers (2026-11-01).

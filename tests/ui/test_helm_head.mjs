@@ -16,15 +16,29 @@ assert.deepEqual([idle.shown, idle.fault, idle.zero], [true, false, false]);
 assert.equal(idle.readout, 'Head hold');
 assert.equal(idle.headset, 'No headset: the head holds at its zero. On the Quest, open https://minerva:8760/xr');
 
-// A simulated head without a headset is aimed by sliders, in whole degrees inside its range; no other head has them.
+// Without a headset the sliders aim the head, in whole degrees inside its range.
 const look = { pan: 0.0434, tilt: -0.912, range: { pan: [-0.964, 0.964], tilt: [-0.964, 0.964] } };
 const aimed = headView({ head: { state: 'TELEOP', source: 'look', look } }, {}, 'h');
 assert.equal(aimed.readout, 'Head teleop · looking where it is aimed');
-assert.match(aimed.headset, /^No headset: the sliders aim the simulated head/);
+assert.equal(aimed.headset, 'No headset: the sliders aim the head. It moves slowly, while the arms hold or follow.');
+assert.match(headView({ head: { state: 'IDLE', look } }, {}, 'h').headset, /It goes there once it is engaged \(T\)\.$/);
+assert.equal(
+  headView({ head: { state: 'TELEOP', source: 'posing', look } }, {}, 'h').readout,
+  'Head posed from here · the arms hold',
+);
 assert.deepEqual(lookView({ phase: 'running', head: { look } }), {
   pan: { value: 2, min: -55, max: 55 },
   tilt: { value: -52, min: -55, max: 55 },
+  table: false,
+  locked: null,
 });
+assert.equal(lookView({ phase: 'running', head: { look: { ...look, table: { pan: 0, tilt: -0.9 } } } }).table, true);
+// They are locked while an episode records, and while the head faulted or goes back to its rest.
+const locked = (teleop) => lookView({ phase: 'running', ...teleop, head: { look, ...teleop.head } }).locked;
+assert.match(locked({ task: { recording: { active: true } } }), /^An episode is recording/);
+assert.equal(locked({ task: { recording: { active: false } } }), null);
+assert.match(locked({ head: { fault: 'no bus' } }), /faulted/);
+assert.match(locked({ head: { returning: 'centre' } }), /going back to its rest/);
 assert.equal(lookView({ phase: 'running', head: { look: null } }), null);
 assert.equal(lookView({ phase: 'stopped', head: { look } }), null);
 assert.equal(lookView(null), null);

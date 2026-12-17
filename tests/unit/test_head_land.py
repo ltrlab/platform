@@ -135,6 +135,7 @@ def test_a_restart_times_its_first_cycle_from_after_the_rearm():
             return {'action': action}
 
     head = object.__new__(HeadTeleop)
+    head._aims = 0
     head.fault, head.session, head.receiver, head.restarts = (
         'Head receiver stopping: requested_stop',
         Session(),

@@ -235,7 +235,20 @@ arms' speed caps, alignment and braking near the ends apply. It cycles every 40 
 - **The Head card,** under the gripper card, says:
   - what the head does: its state, whether it follows the headset, holds or sits at its zero, or its fault;
   - whether a headset tracks: its name, rate, yaw and pitch;
-  - without a headset, the address of the headset page.
+  - without a headset, the address of the headset page, or that the sliders aim the head.
+- **Posed from Helm** (2026-12-16; `HeadTeleop.aim`, `POST /api/helm/teleop/head/look`): the card's sliders aim the head for
+  when no headset steers it, in place of its zero.
+  - While the arms hold, an aim engages the head alone (`posing`). The operator's hands are off the leaders then, and arms that
+    followed would follow the leaders as they sank. A headset does not steer it until the arms go on; their next action (T, X, H)
+    takes the head with them.
+  - It goes at its alignment speed (0.3 rad/s), whatever the arms do, inside its usable range and clear of the shoulder.
+  - A limp head is never raised by an aim: it goes there at the next Engage. An aim is refused while an episode records and while
+    the head has a fault.
+  - Helm keeps the last aim (`<runs>/<asset>-teleop/head-aim.json`, the neck's CAD angles) and gives it to every later session
+    but a simulated one, which starts at its own table.
+  - Look at the table takes the head profile's `table_look`: the angles that look at the measured workcell's table
+    (`simulation.workcell.head_camera_target`). Robot releases leave the workcell file out, so the angles are written in
+    the profile, and a test compares them with it. Its table and camera poses are partly placeholders: a start, not an aim.
 - **Inside the headset** (`static/xr_scene.js`, three.js, passthrough where the headset has it. The status line, the
   status panel and the bar described below have given way to a ring of controls on A or X, and the wrist pictures sit
   on the model's wrists: [HEADSET_3D_PLAN.md](../../architecture/HEADSET_3D_PLAN.md), "The ring of controls"):

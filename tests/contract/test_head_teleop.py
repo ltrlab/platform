@@ -98,12 +98,10 @@ def test_the_head_follows_a_fresh_headset_pose_then_holds_and_returns_to_zero(te
 
 def test_a_simulated_head_looks_where_it_is_aimed_until_a_headset_steers_it(teleop):
     """helm --sim without a headset: the head starts looking at the task (`look`), is aimed by Helm's sliders, gives
-    way to a headset and goes back to its aim after it. No other head is aimed: it holds at its zero."""
+    way to a headset and goes back to its aim after it."""
     plain, clock = teleop
-    with pytest.raises(ValueError, match='Only a simulated head'):
-        plain.aim({'pan': 0.1})
-    assert plain.status()['look'] is None
-    core = HeadTeleop(dict(plain.bundle, look={'neck_z': 0.1, 'neck_y': -0.5}), live=False, clock=clock)
+    simulated = dict(plain.bundle, look={'neck_z': 0.1, 'neck_y': -0.5})
+    core = HeadTeleop(simulated, live=False, clock=clock)  # Its own table, not the head profile's.
     core.build()
     try:
         joints = lambda: core.status()['joints']  # noqa: E731
@@ -121,11 +119,91 @@ def test_a_simulated_head_looks_where_it_is_aimed_until_a_headset_steers_it(tele
         assert core.source == 'look' and joints() == pytest.approx({'neck_z': -0.2, 'neck_y': -0.5}, abs=0.01)
         low = core.status()['look']['range']['tilt'][0]
         assert core.aim({'tilt': -3.0})['tilt'] == pytest.approx(low)  # Past its range: its end.
-        assert core.aim({'home': True}) == pytest.approx({'pan': 0.1, 'tilt': -0.5})
-        for wrong in ({}, {'yaw': 1.0}, {'pan': 'left'}, {'pan': float('nan')}, {'home': False}):
+        assert core.aim({'table': True}) == pytest.approx({'pan': 0.1, 'tilt': -0.5})  # Where it started.
+        for wrong in ({}, {'yaw': 1.0}, {'pan': 'left'}, {'pan': float('nan')}, {'table': False}):
             with pytest.raises(ValueError):
                 core.aim(wrong)
         assert core.fault is None
+    finally:
+        core.close()
+
+
+def neck(core):
+    joints = core.status()['joints']
+    return joints['neck_z'], joints['neck_y']
+
+
+def test_aimed_while_the_arms_hold_the_head_alone_goes_there_then_follows_on_with_them(teleop):
+    """The operator poses the head from Helm with the leaders let go of, so while the arms hold (T): the head goes
+    there by itself, at its alignment speed, and stays. A headset steers it again only once the arms go on."""
+    core, clock = teleop
+    for action in ('idle', 'enable'):
+        run(core, clock, 0.2, action)
+    run(core, clock, 1.0)
+    assert core.state == 'HOLD' and not core.posing  # Nothing moves it until it is aimed.
+    assert core.aim({'pan': 0.2, 'tilt': -0.5}) == pytest.approx({'pan': 0.2, 'tilt': -0.5})
+    speeds, last = [], neck(core)
+    for _ in range(100):
+        run(core, clock, 0.04)
+        now = neck(core)
+        speeds.append(max(abs(a - b) for a, b in zip(now, last)) / 0.04)
+        last = now
+    assert core.posing and core.source == 'posing' and last == pytest.approx((0.2, -0.5), abs=0.01)
+    assert 0.1 < max(speeds) < 1.2 * core.speeds['head_tilt']['align']
+    run(core, clock, 2.0, pose=(0.0, 0.3))
+    assert neck(core) == pytest.approx((0.2, -0.5), abs=0.01)  # A headset does not move it while the arms hold.
+    run(core, clock, 0.1, 'engage')  # The arms follow: the head on from where it is, with them.
+    assert not core.posing and core.state == 'TELEOP'
+    run(core, clock, RETURN_AFTER_S + 1.0)
+    assert core.source == 'look' and neck(core) == pytest.approx((0.2, -0.5), abs=0.01)
+    core.aim({'pan': 0.0})  # While the arms follow it moves too, as slowly.
+    run(core, clock, 0.3)
+    assert neck(core)[0] > 0.1
+    run(core, clock, 2.0)
+    assert neck(core) == pytest.approx((0.0, -0.5), abs=0.01)
+    run(core, clock, 0.2, 'disengage')
+    assert core.state == 'HOLD' and not core.posing  # T holds it with the arms.
+    core.aim({'tilt': -0.2})
+    run(core, clock, 2.0)
+    run(core, clock, 0.1, 'shutdown')  # Return from there: back to its zero, then its rest.
+    assert core.returning and not core.posing
+    run(core, clock, 10.0)
+    assert core.state == 'DISABLED' and core.fault is None
+
+
+def test_an_aim_never_raises_a_limp_head_and_is_where_its_next_engage_goes(teleop):
+    core, clock = teleop
+    core.aim({'tilt': -0.4})
+    run(core, clock, 0.5)
+    assert core.state == 'DISABLED'
+    run(core, clock, 0.2, 'idle')
+    core.aim({'tilt': -0.3})
+    run(core, clock, 0.5)
+    assert core.state == 'IDLE' and not core.posing
+    run(core, clock, 1.0, 'enable')
+    assert core.state == 'HOLD' and not core.posing and neck(core)[1] == pytest.approx(0.0, abs=0.01)
+    run(core, clock, 3.0, 'engage')
+    assert neck(core) == pytest.approx((0.0, -0.3), abs=0.01)
+
+
+def test_a_session_starts_with_the_operators_last_aim_and_knows_where_the_table_is(teleop):
+    plain, clock = teleop
+    look = plain.status()['look']
+    # The head profile's table, nearly straight ahead and past this head's range: its end.
+    assert look['table'] == pytest.approx({'pan': 0.0428, 'tilt': look['range']['tilt'][0]})
+    plain.table = None
+    with pytest.raises(ValueError, match='Where the table is is not known'):
+        plain.aim({'table': True})
+    core = HeadTeleop(dict(plain.bundle, aim={'neck_z': -0.1, 'neck_y': -0.45}), live=False, clock=clock)
+    core.build()
+    try:
+        look = core.status()['look']
+        assert (look['pan'], look['tilt']) == pytest.approx((-0.1, -0.45))
+        run(core, clock, 0.2, 'idle')
+        assert neck(core) == pytest.approx((0.0, 0.0), abs=0.01)  # It starts where it rests, not where it looks.
+        run(core, clock, 0.2, 'enable')
+        run(core, clock, 3.0, 'engage')
+        assert core.source == 'look' and neck(core) == pytest.approx((-0.1, -0.45), abs=0.01)
     finally:
         core.close()
 
@@ -212,6 +290,10 @@ def test_with_its_shoulder_clearance_the_head_never_reaches_the_shoulder_followi
         follow(4.0, (0.75, -0.75))  # Then turned far to the side, still looking all the way down.
         assert pose_now() == (pytest.approx(0.75, abs=0.01), pytest.approx(-0.3, abs=0.01))  # As far down as clears it.
         assert core.status()['clearance'] == {'limited': True}
+        follow(0.2, action='disengage')  # Aimed there from Helm, the arms holding: as clear of it on the way.
+        core.aim({'pan': -0.75, 'tilt': -0.75})
+        follow(12.0)
+        assert core.posing and pose_now() == (pytest.approx(-0.75, abs=0.01), pytest.approx(-0.3, abs=0.01))
         follow(0.2, action='shutdown')
         follow(15.0)  # Return: back to its zero, then down to where it rests (drooped), and disabled there.
         rest = core.rest_target['head_tilt'] - core.centre['head_tilt']

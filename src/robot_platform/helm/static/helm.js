@@ -852,6 +852,13 @@ function renderHead(state) {
   $('head-restart').hidden = !view.restart;
   const look = lookView(state.teleop);
   $('head-look').hidden = !look;
+  if (look) {
+    for (const id of ['head-pan', 'head-tilt', 'head-look-table', 'head-look-ahead'])
+      $(id).disabled = Boolean(look.locked);
+    $('head-look-table').hidden = !look.table;
+    $('head-look-note').textContent =
+      look.locked || (state.mode === 'simulation' ? 'Not kept in simulation.' : 'Kept for later sessions.');
+  }
   if (!look || performance.now() - headAimedAt < 1000) return; // The sliders are the operator's while they move them.
   for (const axis of ['pan', 'tilt']) {
     const slider = $(`head-${axis}`);
@@ -860,14 +867,14 @@ function renderHead(state) {
     showAim(axis);
   }
 }
-// The simulated head's sliders: the newest aim, at most ten a second.
+// The head's sliders: the newest aim, at most ten a second.
 let headAim = null,
   headAimedAt = -Infinity;
 const showAim = (axis) =>
   ($(`head-${axis}-value`).textContent = signedDegrees((Number($(`head-${axis}`).value) * Math.PI) / 180));
 async function aimHead(aim) {
   try {
-    await request('/api/helm/sim/head', aim);
+    await request('/api/helm/teleop/head/look', aim);
   } catch (error) {
     say(error.message, 'bad');
   }
@@ -885,10 +892,14 @@ for (const axis of ['pan', 'tilt']) {
     showAim(axis);
   };
 }
-$('head-look-home').onclick = () => {
-  headAimedAt = -Infinity;
-  aimHead({ home: true });
-};
+for (const [id, aim] of [
+  ['head-look-table', { table: true }],
+  ['head-look-ahead', { pan: 0, tilt: 0 }],
+])
+  $(id).onclick = () => {
+    headAimedAt = -Infinity;
+    aimHead(aim);
+  };
 $('head-zero').onclick = () =>
   act('/api/helm/xr/zero', {}, "Zeroed: where the headset looks is the head's straight ahead.");
 $('head-restart').onclick = () => act('/api/helm/teleop/head/restart', {}, 'Restarting the head…');

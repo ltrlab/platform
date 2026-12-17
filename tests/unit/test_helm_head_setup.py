@@ -356,6 +356,7 @@ def test_live_sessions_take_the_head_only_once_its_shoulder_clearance_is_saved(r
     )
     session = TeleopSession.__new__(TeleopSession)  # Only its head bundle: no profile, routes or settings needed.
     session.helm, session.receiver = helm, {'mode': 'live', 'arm': 'both'}
+    session.simulation, session.head_aim_path = None, tmp_path / 'head-aim.json'
     assert session._head_bundle() is None  # Reference and limits, no clearance: the head stays out.
     session.receiver = {'mode': 'virtual'}
     assert session._head_bundle()['limits']['reference_id'] == setup.reference['id']  # Rehearsals take it.

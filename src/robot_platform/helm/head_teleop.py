@@ -2,8 +2,9 @@
 Engage, Return, Disable) as the arms, one session for both.
 
 Its target is the operator's headset (helm.xr: yaw turns neck_z, pitch turns neck_y, one to one from the headset's
-zero) while a pose is fresh. Without one it holds its last target for a moment, then goes back to its zero pose, so
-with no headset at all the head holds still at zero. Every target goes through the arms' lifecycle classes (the
+zero) while a pose is fresh. Without one it holds its last target for a moment, then looks where the operator aimed it
+from Helm (aim), at its zero pose until then. Aimed while the arms hold, it goes there by itself: the operator's hands
+are off the leaders then, which the arms would otherwise follow. Every target goes through the arms' lifecycle classes (the
 direct law: speed caps, alignment, braking near the ends) and the head receiver's own limits. With its shoulder
 clearance saved (neck.clearance), each target keeps clear of the shoulder too, and steps there so its path does.
 
@@ -60,6 +61,23 @@ def _thread_usage():
         return time.thread_time(), None
 
 
+def aimed(request, now, range_, table=None):
+    """Where the operator's request aims the head, as the neck's CAD angles inside its range ({'pan', 'tilt'}, rad):
+    {'pan', 'tilt'}, a missing one staying as `now` has it, or {'table': True}, the workcell's table (`table`)."""
+    if request == {'table': True}:
+        if table is None:
+            raise ValueError('Where the table is is not known: aim the head with its sliders')
+        request = table
+    if not isinstance(request, dict) or not request or set(request) - {'pan', 'tilt'}:
+        raise ValueError('Aim the head with pan and tilt, or at the table')
+    if any(type(value) not in (int, float) or not math.isfinite(value) for value in request.values()):
+        raise ValueError('The head is aimed at finite angles')
+    return {
+        axis: min(max(float(request.get(axis, now[axis])), range_[axis][0]), range_[axis][1])
+        for axis in ('pan', 'tilt')
+    }
+
+
 class HeadTeleop:
     """`bundle`: the head's profile path, reference, limits and servo calibration (helm.tune's head bundle shape).
     Openers are injectable for tests, as the arms' are."""
@@ -83,9 +101,12 @@ class HeadTeleop:
         self.rest = None  # Where the head rested when the session began ({motor: raw rad}): Return ends there.
         self.rest_widened = {}  # Receiver bounds widened to reach that rest (neck.head.include_rest).
         self.returning = None  # Return's stage: 'centre' (to the reference), then 'rest'; None otherwise.
-        # A simulated head's own place to look without a headset ({motor: raw rad}; `bundle['look']`, the neck's CAD
-        # angles), and where it started; None for any other head, which goes to its zero.
-        self.look = self.look_home = None
+        # Where the head looks without a headset ({motor: raw rad}; None: its zero), as the operator aimed it (aim):
+        # the last session's aim (`bundle['aim']`); and where the table is (the profile's `table_look`). A simulated
+        # head starts and rests looking at the simulation's own table (`bundle['look']`). All are the neck's CAD angles.
+        self.look = self.table = None
+        self._aims, self._aimed = 0, 0  # Aims asked for, and the last one a cycle took.
+        self.posing = False  # Going where it is aimed while the arms hold (cycle).
         self._disable_next = False
         self.timings = deque(maxlen=TIMINGS)  # Each cycle's (_timing), for the fault record.
         self.restarts = 0  # Restarts that re-armed the head.
@@ -160,8 +181,10 @@ class HeadTeleop:
         self.axes = {
             row['actuator']: (joint, row['scale'], row['offset']) for joint, row in derived['joint_map'].items()
         }
-        if not self.live and self.bundle.get('look') is not None:
-            self.look = self.look_home = self._looking(self.bundle['look'])
+        simulated = None if self.live else self.bundle.get('look')
+        table, aim = simulated or self.profile.get('table_look'), simulated or self.bundle.get('aim')
+        self.table = None if table is None else self._looking(table)
+        self.look = None if aim is None else self._looking(aim)
         if self.live:
             receiver = self.open_receiver(config, reference)
 
@@ -180,7 +203,7 @@ class HeadTeleop:
                 low, high = self.usable[self.tilt]
                 self.rest[self.tilt] = low if self.clearance.down < 0 else high
             self.rest.update(self.bundle.get('rest_pose') or {})
-            if self.look is not None:
+            if simulated is not None:
                 self.rest.update(self.look)  # A simulated head starts, and Return ends, where it looks.
             # A rehearsal of a head resting past its range starts there too, as the real one does (_open_receiver).
             self.rest_widened = head.include_rest(derived, self.rest, self.bundle['limits'])
@@ -334,32 +357,26 @@ class HeadTeleop:
         return positions
 
     def aim(self, request):
-        """Aim a simulated head for when no headset steers it: {'pan', 'tilt'} (the neck's CAD angles, rad; a missing
-        one stays), or {'home': True} back to where it started. It moves as it follows a headset: in TELEOP, at its
-        own speeds and inside its range. Returns the angles it took. Refused for a real head."""
-        if self.look is None:
-            raise ValueError('Only a simulated head is aimed without a headset')
-        if request == {'home': True}:
-            self.look = dict(self.look_home)
-            return self._looks_at()
-        if not isinstance(request, dict) or not request or set(request) - {'pan', 'tilt'}:
-            raise ValueError('Aim the head with pan and tilt, or home')
-        if any(type(value) not in (int, float) or not math.isfinite(value) for value in request.values()):
-            raise ValueError('The head is aimed at finite angles')
-        now = self._looks_at()
-        self.look = self._looking(
-            {clearance.PAN: request.get('pan', now['pan']), clearance.TILT: request.get('tilt', now['tilt'])}
-        )
-        return self._looks_at()
+        """Aim the head for when no headset steers it (`aimed`), from Helm's Head card. It goes there at its alignment
+        speed, inside its range and clear of its shoulder: at once while it follows, or while the arms hold (`posing`);
+        limp, it goes there once it is engaged. Returns the angles it took."""
+        table = None if self.table is None else self._looks_at(self.table)
+        aim = aimed(request, self._looks_at(self.look or self.zero), self._look_range(), table)
+        self.look = self._looking({clearance.PAN: aim['pan'], clearance.TILT: aim['tilt']})
+        self._aims += 1
+        return self._looks_at(self.look)
 
-    def _looks_at(self):
-        angles = {joint: self.look[motor] * scale + offset for motor, (joint, scale, offset) in self.axes.items()}
+    def _looks_at(self, positions):
+        """`positions` ({motor: raw rad}) as the neck's CAD angles {'pan', 'tilt'}."""
+        angles = {joint: positions[motor] * scale + offset for motor, (joint, scale, offset) in self.axes.items()}
         return {'pan': angles[clearance.PAN], 'tilt': angles[clearance.TILT]}
 
     def _following(self, now):
         """The positions the head should take now ({motor: raw rad}) and where they come from."""
         if self.returning is not None:
             return dict(self.zero if self.returning == 'centre' else self.rest_target), 'returning'
+        if self.posing:  # The arms hold: only the operator's aim moves the head, never a headset.
+            return dict(self.look), 'posing'
         if self._pose is not None and now - self._pose[2] <= POSE_FRESH_S:
             self._held = self._positions({'neck_z': self._pose[0], 'neck_y': self._pose[1]})
             return self._held, 'headset'
@@ -372,10 +389,12 @@ class HeadTeleop:
         """Toward `desired` in steps the lifecycle takes whole, each clear of the shoulder: the lifecycle moves each
         joint at its own speed, so one long move toward a clear pose could cut through the corner below it. Aligning
         (ENGAGING), the head holds where it is; following, it goes at the alignment speed until it first reaches its
-        target, then at the head's speed; returning, at its shutdown speed. Without a clearance saved, `desired` as
-        it is, except returning: those steps keep the two stages a straight line each."""
+        target, then at the head's speed; going where it is aimed, always at the alignment speed; returning, at its
+        shutdown speed. Without a clearance saved, `desired` as it is, except returning (those steps keep the two
+        stages a straight line each) and going where it is aimed."""
         self.limited = False
-        floor = self.clearance or (clearance.unbounded() if self.returning is not None else None)
+        aiming = self.source in ('look', 'posing')
+        floor = self.clearance or (clearance.unbounded() if aiming or self.returning is not None else None)
         if floor is None:
             return desired
         measured = {row['name']: row['position'] for row in (self.session.last_feedback or [])}
@@ -397,7 +416,7 @@ class HeadTeleop:
         goal = (desired[pan] - centre[pan], desired[tilt] - centre[tilt])
         cleared = floor.clamp(*goal)
         self.limited = cleared != goal
-        pace = 'return' if self.returning is not None else 'follow' if self._aligned else 'align'
+        pace = 'return' if self.returning is not None else 'follow' if self._aligned and not aiming else 'align'
         limit = tuple(SPEED_SHARE * self.speeds[name][pace] * PERIOD_S for name in (pan, tilt))
         step = floor.step((self._stepped[pan] - centre[pan], self._stepped[tilt] - centre[tilt]), cleared, limit)
         self._stepped = {pan: centre[pan] + step[0], tilt: centre[tilt] + step[1]}
@@ -432,6 +451,9 @@ class HeadTeleop:
             return None
         if self._disable_next:  # Back where it rested: its torque goes.
             self._disable_next, action = False, 'disable'
+        if action is not None and self.posing:
+            # The arms go on: the head with them. Engaged, it follows on from where it is, aligning again first.
+            self.posing, self._aligned = False, False
         if action == 'shutdown':
             # Return: limp already (Idle), it rests where it is; powered, it goes back to its reference, then down
             # to where it rested, following (from Hold it engages first, where it is), and is disabled there.
@@ -455,6 +477,11 @@ class HeadTeleop:
         # stall), starts the grid again from now.
         on_grid = action is None and self._due is not None and started - self._due < PERIOD_S / 2
         due, self._due = self._due, (self._due if on_grid else started) + PERIOD_S
+        if action is None and self._aimed != self._aims:
+            # Aimed while the arms hold: the head alone engages, and stays where it is aimed until their next action.
+            self._aimed = self._aims
+            if self.state == 'HOLD' and self.returning is None:
+                action, self.posing = 'engage', True
         usage, before, timed = _thread_usage(), self.session.last_cycle, False
         try:
             target = self._target(started)
@@ -566,6 +593,7 @@ class HeadTeleop:
         self.fault, self._due, self._held = None, None, None
         self._stepped, self._aligned, self.limited = None, False, False
         self.returning, self._disable_next = None, False
+        self.posing, self._aimed = False, self._aims
         self.restarts += 1
         return record
 
@@ -628,8 +656,15 @@ class HeadTeleop:
             'camera_twin': getattr(self, 'camera_twin', None),
             # Whether the shoulder clearance holds the head above where the headset looks, this cycle.
             'clearance': None if self.clearance is None else {'limited': self.limited},
-            # A simulated head's aim without a headset (aim): the neck's CAD angles now, and each one's range.
-            'look': None if self.look is None else dict(self._looks_at(), range=self._look_range()),
+            # Where the head is aimed for when no headset steers it (aim), as the neck's CAD angles, each one's range,
+            # and the table's where it is known; None until the head is built.
+            'look': None
+            if self.session is None
+            else dict(
+                self._looks_at(self.look or self.zero),
+                range=self._look_range(),
+                table=None if self.table is None else self._looks_at(self.table),
+            ),
         }
 
     def _at_rest(self):
@@ -750,8 +785,8 @@ LIMP = ('DISABLED', 'IDLE')  # The head's states with its torque off: nothing le
 def serve_head(bundle, live, conn, open_receiver=None, open_harness=None, verified=None):
     """The head in a process of its own (HeadProcess's child). It moves itself, and so its receiver's service, off
     the arms' CPUs, builds the head, and cycles it on its own grid (HeadLoop), steered over `conn` by the arms' loop:
-    ('action', action, number), ('pose', yaw, pitch) and ('close',). It answers ('built', scheduling) or ('fault',
-    reason) once, then ('status', head status, loop word) every cycle, and ('closed', error) as it ends. A lost
+    ('action', action, number), ('pose', yaw, pitch), ('aim', request) and ('close',). It answers ('built',
+    scheduling) or ('fault', reason) once, then ('status', head status, loop word) every cycle, and ('closed', error) as it ends. A lost
     channel (the arms' process gone) closes the head as ('close',) would. ('restart', number) re-arms a faulted head
     (HeadTeleop.restart) and cycles it again; the status word's `restart` is (the last number taken, its refusal or
     None). `verified`: the release's mesh digests the
@@ -792,6 +827,11 @@ def serve_head(bundle, live, conn, open_receiver=None, open_harness=None, verifi
                 elif message[0] == 'pose':
                     try:
                         head.pose(message[1], message[2])
+                    except ValueError:
+                        pass  # Checked on the arms' side already.
+                elif message[0] == 'aim':
+                    try:
+                        head.aim(message[1])
                     except ValueError:
                         pass  # Checked on the arms' side already.
             now = time.perf_counter()
@@ -910,6 +950,7 @@ class HeadProcess:
         self._wake = threading.Condition(self._lock)
         self._actions = deque()
         self._pose = None
+        self._aim = self._aimed = None  # The aim to send, and the last one taken here: the status is a cycle behind it.
         self._numbered = self._restarts = 0
         self._closing, self._closed = False, None
         self._process = self._conn = None
@@ -958,6 +999,18 @@ class HeadProcess:
         with self._wake:
             self._pose = (float(yaw), float(pitch))  # Only the newest goes.
             self._wake.notify()
+
+    def aim(self, request):
+        """HeadTeleop.aim, checked here against the head's last status and sent on: the newest only. Returns the
+        angles asked for, inside its range (the head's process keeps them clear of the shoulder too)."""
+        with self._wake:
+            look = (self._status or {}).get('look')
+            if look is None:
+                raise ValueError('The head is still starting')
+            # Both angles: an aim this one replaces before it went may have changed the other.
+            self._aim = self._aimed = aimed(request, self._aimed or look, look['range'], look.get('table'))
+            self._wake.notify()
+            return dict(self._aimed)
 
     # -- HeadLoop's face -------------------------------------------------------------------------
 
@@ -1046,15 +1099,19 @@ class HeadProcess:
     def _send(self):
         while True:
             with self._wake:
-                self._wake.wait_for(lambda: self._actions or self._pose is not None or self._closing)
-                actions, pose, closing = list(self._actions), self._pose, self._closing
+                self._wake.wait_for(
+                    lambda: self._actions or self._pose is not None or self._aim is not None or self._closing
+                )
+                actions, pose, aim, closing = list(self._actions), self._pose, self._aim, self._closing
                 self._actions.clear()
-                self._pose = None
+                self._pose = self._aim = None
             try:
                 for message in actions:
                     self._conn.send(message)
                 if pose is not None:
                     self._conn.send(('pose', *pose))
+                if aim is not None:
+                    self._conn.send(('aim', aim))
                 if closing:
                     self._conn.send(('close',))
                     return
