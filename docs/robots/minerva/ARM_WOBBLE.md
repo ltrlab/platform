@@ -17,7 +17,11 @@ data: `diag/wobble` on the development PC, outside this repository.
   percentile, about 2 mm at the table.
 - **Up and down (J2 to J4) it is within each arm.** The other arm's J2 moves by less than 0.1. Its shoulder's mount, its links or
   its gearboxes flex; the recordings cannot say which.
-- **The leaders feed it.** 1 to 14 % of each joint's commanded motion (by speed squared) lies between 2.5 and 5 Hz.
+- **The leaders' motion sets it off; the leaders do not make it.** 1 to 14 % of each joint's commanded motion (by speed squared)
+  lies between 2.5 and 5 Hz (J2: 3.5 %), falling away smoothly as a hand's motion does, with no peak there. The leader arms'
+  servos are unpowered (only the triggers get current, for grip feedback), and a leader held still reads still. No leader sample
+  was repeated, 99 % were under 18 ms old, and no velocity is fed forward. J2's motor follows that band at 0.7 to 0.9 of the
+  leader; behind it, J2's apparent inertia turns negative between 3.5 and 3.75 Hz, where its losses peak: the arm's own mode.
 
 At the gripper this is roughly 2 to 3 mm rms in each direction: an estimate, from a single flexible mode and rough lever arms.
 
