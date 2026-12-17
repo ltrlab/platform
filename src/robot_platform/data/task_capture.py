@@ -262,6 +262,7 @@ class TaskEpisodeWriter:
                 if self._complete
                 else ('failed' if self._error else ('closed' if self._closed else 'recording')),
                 'frames': self._frames,
+                'hz': self.hz,
                 'directory': str(self.path.parent),
                 'accepted_frames': self._accepted,
                 'written_frames': self._frames,

@@ -21,6 +21,7 @@ from robot_platform.data.roster import ARM_AXES, HEAD_AXES, HEAD_JOINTS
 
 CAMERAS = ('left_wrist', 'right_wrist', 'head')
 EPISODE_CLOSE_S = 5.0  # A failed episode's partial file closes within this, as a capture's teardown budget.
+START_WAIT_S = 1.0  # A start waits this long for samples that line up, then is refused with the reason.
 
 
 def validate_config(value):
@@ -614,6 +615,7 @@ class LiveTaskCapture:
 
         context = None
         sockets, writer = {}, None
+        waiting = None  # A start asked for before its samples lined up: (request, when it was asked).
         last_sources = None
         next_frame = 0.0
         opened_at = None  # When the episode now recording finished opening, until its first frame.
@@ -662,10 +664,24 @@ class LiveTaskCapture:
                     # Ended from outside (end_episode: the receiver lost authority) or by its own writer thread.
                     writer = self._end_episode(writer)
                 now, sample = self.clock(), self._sample
-                try:
-                    request, action = self._commands.get_nowait()
-                except queue.Empty:
-                    request = action = None
+                if waiting is not None:
+                    request, asked = waiting
+                    action, waiting = 'start_record', None
+                else:
+                    asked = now
+                    try:
+                        request, action = self._commands.get_nowait()
+                    except queue.Empty:
+                        request = action = None
+                if action == 'start_record' and writer is None and now - asked < START_WAIT_S:
+                    # The arms', cameras' and head's samples line up many times a second, not at every instant: a start
+                    # waits a moment for samples that pass every check below, and is refused, saying why, after it.
+                    try:
+                        self._ready(sample, now, require_commands=True)
+                        cache.select(sample['source_time'])
+                        head.select(sample['source_time'])
+                    except ValueError:
+                        waiting, action = (request, asked), None
                 if action is not None:
                     error = None
                     try:
@@ -822,6 +838,13 @@ class LiveTaskCapture:
             with self._lock:
                 self._state['available'] = False
                 self._state['capture_ready'] = False
+                if waiting is not None:
+                    self._state['last_command'] = dict(
+                        id=waiting[0],
+                        action='start_record',
+                        state='failed',
+                        error='The session ended before the recording started',
+                    )
                 if writer is not None:
                     self._state['recording'] = dict(writer.status(), episode=self._episode)
 

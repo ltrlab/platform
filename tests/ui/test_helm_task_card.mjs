@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readiness, taskView } from '../../src/robot_platform/helm/static/task_view.js';
+import { lastEpisode, readiness, taskView } from '../../src/robot_platform/helm/static/task_view.js';
 
 // The Task card: Record works in any session on Live both arms, says why it cannot otherwise, and a failed episode
 // leaves the next one possible (2026-11-08: a session started without Set up task could never record, and an episode
@@ -67,11 +67,39 @@ assert.match(
   /^Episode failed: left_wrist: no fresh camera frame.*Its partial file is kept; Record starts the next episode\.$/,
 );
 
-// Recording: Stop finishes it; Record waits.
+// Recording: the one button finishes it.
+assert.deepEqual([robot({}).record.action, robot({}).record.label], ['start_record', 'Record']);
 view = robot({ task: { ...ready, recording: { active: true, state: 'recording', episode: 2 } } });
-assert.equal(view.record.enabled, false);
-assert.equal(view.stop.enabled, true);
-assert.match(view.status, /^Recording episode 2: Stop recording \(or pedal A\) finishes it\.$/);
+assert.deepEqual(view.record, { action: 'stop_record', label: 'Finish recording', enabled: true, reason: null });
+assert.match(view.status, /^Recording episode 2\. Finish recording \(or pedal A\) saves it\.$/);
+const asked = (action, recording) =>
+  robot({ task: { ...ready, recording, last_command: { id: 1, action, state: 'pending' } } });
+view = asked('start_record', { state: 'idle', active: false });
+assert.deepEqual([view.record.label, view.record.enabled], ['Starting…', false]);
+view = asked('stop_record', { state: 'recording', active: true });
+assert.deepEqual([view.record.label, view.record.enabled, view.status], ['Saving…', false, 'Saving the episode…']);
+
+// Readiness: Helm's steady word, not the capture's own, which changes many times a second on the robot.
+assert.equal(robot({ task: { ...stale, record_ready: true } }).record.enabled, true);
+assert.equal(robot({ task: { ...ready, record_ready: false } }).record.enabled, false);
+
+// A start the capture refused says why, and the next press may start.
+view = robot({
+  task: {
+    ...ready,
+    error: 'head: no fresh head pose sample',
+    last_command: { id: 3, action: 'start_record', state: 'failed', error: 'head: no fresh head pose sample' },
+  },
+});
+assert.equal(view.record.enabled, true);
+assert.equal(view.status, 'It did not start: head: no fresh head pose sample. Press Record again.');
+
+// The last saved episode, in words; never while another records.
+const saved = { complete: true, state: 'complete', active: false, frames: 1174, hz: 15 };
+assert.equal(robot({ task: { ...ready, recording: saved } }).last, 'Last episode saved · 1:18 · 1,174 frames');
+assert.equal(lastEpisode({ complete: true }), 'Last episode saved');
+assert.equal(lastEpisode({ ...saved, active: true }), null);
+assert.equal(lastEpisode(undefined), null);
 
 // The capture stopped (its worker exited): nothing more records this session, and the card says so.
 view = robot({ task: { ...ready, failed: true, error: 'capture worker exited' } });
@@ -81,7 +109,6 @@ assert.match(view.record.reason, /^Recording stopped in this session \(capture w
 // The session's own log failed: the latch stays until the session stops.
 view = robot({ recording_fault: 'disk full', task: { ...ready, recording: { active: true, state: 'recording' } } });
 assert.equal(view.record.enabled, false);
-assert.equal(view.stop.enabled, false);
 assert.equal(view.status, 'Recording failed for this session.');
 
 // The simulator keeps its scene choice before the session.

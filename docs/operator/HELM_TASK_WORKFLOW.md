@@ -1,7 +1,7 @@
 # Task recording: both arms, cube handoff and bucket
 
 Helm's task card records episodes in a teleop session. It never creates another motor publisher and never enables the robot.
-On the robot there is no setup step: every session on **Live** and **Both** can record. The card says why **Record episode**
+On the robot there is no setup step: every session on **Live** and **Both** can record. The card says why **Record**
 cannot act when it cannot (which camera it waits for, the head pose, the arms neither holding nor following), and a failed
 episode ends only itself: its partial file is kept with its reason and Record starts the next one in the same session. The same card runs against the simulator (`helm --sim`, for rehearsal; see
 [Simulate](../getting-started/SIMULATE.md)) and against the robot.
@@ -24,10 +24,10 @@ an explicit leader connection or session start; close other programs that own th
 3. **Start session**. A MuJoCo window shows both arms, the cube, the table and the bucket. **Reset simulated scene** is
    available only in disabled or Idle states and never during a recording; it does not move the arms.
 4. **Idle (I)**, **Enable (E)** to hold, **Engage (T)** to align and follow. T holds; H disables; X returns to the reference.
-5. **Record episode** while holding or following. Pinch and lift the cube, hand it to the other gripper and release it into the
+5. **Record** while holding or following. Pinch and lift the cube, hand it to the other gripper and release it into the
    bucket. The status reports contact-derived progress; a failed attempt is still a recorded attempt, never auto-labelled
    successful.
-6. **Stop recording** and wait for `complete` and the final HDF5 path. Stop recording does not stop the arms. Closing a session
+6. **Finish recording** (the same button) and wait for **Saved**; the file's path is under *How to record, and details*. Finishing does not stop the arms. Closing a session
    or scene during a recording aborts the episode; it does not publish a completed file.
 
 The simulated arms keep the calibrated independent-joint response; contact reaction does not feed back into the arms, so this is
@@ -71,10 +71,10 @@ Check the recorded rate and timing.
 1. Confirm all three cameras are fresh.
 2. Start the bimanual session. The task panel reports each camera as fresh, waiting or invalid and refuses missing, duplicate,
    backwards, stale, future, wrong-identity and malformed data.
-3. Verify the saved limits and both arms' feedback before Idle, Enable, Engage. **Record episode** (or pedal **A**) becomes
+3. Verify the saved limits and both arms' feedback before Idle, Enable, Engage. **Record** (or pedal **A**) becomes
    available only with a paired receiver sample, active command authority in Holding or Executing, and all cameras fresh at the
    conservative cutoff. Until then the card says what it waits for; the button's tooltip says the same.
-4. Perform the task and finish the episode explicitly (A again, or **Stop recording**). Judge success by review; the collector
+4. Perform the task and finish the episode explicitly (A again, or **Finish recording**). Judge success by review; the collector
    does not infer contact or success.
 5. Confirm the file reads, all 16 axes, the effort and head-pose masks, the three RGB streams, timestamps, action validity and
    provenance before promoting the episode into a dataset ([Replay](HELM_MANUAL.md#replay-tab) to review).
@@ -89,7 +89,7 @@ After preprocessing, a fresh monotonic clock checks the same paired sample again
 `episodes/task_episode_<id>.hdf5` under the session folder (`~/minerva/evidence/live-<time>/`). A file stays `.partial.hdf5`
 until a successful finish drains and validates the writer, then it is atomically published. Stale data, queue overflow, decode or
 disk errors, loss of the receiver's Holding/Executing authority, or an interrupted closure keep the incomplete data and report a
-failure; parent loss cancels pending publication. Stop recording and wait for completion before disabling or ending the session.
+failure; parent loss cancels pending publication. Finish recording and wait for Saved before disabling or ending the session.
 During teardown the owner uses one bounded 5-second budget; if it times out the child exits with failure and the partial file is
 never published as complete. Each process keeps a `capture-worker-*.stderr.log` beside the episodes.
 
@@ -99,7 +99,7 @@ off USB) closes that episode's partial file with its reason, and Helm:
 - writes `episode_failed` with the reason, the file and its frame count to the session's `events.jsonl`;
 - stops following once: the arms move to their guarded HOLD with torque on, as when a camera drops off USB. **Engage (T)**
   follows again. An Enable or Engage pressed in the same instant as the failure is dropped: press it again. H and X still act;
-- shows `Episode failed: <reason>. Its partial file is kept` on the task card. **Record episode** starts the next episode in the
+- shows `Episode failed: <reason>. Its partial file is kept` on the task card. **Record** starts the next episode in the
   same session once every camera is fresh again.
 
 A timestamp-skew failure names the camera that fell behind, for example `left_wrist's newest frame is 41 ms older than the

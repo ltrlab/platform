@@ -30,7 +30,7 @@ service, the bridge and the password are installed is in [Install the Jetson](..
 **Stop**
 
 1. **T** to hold. **X** to return to the reference and disable; wait until the Phase reads Off/Disabled.
-2. Stop recording first if one is running, and wait for Complete.
+2. Finish recording first if one is running, and wait for Saved.
 3. **Stop session**, then **Disconnect** if you want the arms' reader off.
 4. Switch the motors' power off. Helm keeps running; there is nothing to shut down on the Jetson for a normal day. (The docs do
    not give a Jetson power-off procedure; a UPS low-battery shutdown is automatic and described in [Safety](SAFETY.md).)
@@ -211,8 +211,8 @@ is needed. Keys work anywhere on the page. The phase bar above shows **Off, Idle
 shows Phase, Receiver, Cycle, Collision (off) and Control. In touch mode a border shows the state: blue Hold, flashing green
 Engaging, solid green Teleop, flashing yellow Shutdown, red fault.
 
-**Pedals.** Three keys A, B, C (a USB pedal, or the keys). Each is offered for 750 ms; the Teleop panel shows what each does now.
-They are not an emergency stop.
+**Pedals.** Three keys A, B, C (a USB pedal, or the keys). Each is offered for 750 ms, renewed halfway; the Teleop panel shows
+what each does now, and a press that cannot act says why under them. They are not an emergency stop.
 
 | Pedal | Does |
 |---|---|
@@ -306,10 +306,11 @@ splat map of the room. Stills have been taken live (first on 2026-11-02); no doc
 
 ## Recording
 
-**Mode: Direct** shows the task card (**Record episode**, **Stop recording**; **Set up task** and **Reset simulated scene** in
-simulation only). Full procedure: [task workflow](HELM_TASK_WORKFLOW.md). In short: choose **Live** and **Both**, start the
-session, Idle, Enable (and Engage to follow); **A** or **Record episode** starts, again finishes. There is no setup step on the
-robot, and when Record cannot act the card says why. Wait for **Complete** before Shutdown. Recording needs all three cameras
+**Mode: Direct** shows the Recording card: one button, **Record**, which turns into **Finish recording** (**Set up task** and
+**Reset simulated scene** in simulation only). Full procedure: [task workflow](HELM_TASK_WORKFLOW.md). In short: choose **Live**
+and **Both**, start the session, Idle, Enable (and Engage to follow); **A** or **Record** starts, again finishes. There is no
+setup step on the robot, and when Record cannot act the card says why. A start waits up to a second for the arms', cameras' and
+head's samples to line up, and says why if they do not. Wait for **Saved** before Shutdown. Recording needs all three cameras
 (left wrist, right wrist, head) fresh and the head's pose feed live, and refuses without a live head. A failed episode keeps
 its partial file and its reason; the arms hold once, Engage follows again and Record starts the next episode.
 Episodes are HDF5 files under the receiver session folder (`~/minerva/evidence/live-<time>/episodes/`). Recording is

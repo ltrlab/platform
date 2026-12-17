@@ -231,6 +231,7 @@ def test_control_recording_check_uses_small_health_and_ends_only_a_failed_episod
     core = TeleopCore.__new__(TeleopCore)
     core.task_capture = SimpleNamespace(health=lambda: state, snapshot=forbidden)
     core._recording_error, core._recorder, core._events = None, None, None
+    core.clock = lambda: 10.0  # When the capture last read ready (helm.pedals.Steady).
     core._check_recording()
     state['recording'] = {'active': False, 'state': 'failed', 'error': 'scene closed before completion', 'episode': 1}
     core._check_recording()  # A failed episode is no session fault: the arms hold once (_episode_hold).

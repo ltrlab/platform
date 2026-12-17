@@ -36,7 +36,7 @@ from robot_platform.control.plain_data import plain_copy
 from .camera_watch import CameraWatch
 from .limits import utc_now
 from .recording import RecordingError, RecordingWriter
-from .pedals import Pedals
+from .pedals import Pedals, Steady
 from .session import WIRED
 from robot_platform.ops.ssh import TETHER
 
@@ -1619,6 +1619,20 @@ class TeleopCore:
         )
         return {'authority': authority, 'lifecycle': state}
 
+    def _record_ready(self, task):
+        """Whether Record is offered now, steadily over the capture's readiness (helm.pedals.Steady)."""
+        steady = getattr(self, '_steady', None)
+        if steady is None:
+            steady = self._steady = Steady()
+        return steady.see(task, self.clock())
+
+    def _task_status(self):
+        capture = getattr(self, 'task_capture', None)
+        if capture is None:
+            return None
+        task = capture.snapshot()
+        return dict(task, record_ready=self._record_ready(task))
+
     def _pedal_context(self, task=None):
         state = self.session.lifecycle.state if self.session else None
         return dict(
@@ -1637,7 +1651,8 @@ class TeleopCore:
         task = self._pedal_task
         if self.task_capture is not None and hasattr(self.task_capture, 'health'):
             # Scalar health only; never copy images or wait on a writer in a control cycle.
-            task = dict(task or {}, **self.task_capture.health())
+            health = self.task_capture.health()
+            task = dict(task or {}, **health, record_ready=self._record_ready(health))
         return self.pedals.prepare(payload, self._pedal_context(task), self.clock())
 
     def finish_pedal(self, intent, *, error=None, command_id=None):
@@ -1664,6 +1679,7 @@ class TeleopCore:
         events) failing still latches RECORDING FAILED (_poll_recording)."""
         health = getattr(self.task_capture, 'health', None)
         task = health() if health is not None else self.task_capture.snapshot()
+        self._record_ready(task)  # Each tick's word, so that Record is offered steadily between them.
         recording = task.get('recording') or {}
         if task.get('failed'):
             if getattr(self, '_capture_lost', None) is None:
@@ -2513,7 +2529,7 @@ class TeleopCore:
                 'blocked': getattr(self.compiler, 'blocked', 0),
                 'holding': self.session.blocked if self.session else None,
             },
-            'task': self.task_capture.snapshot() if getattr(self, 'task_capture', None) is not None else None,
+            'task': self._task_status(),
             # Why Record is unavailable all session, else why it stopped (the Task card says so).
             'task_unavailable': self._no_capture_reason()
             if getattr(self, 'task_capture', None) is None

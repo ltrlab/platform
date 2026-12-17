@@ -13,6 +13,7 @@ import zmq
 
 from robot_platform.helm.task_capture import (
     CAMERAS,
+    START_WAIT_S,
     CameraCache,
     HeadCache,
     LiveTaskCapture,
@@ -536,6 +537,47 @@ def test_socket_worker_records_only_with_a_live_head(socket_capture):
     assert not writers
     pump(lambda: capture.snapshot()['capture_ready'])
     assert capture.snapshot()['head']['fresh']
+
+
+def test_a_start_waits_a_moment_for_samples_that_line_up(socket_capture):
+    """Pressed between two samples that line up, Record waits for the next ones instead of being refused."""
+    capture, _, pump = socket_capture
+    pump(lambda: capture.snapshot()['capture_ready'])
+    pump(lambda: not capture.snapshot()['capture_ready'], receiver=False)  # No sample passes the checks now.
+    capture.command('start_record')
+    time.sleep(0.1)  # Passes of its loop, at one instant of the simulated clock.
+    assert capture.snapshot()['last_command']['state'] == 'pending' and not capture.snapshot()['recording']['active']
+    pump(lambda: capture.snapshot()['recording']['active'])
+    assert capture.snapshot()['last_command']['state'] == 'complete'
+
+
+def test_a_start_whose_samples_never_line_up_is_refused_with_the_reason_and_the_next_one_records(socket_capture):
+    capture, writers, pump = socket_capture
+    pump(lambda: capture.snapshot()['capture_ready'])
+    pump(lambda: not capture.snapshot()['capture_ready'], receiver=False)
+    asked = capture.clock()
+    capture.command('start_record')
+    pump(lambda: capture.snapshot()['last_command']['state'] == 'failed', receiver=False, timeout=15.0)
+    assert START_WAIT_S <= capture.clock() - asked < START_WAIT_S + 0.2
+    refused = capture.snapshot()
+    assert refused['last_command']['error'] == 'Receiver sample expired before capture'
+    assert not refused['failed'] and not refused['recording']['active'] and not writers
+    capture.command('start_record')
+    pump(lambda: capture.snapshot()['recording']['active'])
+
+
+def test_a_session_that_ends_before_a_waiting_start_says_so(socket_capture):
+    capture, writers, pump = socket_capture
+    pump(lambda: capture.snapshot()['capture_ready'])
+    pump(lambda: not capture.snapshot()['capture_ready'], receiver=False)
+    capture.command('start_record')
+    time.sleep(0.1)
+    capture.close()
+    last = capture.snapshot()['last_command']
+    assert (last['state'], last['error']) == (
+        'failed',
+        'The session ended before the recording started',
+    ) and not writers
 
 
 def failed_episode(capture):

@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs/promises';
-const source = await fs.readFile(new URL('../../src/robot_platform/helm/static/pedals.js', import.meta.url), 'utf8');
-const { PedalControls, presentation, recordingLabel, recordingMode, StateOrder } = await import(
-  'data:text/javascript;base64,' + Buffer.from(source).toString('base64')
-);
+import {
+  PedalControls,
+  presentation,
+  recordingLabel,
+  recordingMode,
+  StateOrder,
+} from '../../src/robot_platform/helm/static/pedals.js';
 const clone = (x) => structuredClone(x),
   action = (name, revision = 3) => ({ action: name, label: name, enabled: true, reason: '', revision });
 const base = {
@@ -90,11 +92,20 @@ assert.match(
 );
 assert.match(
   recordingLabel({ recording: { active: true }, last_command: { state: 'pending', action: 'stop_record' } }),
-  /Finishing/,
+  /Saving/,
 );
 assert.equal(recordingLabel({ recording: { state: 'complete', complete: false } }), 'Not recording');
-assert.equal(recordingLabel({ recording: { complete: true } }), 'Complete · saved');
-assert.equal(recordingLabel({ recording: { complete: true, error: 'disk' } }), 'Recording incomplete');
+assert.equal(recordingLabel({ recording: { complete: true } }), 'Not recording · last episode saved');
+assert.equal(recordingLabel({ recording: { complete: true, error: 'disk' } }), 'Last episode failed');
+assert.equal(recordingLabel({ failed: true, recording: { complete: true } }), 'Recording stopped');
+// A press whose start was refused never reads as the episode before it, saved.
+const refused = {
+  error: 'no fresh head pose',
+  recording: { complete: true },
+  last_command: { action: 'start_record', state: 'failed', error: 'no fresh head pose' },
+};
+assert.equal(recordingLabel(refused), 'Recording did not start');
+assert.equal(recordingMode(refused), 'refused');
 // Helm reports task: null until a recording task is set up. The label threw on it, which stopped every render and
 // the session button's handler before its request (2026-10-17): Start session did nothing.
 assert.equal(recordingLabel(null), 'Not recording');
@@ -165,12 +176,23 @@ controls.keyup(key('a'));
 controls.keydown(key('a', { target: { closest: () => ({}) } }));
 controls.keyup(key('a'));
 assert.equal(requests.length, 0);
+// A pedal has no button to look at: a press that cannot act says why, in the visible Teleop workspace only.
+const off = clone(base);
+off.teleop.pedals.actions.a = { ...action('start_record'), enabled: false, reason: 'Waiting for fresh cameras' };
+controls.update(off);
+controls.keydown(key('a'));
+controls.keyup(key('a'));
+assert.equal(requests.length, 0);
+assert.equal(errors.at(-1), 'Pedal A: Waiting for fresh cameras');
+const said = errors.length;
+controls.update(clone(base));
 for (const patch of [{ tab: 'settings' }, { hidden: true }, { confirming: true }]) {
   ctx = { tab: 'teleop', hidden: false, confirming: false, ...patch };
   controls.keydown(key('b'));
   controls.keyup(key('b'));
 }
 assert.equal(requests.length, 0);
+assert.equal(errors.length, said);
 ctx = { tab: 'teleop', hidden: false, confirming: false };
 time += 740;
 assert.equal(controls.offer('c').enabled, false); // Includes original worker age.

@@ -1,3 +1,5 @@
+import { refusedStart } from './task_view.js';
+
 // Pedals are guarded backend offers, never a browser-side motion sequence.
 export const STATE_MAX_AGE_MS = 750;
 const running = (t) => ['running', 'starting'].includes(t?.phase);
@@ -107,21 +109,26 @@ export function recordingLabel(task) {
   task = task || {}; // Helm reports task: null until a recording task is set up.
   const r = task.recording || {},
     cmd = task.last_command || {};
-  if (r.error || task.error || ['failed', 'aborted'].includes(r.state)) return 'Recording incomplete';
+  if (task.failed) return 'Recording stopped';
   if (cmd.state === 'pending') {
-    if (cmd.action === 'stop_record') return 'Finishing recording…';
+    if (cmd.action === 'stop_record') return 'Saving…';
     if (cmd.action === 'start_record') return 'Starting recording…';
   }
-  if (r.state === 'finishing') return 'Finishing recording…';
+  if (r.state === 'finishing') return 'Saving…';
   if (r.active || r.state === 'recording') return 'Recording';
-  if (r.complete === true) return 'Complete · saved';
+  if (refusedStart(task)) return 'Recording did not start';
+  if (r.error || ['failed', 'aborted'].includes(r.state)) return 'Last episode failed';
+  // The episode before, never the one a press just asked for: "Complete · saved" read as that one (2026-12-17).
+  if (r.complete === true) return 'Not recording · last episode saved';
   return 'Not recording';
 }
-// The recording indicator's mode: off, starting, recording, finishing (saving), saved or failed.
+// The recording indicator's mode: off, starting, recording, finishing (saving), saved, refused (it did not start) or
+// failed.
 export function recordingMode(task) {
   task = task || {};
   const r = task.recording || {},
     cmd = task.last_command || {};
+  if (!r.active && refusedStart(task)) return 'refused';
   if (r.error || task.error || ['failed', 'aborted'].includes(r.state)) return 'failed';
   if (cmd.state === 'pending' && cmd.action === 'stop_record') return 'finishing';
   if (cmd.state === 'pending' && cmd.action === 'start_record') return 'starting';
@@ -278,7 +285,13 @@ export class PedalControls {
       this.onChange?.();
       return;
     }
-    if (!this.offer(pedal).enabled) return;
+    const offer = this.offer(pedal);
+    if (!offer.enabled) {
+      // A press that cannot act says why: a pedal has no button to look at.
+      if (this.state?.teleop?.phase === 'running' && context.tab === 'teleop' && !context.hidden && !context.confirming)
+        this.onError?.(`Pedal ${pedal.toUpperCase()}: ${offer.reason}`);
+      return;
+    }
     event.preventDefault();
     void this.press(pedal);
   }

@@ -24,6 +24,8 @@ const $ = (id) => {
       setAttribute() {},
       append() {},
       replaceChildren() {},
+      dataset: {},
+      querySelector: () => ({ textContent: '' }),
     });
   return elements.get(id);
 };
@@ -89,7 +91,8 @@ for (const state of ['HOLD', 'ENGAGING', 'TELEOP', 'DISABLED']) {
   assert.equal($('task-error').textContent, 'camera worker exited');
 }
 render({ ...running, task: { ...running.task, recording: { active: true, state: 'recording' } } });
-assert.equal($('task-stop').disabled, true); // Cannot finish/publish after the abort latch.
+assert.equal($('task-record').disabled, true); // Cannot finish/publish after the abort latch.
+assert.equal($('task-record').dataset.action, 'stop_record');
 render({ ...running, recording_fault: null });
 assert.equal(Boolean($('task-record').disabled), false);
 assert.equal($('global-hold').disabled, false);

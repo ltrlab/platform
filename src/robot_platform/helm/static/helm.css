@@ -2385,6 +2385,40 @@ body[data-teleop-state='FAULT'] #t-state,
 #task-recording {
   overflow-wrap: anywhere;
 }
+/* The one recording button: Record, then Finish recording. Its width holds both, so nothing beside it moves. */
+.task-record {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-width: 232px;
+  min-height: 46px;
+  font-size: 15px;
+}
+.task-record i {
+  width: 12px;
+  height: 12px;
+  background: var(--bad);
+}
+.task-record:disabled i {
+  background: currentColor;
+}
+.task-record[data-action='stop_record']:not(:disabled),
+.pedal-actions button[data-action='stop_record']:not(:disabled) {
+  background: var(--bad);
+  color: var(--on-accent);
+}
+.task-record[data-action='stop_record'] i {
+  background: currentColor;
+}
+.task-details {
+  margin-top: 10px;
+  font-size: 12px;
+}
+.task-details summary {
+  cursor: pointer;
+  color: var(--muted);
+}
 body[data-mode='simulation'] #mode-pill {
   --pix: var(--pix-good);
   color: var(--good);
@@ -3415,7 +3449,8 @@ body:is(
     [data-recording='recording'],
     [data-recording='finishing'],
     [data-recording='saved'],
-    [data-recording='failed']
+    [data-recording='failed'],
+    [data-recording='refused']
   )
   .model-toolbar {
   top: 68px;

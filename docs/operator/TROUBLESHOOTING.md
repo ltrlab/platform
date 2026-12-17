@@ -90,6 +90,8 @@ not the last.
 | `Disable could not be confirmed: ... Use the foot switch; the session remains faulted.` | The software Disable did not confirm. Use the foot switch. |
 | `Lowering stopped: ... Stop the session and start it again.` | The lowering failed. Support the arm, **H**. |
 | `Episode failed: <reason>. Its partial file is kept. ...` | A camera stalled or dropped (the reason names it), the data went stale, or the writer or disk failed during that episode. The arms hold once; T follows again and Record starts the next episode when every camera is fresh. A camera that keeps failing: reseat its USB cable. |
+| `It did not start: <reason>. Press Record again.` | For a second after the press, the samples of the arms, the cameras and the head never lined up; the reason names what was missing. Press Record (or pedal A) again. If it repeats, look at that camera, or at the head. |
+| `The press was stale: ... Press it again` | What the pedal does changed as you pressed it, or the page's state was more than 0.75 s old (a slow link). Press again. |
 | `Recording stopped: <reason>. ... Stop the session and start it again to record.` | The capture process stopped. The session goes on without recording; restart it to record. Its `capture-worker-*.stderr.log` is beside the episodes. |
 | `RECORDING FAILED · <reason> · ...` | The session's own evidence log (samples, events) failed, usually the disk. The arms hold, following is locked. H disables; X or Stop session returns to the reference. Restart the session. |
 | `Nothing to set up on the robot: ...` | There is no setup step on the robot (a page from an older Helm still shows the button). Start a session on Live and Both and press Record. |

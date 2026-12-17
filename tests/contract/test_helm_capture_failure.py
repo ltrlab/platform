@@ -420,3 +420,50 @@ def test_an_engage_pressed_as_an_episode_fails_waits_for_the_next_press(rig):
     assert core.session.lifecycle.state == 'HOLD'
     rig.engage()
     assert core.session.lifecycle.state == 'TELEOP' and core.fault is None
+
+
+def test_pedal_a_records_while_the_captures_readiness_flickers(rig):
+    """As on the robot (2026-12-17): the capture reads ready 40 of each 100 ms, the press reaches the loop 120 ms after
+    the view it was made on, and its first start is refused. Pedal A was then off, or its press stale, nearly always."""
+
+    class Flickering(Capture):
+        started, last = False, None
+
+        def health(self):
+            ready = round(rig.clock() * 1000) % 100 < 40
+            recording = {'active': self.started, 'state': 'recording' if self.started else 'idle'}
+            return dict(super().health(), capture_ready=ready, recording=recording, last_command=self.last)
+
+        def command(self, action):
+            self.commands.append(action)
+            self.last = dict(id=len(self.commands), action=action, state='failed', error='head: no fresh head pose')
+            if len(self.commands) > 1:
+                self.started = action == 'start_record'
+                self.last.update(state='complete', error=None)
+            return {'accepted': True, 'id': len(self.commands)}
+
+    core = rig.core
+    capture = core.task_capture = Flickering()
+    for _ in range(60):
+        rig.tick()
+        core.status_view()
+    offered = []
+    for press, action in enumerate(('start_record', 'start_record', 'stop_record', 'start_record'), 1):
+        view = core.status_view()
+        offered.append(view['pedals']['actions']['a']['enabled'] and view['task']['record_ready'])
+        sent = dict(
+            session_id=view['pedals']['session_id'],
+            revision=view['pedals']['actions']['a']['revision'],
+            press_id=press,
+            pedal='a',
+        )
+        for _ in range(round(0.12 / core.period_s)):
+            rig.tick()
+            core.status_view()
+        intent = core.prepare_pedal(sent)
+        result = core.task_action(intent['action'])
+        assert core.finish_pedal(intent, command_id=result['id'])['accepted']
+        assert intent['action'] == action
+        rig.tick()
+        core.status_view()
+    assert all(offered) and capture.commands == ['start_record', 'start_record', 'stop_record', 'start_record']

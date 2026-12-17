@@ -1076,8 +1076,8 @@ $('grip-defaults').onclick = () => setGripFeedback({ reset: true }, 'Saved: the 
 
 // Recording, seen from the leader arms: a frame round the whole window and a big badge over the view, red while
 // recording (with the time since this page saw it start), amber while it starts or saves; a short green "Saved", or
-// red "Recording failed", when it ends.
-const REC_FLASH_MS = { saved: 5000, failed: 10000 };
+// red "Recording failed", when it ends, or "Did not start".
+const REC_FLASH_MS = { saved: 5000, failed: 10000, refused: 8000 };
 let recIndicator = { mode: 'off', since: null, shown: 'off', until: 0, elapsed: 0 };
 function recClock(ms) {
   const s = Math.max(0, Math.floor(ms / 1000));
@@ -1091,7 +1091,7 @@ function renderRecording(state) {
   if (['recording', 'finishing'].includes(mode) && recIndicator.since !== null)
     recIndicator.elapsed = now - recIndicator.since;
   if (mode !== recIndicator.mode) {
-    if (['saved', 'failed'].includes(mode) && ['recording', 'starting', 'finishing'].includes(recIndicator.mode)) {
+    if (mode in REC_FLASH_MS && ['recording', 'starting', 'finishing'].includes(recIndicator.mode)) {
       recIndicator.shown = mode;
       recIndicator.until = now + REC_FLASH_MS[mode];
     } else if (['starting', 'recording', 'finishing'].includes(mode)) {
@@ -1102,15 +1102,20 @@ function renderRecording(state) {
     if (!['recording', 'finishing'].includes(mode)) recIndicator.since = null;
     recIndicator.mode = mode;
   }
-  if (['saved', 'failed'].includes(recIndicator.shown) && now > recIndicator.until) recIndicator.shown = 'off';
+  if (recIndicator.shown in REC_FLASH_MS && now > recIndicator.until) recIndicator.shown = 'off';
   const shown = recIndicator.shown;
   document.body.dataset.recording = shown;
   $('rec-badge').hidden = shown === 'off';
   $('rec-frame').hidden = !['starting', 'recording', 'finishing'].includes(shown);
   $('rec-text').textContent =
-    { starting: 'REC starting', recording: 'REC', finishing: 'Saving', saved: 'Saved', failed: 'Recording failed' }[
-      shown
-    ] || 'REC';
+    {
+      starting: 'REC starting',
+      recording: 'REC',
+      finishing: 'Saving',
+      saved: 'Saved',
+      failed: 'Recording failed',
+      refused: 'Did not start',
+    }[shown] || 'REC';
   $('rec-time').textContent =
     ['recording', 'finishing', 'saved'].includes(shown) && recIndicator.elapsed ? recClock(recIndicator.elapsed) : '';
   const title = shown === 'recording' ? `● REC ${recClock(recIndicator.elapsed)} · Helm` : 'Helm';
@@ -1649,21 +1654,24 @@ function renderTask(state) {
   const recording = task.recording || {},
     active = recording.active === true || recording.state === 'recording';
   const view = taskView(state);
-  $('task-mode').textContent = simulation ? 'SIMULATED CONTACT TASK' : 'BIMANUAL ROBOT CAPTURE';
   $('task-capability').textContent = simulation
     ? `${task.display_visual || 'Camera appearance is not reported yet.'} Dynamic object contacts with posed fingers; simulated arm response is not a validated coupled physics model. No synthetic grasp attachment.`
     : teleopView(t).mode === 'policy'
       ? "Records a policy rollout: the policy's stretches and your corrections in one episode, each frame labelled with who drove it. The export keeps each stretch and leaves out the holds and alignments between them."
-      : 'Every session on Live both arms can record, with no setup: Record (or pedal A) while the arms hold or follow, and again to finish. An episode that fails is kept as a partial file, and the next one starts in the same session.';
+      : 'Every session on Live both arms can record, with no setup, while the arms hold or follow. An episode that fails is kept as a partial file, and the next one starts in the same session.';
   $('task-setup').hidden = !view.setup.shown; // The simulator's task scene; the robot needs no setup.
   $('task-setup').disabled = !view.setup.enabled;
   $('task-setup').textContent = configured ? 'Task scene chosen' : 'Set up task';
   $('task-reset').hidden = !simulation;
   $('task-reset').disabled =
     !!t?.recording_fault || !task.available || !running || active || !['DISABLED', 'IDLE'].includes(t?.state);
-  $('task-record').disabled = !view.record.enabled;
-  $('task-record').title = view.record.reason || 'Start recording an episode';
-  $('task-stop').disabled = !view.stop.enabled;
+  const button = $('task-record');
+  button.disabled = !view.record.enabled;
+  button.title = view.record.reason || (active ? 'Save this episode' : 'Start recording an episode');
+  button.dataset.action = view.record.action;
+  button.querySelector('span').textContent = view.record.label;
+  $('task-last').hidden = !view.last;
+  $('task-last').textContent = view.last || '';
   const progress = task.task || {};
   $('task-state').textContent =
     simulation && running && !active && !view.failure && view.record.enabled
@@ -1683,22 +1691,29 @@ function renderTask(state) {
         : ''
       : task.cameras
         ? ` · cameras: ${Object.entries(task.cameras)
-            .map(([name, c]) => `${name} ${c.fresh ? 'fresh' : c.error || 'waiting'}`)
+            .map(([name, c]) => `${name} ${c.error || (c.fresh || task.record_ready ? 'fresh' : 'waiting')}`)
             .join(', ')}`
         : '');
-  const error = t?.recording_fault || task.error || recording.error || task.last_command?.error || '';
+  // What the status line above does not say: the session's own log failing, or the capture.
+  const error = t?.recording_fault || (task.failed && task.error) || '';
   $('task-error').hidden = !error;
   $('task-error').textContent = error;
 }
 for (const [id, action] of [
   ['task-setup', 'setup'],
   ['task-reset', 'reset'],
-  ['task-record', 'start_record'],
-  ['task-stop', 'stop_record'],
 ]) {
   $(id).onclick = () =>
     act('/api/helm/task', { action }, action === 'setup' ? 'Task scene chosen; start the session when ready.' : null);
 }
+let recordAskedAt = -Infinity;
+$('task-record').onclick = () => {
+  const { action } = $('task-record').dataset;
+  // The button turns into Finish once the episode runs: a double click must not end what it just started.
+  if (action === 'stop_record' && performance.now() - recordAskedAt < 1500) return;
+  if (action === 'start_record') recordAskedAt = performance.now();
+  act('/api/helm/task', { action });
+};
 
 // ---- Minerva Check -------------------------------------------------------------
 const CHECK_ICON = { pass: '✓', warn: '!', fail: '✕', skip: '–', pending: '○', queued: '·', running: '…' };
@@ -3775,6 +3790,7 @@ function renderPedals() {
   for (const button of document.querySelectorAll('[data-pedal]')) {
     const offer = pedalControls.offer(button.dataset.pedal);
     button.disabled = !offer.enabled;
+    button.dataset.action = offer.action || '';
     button.querySelector('span').textContent =
       offer.label || { a: 'Record', b: 'Pause / resume', c: 'Next stage' }[button.dataset.pedal];
     button.title =
@@ -3803,14 +3819,22 @@ function renderPedals() {
   $('pedal-test-note').textContent = pedalControls.canTest()
     ? 'The test sends nothing to Minerva. It works only while no session runs, and ends when you leave this page.'
     : 'Stop the session to test the pedals: during a session they act.';
-  const warning = pedalControls.state?.teleop?.pedals?.actions?.c?.warning;
+  const refused = performance.now() < pedalNotice.until ? pedalNotice.text : '';
+  const warning = refused || pedalControls.state?.teleop?.pedals?.actions?.c?.warning;
   $('pedal-warning').hidden = !warning;
   $('pedal-warning').textContent = warning || '';
+  $('pedal-warning').className = refused ? 'bad' : 'warn';
 }
+// Why the last press did nothing, right under the pedals for a few seconds.
+let pedalNotice = { text: '', until: -Infinity };
 const pedalControls = new PedalControls({
   request,
   onState: render,
-  onError: (message) => say(message, 'bad'),
+  onError: (message) => {
+    pedalNotice = { text: message, until: performance.now() + 6000 };
+    say(message, 'bad');
+    renderPedals();
+  },
   onChange: renderPedals,
   context: () => ({
     tab: document.body.dataset.tab,
