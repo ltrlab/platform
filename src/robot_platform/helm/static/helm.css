@@ -2405,7 +2405,8 @@ body[data-teleop-state='FAULT'] #t-state,
   padding: 8px 10px;
   font-size: 15px;
 }
-.task-name.missing input {
+/* Before any task is named: the box asks for one (the page's input rule would otherwise win). */
+.task-name.missing #task-name-text {
   background: var(--warn-soft);
 }
 #task-name-note {
