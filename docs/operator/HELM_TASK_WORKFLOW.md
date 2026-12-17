@@ -68,13 +68,14 @@ receiver age at most 30 ms, camera age at most 200 ms, inter-camera publisher ti
 admission limits, not measured synchronization guarantees; publisher stamps are host read-complete times, not exposure times.
 Check the recorded rate and timing.
 
-1. Confirm all three cameras are fresh.
+1. Confirm all three cameras are fresh, and name the task in the card's **Task** box, in your own words (**Use** or Enter).
+   Each episode records the task named when it starts; change it between episodes at any time.
 2. Start the bimanual session. The task panel reports each camera as fresh, waiting or invalid and refuses missing, duplicate,
    backwards, stale, future, wrong-identity and malformed data.
 3. Verify the saved limits and both arms' feedback before Idle, Enable, Engage. **Record** (or pedal **A**) becomes
    available only with a paired receiver sample, active command authority in Holding or Executing, and all cameras fresh at the
    conservative cutoff. Until then the card says what it waits for; the button's tooltip says the same.
-4. Perform the task and finish the episode explicitly (A again, or **Finish recording**). Judge success by review; the collector
+4. Perform the task you named and finish the episode explicitly (A again, or **Finish recording**). Judge success by review; the collector
    does not infer contact or success.
 5. Confirm the file reads, all 16 axes, the effort and head-pose masks, the three RGB streams, timestamps, action validity and
    provenance before promoting the episode into a dataset ([Replay](HELM_MANUAL.md#replay-tab) to review).

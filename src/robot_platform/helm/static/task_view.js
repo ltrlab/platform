@@ -95,3 +95,49 @@ export function taskView(state) {
     last: lastEpisode(recording),
   };
 }
+
+// The task's spacing tidied as Helm tidies it (data/task_text.py clean): the same task typed twice is the same task.
+export function tidyTask(text) {
+  return String(text ?? '')
+    .split(/\s+/)
+    .filter(Boolean)
+    .join(' ');
+}
+
+// The Task box (helm.js renderTaskName): {inUse, earlier, changed, use: {enabled}, note, missing}. `typed` is what the
+// box holds now. The task is the operator's own words, never chosen from a list: `earlier` offers back only tasks they
+// named before. A running session takes a change from its next episode; one recording keeps the task it started with.
+export function taskNameView(state, typed) {
+  const t = state?.teleop || {};
+  const running = t.phase === 'running';
+  const inUse = running && typeof t.recording_task === 'string' ? t.recording_task : t.recording_task_saved || '';
+  const recording = t.task?.recording || {};
+  const active = recording.active === true || recording.state === 'recording';
+  const episodeTask = active && typeof recording.task === 'string' ? recording.task : null;
+  const wanted = typed === undefined || typed === null ? inUse : tidyTask(typed);
+  const changed = wanted !== inUse;
+  const simulation = state?.mode === 'simulation';
+  let note;
+  if (changed)
+    note = wanted
+      ? `Use (or Enter) records “${wanted}” from the next episode.`
+      : 'Use (or Enter) records the next episodes with no task named.';
+  else if (!inUse)
+    note = simulation
+      ? 'No task named: the simulator records its cube handoff. Type what the demonstrations do.'
+      : 'No task named: episodes are saved without one. Type what the demonstrations do.';
+  else if (episodeTask !== null && episodeTask !== inUse)
+    note = `This episode records “${episodeTask || 'no task'}”; the next records “${inUse}”.`;
+  else note = active ? `This episode records “${inUse}”.` : `Each new episode records “${inUse}”.`;
+  const starting = t.phase === 'starting'; // Helm takes a change once the session runs (teleop.py).
+  return {
+    inUse,
+    earlier: (Array.isArray(t.recording_tasks) ? t.recording_tasks : []).filter(
+      (old) => typeof old === 'string' && old !== inUse,
+    ),
+    changed,
+    use: { enabled: Boolean(state?.teleop) && changed && !starting },
+    note,
+    missing: !inUse && !changed,
+  };
+}

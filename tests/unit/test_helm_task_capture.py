@@ -378,7 +378,7 @@ def test_receiver_quantization_half_open_bucket_and_strict_age_bounds(row_ms, fe
 
 class Writer:
     def __init__(self, directory, names, metadata, *, hz):
-        self.names = tuple(names)
+        self.names, self.metadata = tuple(names), metadata
         assert metadata['data_source'] == 'real'
         self.roles = tuple(metadata['camera_roles'])
         self.frames, self.active, self.complete, self.error = [], True, False, None
@@ -510,6 +510,26 @@ def test_socket_worker_requires_all_cameras_and_explicit_finish(socket_capture):
     assert 0 <= frame['source_time'] - frame['head']['time'] <= 0.1
     assert frame['task_state']['head']['age_at_cutoff_s'] == pytest.approx(frame['source_time'] - frame['head']['time'])
     assert not capture.snapshot()['failed']
+
+
+def test_each_episode_records_the_task_named_when_it_started(socket_capture):
+    """The operator's words in Helm (data.task_text), carried with the start: the episode's language instruction."""
+    capture, writers, pump = socket_capture
+    pump(lambda: capture.snapshot()['capture_ready'])
+    capture.command('start_record', {'language_instruction': '  put the red bird\n in the blue bin '})
+    pump(lambda: capture.snapshot()['recording'].get('active'))
+    assert writers[0].metadata['language_instruction'] == 'put the red bird in the blue bin'
+    assert capture.snapshot()['recording']['task'] == 'put the red bird in the blue bin'
+    with pytest.raises(ValueError, match='Only a start'):
+        capture.command('stop_record', {'language_instruction': 'another'})
+    capture.command('stop_record')
+    pump(lambda: capture.snapshot()['recording'].get('complete'))
+    assert capture.snapshot()['recording']['task'] == 'put the red bird in the blue bin'
+    pump(lambda: capture.snapshot()['capture_ready'])
+    capture.command('start_record')  # None named: the episode records no instruction.
+    pump(lambda: len(writers) == 2 and capture.snapshot()['recording'].get('active'))
+    assert 'language_instruction' not in writers[1].metadata
+    assert capture.snapshot()['recording']['task'] == ''
 
 
 def test_socket_worker_records_only_with_a_live_head(socket_capture):

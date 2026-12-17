@@ -403,6 +403,7 @@ def create_app(
                 '/api/helm/teleop/tuning/save',
                 '/api/helm/teleop/tuning/restore',
                 '/api/helm/task',
+                '/api/helm/task/name',
                 '/api/helm/teleop/grip_feedback',
                 '/api/helm/teleop/steady',
                 '/api/helm/xr/zero',
@@ -1203,6 +1204,13 @@ def create_app(
         await off_loop(lambda: teleop.grip_feedback(payload))
         return state_response()
 
+    async def task_name(request):
+        # The task each episode records, in the operator's words (data.task_text): nothing moves.
+        payload = await body(request)
+        need_teleop()
+        await off_loop(lambda: teleop.recording_task_change(payload))
+        return state_response()
+
     async def teleop_steady(request):
         payload = await body(request)
         need_teleop()
@@ -1891,6 +1899,7 @@ def create_app(
     app.router.add_post('/api/helm/limits/save', save)
     app.router.add_post('/api/helm/direction', direction)
     app.router.add_post('/api/helm/task', task_action)
+    app.router.add_post('/api/helm/task/name', task_name)
     app.router.add_post('/api/helm/teleop/start', teleop_start)
     app.router.add_post('/api/helm/teleop/stop', teleop_stop)
     app.router.add_post('/api/helm/teleop/key', teleop_key)

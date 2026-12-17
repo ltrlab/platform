@@ -9,7 +9,7 @@ import { upsView } from './ups.js';
 import { powerView } from './power.js';
 import { bridgeView, headsetLinks, networkView } from './network.js';
 import { headView, lookView, signedDegrees } from './head.js';
-import { taskView } from './task_view.js';
+import { taskNameView, taskView, tidyTask } from './task_view.js';
 import { agentView } from './agent_view.js';
 import { HeadsetMirror } from './headset_mirror.js';
 import { SimOverview } from './sim_overview.js';
@@ -1658,6 +1658,7 @@ function renderTaskViewer(state, cameras = false) {
 }
 
 function renderTask(state) {
+  renderTaskName(state);
   const t = state.teleop,
     task = t?.task || {},
     configured = !!t?.task_configured;
@@ -1726,6 +1727,46 @@ $('task-record').onclick = () => {
   if (action === 'start_record') recordAskedAt = performance.now();
   act('/api/helm/task', { action });
 };
+
+// The Task box: the task each episode records, in the operator's words (task_view.js taskNameView). A poll never
+// overwrites what is being typed: the box follows Helm only while it holds what Helm last put there, unfocused.
+let taskNameSynced = null;
+function renderTaskName(state) {
+  const box = $('task-name-text');
+  if (taskNameSynced === null || (box.value === taskNameSynced && document.activeElement !== box)) {
+    const { inUse } = taskNameView(state, null);
+    box.value = taskNameSynced = inUse;
+  }
+  const view = taskNameView(state, box.value);
+  $('task-name').classList.toggle('missing', view.missing);
+  $('task-name-use').disabled = !view.use.enabled;
+  $('task-name-note').textContent = view.note;
+  const list = $('task-name-earlier'),
+    key = JSON.stringify(view.earlier);
+  if (list.dataset.key !== key) {
+    list.replaceChildren(
+      ...view.earlier.map((text) => Object.assign(document.createElement('option'), { value: text })),
+    );
+    list.dataset.key = key;
+  }
+}
+$('task-name').onsubmit = (event) => {
+  event.preventDefault();
+  const box = $('task-name-text'),
+    task = tidyTask(box.value);
+  act('/api/helm/task/name', { task }, () => {
+    box.value = taskNameSynced = task;
+    if (last) renderTaskName(last);
+    return task ? `Each new episode records “${task}”.` : 'New episodes record no task.';
+  });
+};
+$('task-name-text').oninput = () => last && renderTaskName(last);
+$('task-name-text').onkeydown = (event) => {
+  if (event.key !== 'Escape' || taskNameSynced === null) return;
+  $('task-name-text').value = taskNameSynced; // Back to the task in use.
+  if (last) renderTaskName(last);
+};
+$('task-name-text').onblur = () => last && renderTaskName(last);
 
 // ---- Minerva Check -------------------------------------------------------------
 const CHECK_ICON = { pass: '✓', warn: '!', fail: '✕', skip: '–', pending: '○', queued: '·', running: '…' };

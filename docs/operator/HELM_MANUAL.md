@@ -317,6 +317,14 @@ setup step on the robot, and when Record cannot act the card says why. A start w
 head's samples to line up, and says why if they do not. Wait for **Saved** before Shutdown. Recording needs all three cameras
 (left wrist, right wrist, head) fresh and the head's pose feed live, and refuses without a live head. A failed episode keeps
 its partial file and its reason; the arms hold once, Engage follows again and Record starts the next episode.
+
+**Task.** The card's **Task** box says what the demonstrations do, in your own words: type it and press **Use** (or Enter). It
+is any text up to 200 characters, never a list to choose from; the tasks you named before are offered back as you type. Each
+episode records the task named when it starts, as its language instruction, and the export labels its frames with it. Change
+it between episodes at any time, in or out of a session: an episode recording keeps the task it started with, and the card says
+which task this episode and the next record. Helm keeps it on the robot (`<asset>-teleop/recording-task.json` under the runs
+folder) for every later session. With no task named, episodes are saved without one (the simulator records its cube handoff).
+
 Episodes are HDF5 files under the receiver session folder (`~/minerva/evidence/live-<time>/episodes/`). Recording is
 [episode format 9](../data/EPISODE_FORMAT.md): 16 axes. **Format 9 has never run on the robot**; the running release recorded
 format 8 (14 axes, no torque), with one real demonstration at the last count.

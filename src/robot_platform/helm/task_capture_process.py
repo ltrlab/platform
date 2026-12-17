@@ -14,7 +14,7 @@ import time
 
 from robot_platform.data.capture_process import ProcessCapture, STATUS_TIMEOUT_S, _read, _write
 from robot_platform.data.roster import ARM_AXES
-from .task_capture import paired_receiver_sample, validate_config
+from .task_capture import paired_receiver_sample, start_task, validate_config
 
 
 # Who drove a frame (data.task_capture's authority, less the simulation's scripted fixture) and the loop's lifecycle
@@ -97,9 +97,10 @@ class LiveTaskCaptureProcess(ProcessCapture):
         self.submit(sample, source_time=sample.get('source_time'))
 
     def command(self, action, payload=None):
-        if action not in ('start_record', 'stop_record') or payload:
+        if action not in ('start_record', 'stop_record'):
             raise ValueError('Live capture supports start_record and stop_record only')
-        result = super().command(action)
+        task = start_task(action, payload)  # The operator's words for this episode; the child checks them again.
+        result = super().command(action, {'language_instruction': task} if task else None)
         if action == 'start_record':
             self._record_requested = True
         return result

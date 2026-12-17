@@ -1148,7 +1148,9 @@ def _recording(view):
     out = {
         'available': view.get('task') is not None,
         'unavailable': view.get('task_unavailable'),
-        **{key: recording.get(key) for key in ('active', 'state', 'episode', 'frames', 'complete', 'path')},
+        # The task the next episode records, in the operator's words (data.task_text); `task` is this episode's.
+        'named_task': view.get('recording_task'),
+        **{key: recording.get(key) for key in ('active', 'state', 'episode', 'task', 'frames', 'complete', 'path')},
     }
     for key in ('capture_ready', 'failed', 'error', 'source_age_s'):
         if key in task:

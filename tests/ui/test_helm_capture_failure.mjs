@@ -40,6 +40,7 @@ const context = {
   pendingConfirm: null,
   tcards: new Map(),
   renderManual() {},
+  renderTaskName() {}, // The Task box: test_helm_task_card.mjs.
   replayCard: null,
   replayView: null,
   renderPolicy() {},

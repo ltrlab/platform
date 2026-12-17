@@ -33,6 +33,7 @@ from robot_platform.control.joint_calibration import save_json
 from robot_platform.control.live_receiver import fault_detail
 from robot_platform.control.scheduling import RECEIVER_PRIORITY, prefer_realtime, prefer_responsive
 from robot_platform.control.plain_data import plain_copy
+from robot_platform.data.task_text import clean as clean_task, remember as remember_task
 from .camera_watch import CameraWatch
 from .limits import utc_now
 from .recording import RecordingError, RecordingWriter
@@ -392,6 +393,9 @@ class TeleopCore:
         self.grip_feedback = GripFeedback(self.profile.get('grip_feedback'))
         self.grip_feedback.set(**(bundle.get('grip_feedback') or {}))  # Helm's saved strength and feel.
         self.steady = None  # The leaders' targets without the shake that sets the arms wobbling (teleop.steady).
+        # The task each episode records (its language instruction), in the operator's words; changed in Helm at any
+        # time, and taken by the next episode to start (data.task_text).
+        self.recording_task = clean_task(bundle.get('recording_task') or '')
         self.period_s = loop_period_s(self.profile)
         self.collision_mode = self.profile['receiver'].get('collision_mode', 'enforced')
         receiver = bundle.get('receiver') or {'mode': 'virtual'}
@@ -1369,6 +1373,12 @@ class TeleopCore:
         self.grip_feedback.set(**payload)
         return self.grip_feedback.snapshot()
 
+    def set_recording_task(self, text):
+        """The task the next episode records (data.task_text): one recording now keeps the task it started with."""
+        self.recording_task = clean_task(text)
+        self._event('recording_task', task=self.recording_task)
+        return self.recording_task
+
     def set_steady(self, value):
         """Steady arms' level (teleop.steady.LEVELS), taken once the arms follow nothing."""
         if self.steady is None:
@@ -1607,7 +1617,13 @@ class TeleopCore:
             raise ValueError('Reset is only available with the simulated receiver disabled or idle')
         if action == 'start_record' and (self.fault or state not in ('HOLD', 'TELEOP')):
             raise ValueError('Hold or engage both arms before recording')
-        result = self.task_capture.command(action)
+        task = getattr(self, 'recording_task', '') if action == 'start_record' else ''
+        # Each start names the task its episode records; a capture is asked with no task when none is named.
+        result = (
+            self.task_capture.command(action, {'language_instruction': task})
+            if task
+            else self.task_capture.command(action)
+        )
         if isinstance(result, dict) and 'id' in result:
             self.pedals.capture_command(action, result)
         return result
@@ -2545,6 +2561,7 @@ class TeleopCore:
                 'holding': self.session.blocked if self.session else None,
             },
             'task': self._task_status(),
+            'recording_task': getattr(self, 'recording_task', ''),
             # Why Record is unavailable all session, else why it stopped (the Task card says so).
             'task_unavailable': self._no_capture_reason()
             if getattr(self, 'task_capture', None) is None
@@ -3035,6 +3052,13 @@ def run_loop(commands, views, core, *, silence_s=None):
                         reply(request, None, core.head_look(payload))
                     except Exception as exc:
                         reply(request, str(exc) or type(exc).__name__)
+                elif message[0] == 'recording_task':
+                    view_changed = True
+                    _, request, payload = message
+                    try:
+                        reply(request, None, core.set_recording_task(payload))
+                    except Exception as exc:
+                        reply(request, str(exc) or type(exc).__name__)
                 elif message[0] == 'steady':
                     view_changed = True
                     _, request, payload = message
@@ -3224,6 +3248,10 @@ class TeleopSession:
         # Steady arms' level (teleop.steady), kept for every later session.
         self.steady_path = Path(runs) / (helm.asset_id + '-teleop') / 'steady-arms.json'
         self.steady_level = self._load_steady()
+        # The task each episode records (data.task_text), in the operator's own words, and the ones named before:
+        # kept for every later session.
+        self.recording_task_path = Path(runs) / (helm.asset_id + '-teleop') / 'recording-task.json'
+        self.recording_task, self.recording_tasks = self._load_recording_task()
         # Where the operator last aimed the head (head_look), for every later session; a simulation's own starts at
         # its table each time.
         self.head_aim_path = Path(runs) / (helm.asset_id + '-teleop') / 'head-aim.json'
@@ -3361,6 +3389,7 @@ class TeleopSession:
             **({'operator_settings': self.settings.bundle()} if self.settings and self.settings.enabled else {}),
             'grip_feedback': dict(self.grip_settings),
             'steady': self.steady_level,
+            'recording_task': self.recording_task,
             'head': self._head_bundle(),
         }
 
@@ -3473,6 +3502,35 @@ class TeleopSession:
         self.steady_path.parent.mkdir(parents=True, exist_ok=True)
         self.steady_path.write_text(json.dumps({'level': wanted}) + '\n', encoding='utf-8')
         return wanted
+
+    def _load_recording_task(self):
+        """(task, the operator's earlier tasks, newest first) as saved; ('', []) when never named or unreadable: the
+        next change rewrites it."""
+        try:
+            saved = json.loads(self.recording_task_path.read_text(encoding='utf-8'))
+            task = clean_task(saved['task'])
+            earlier = [clean_task(old) for old in saved.get('recent', [])]
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            return '', []
+        return task, remember_task(earlier, task)
+
+    def recording_task_change(self, payload):
+        """The task each episode records ({'task'}: the operator's words, data.task_text; '' for none): saved for
+        every later session, and taken by the running one from its next episode. An episode recording now keeps the
+        task it started with."""
+        if not isinstance(payload, dict) or set(payload) != {'task'}:
+            raise ValueError('The recording task takes a task')
+        task = clean_task(payload['task'])
+        if self.active:
+            if self._view.get('phase') != 'running':
+                raise ValueError('The session is starting or ending: change the task once it runs or has ended')
+            self._request('recording_task', task)
+        self.recording_task, self.recording_tasks = task, remember_task(self.recording_tasks, task)
+        self.recording_task_path.parent.mkdir(parents=True, exist_ok=True)
+        self.recording_task_path.write_text(
+            json.dumps({'task': task, 'recent': self.recording_tasks}, indent=1) + '\n', encoding='utf-8'
+        )
+        return task
 
     def _load_head_aim(self):
         """The operator's last aim of the head ({neck joint: CAD rad}), or None: its zero. An unreadable file is None
@@ -4127,6 +4185,8 @@ class TeleopSession:
                 control_law_next=upcoming,
                 grip_settings=dict(self.grip_settings),
                 steady_level=self.steady_level,
+                recording_task_saved=self.recording_task,
+                recording_tasks=list(self.recording_tasks),
                 tuning=self.manual.snapshot(can_apply=allowed, reason=reason) if self.manual else {'enabled': False},
             )
 

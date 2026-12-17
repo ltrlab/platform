@@ -65,7 +65,7 @@ python -m robot_platform.data.lerobot_export --evidence ~/minerva-episodes --out
 | `--out DIR` | The dataset directory to create; it must not exist. |
 | `--repo-id` | LeRobot's dataset label, default `minerva/handoff`. |
 | `--fps N` | Output rate, 1 to 60, default 15 (the capture rate). |
-| `--task TEXT` | The language instruction written for every episode. Default: the handoff task. |
+| `--task TEXT` | The language instruction for recordings that named no task. A recording that named one (Helm's **Task** box, or the generator's) is labelled with its own, and the provenance lists each episode's `task` and the dataset's `tasks`. Default: the handoff task. |
 | `--include-unreviewed` | Also export episodes with no verdict. Discarded ones are still skipped. |
 | `--pre-takeover-s S` | Policy sessions: seconds dropped before each operator take-over, default 1. |
 | `--min-stretch-s S` | Policy sessions: the shortest policy or correction stretch kept, default 0.5. |

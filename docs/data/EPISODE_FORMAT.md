@@ -104,7 +104,7 @@ mount. The arms are not moved by this; recording the head adds no work to the ar
 | `camera_roles` | JSON list of the recorded cameras. |
 | `data_source` | `real` or `simulation`. |
 | `metadata_json` | Capture profile, joint map, calibration and camera provenance. |
-| `language_instruction` | The task text, or empty. |
+| `language_instruction` | The task, in the words the operator typed in Helm's **Task** box when the episode started; the generator's or the simulated scene's task in simulation; empty when none was named. |
 | `collected_at` | ISO 8601 UTC. |
 | `complete`, `frame_count` | Set when the episode is finished. A `.partial.hdf5` was never finished. |
 | `capture_eligible` | Capture's own checks passed. A scripted fixture never is. |

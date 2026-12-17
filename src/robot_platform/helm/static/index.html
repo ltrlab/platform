@@ -667,6 +667,22 @@
             </section>
             <section class="task-workflow" aria-labelledby="task-title">
               <div class="eyebrow" id="task-title">RECORDING</div>
+              <form id="task-name" class="task-name" autocomplete="off">
+                <label for="task-name-text">Task</label>
+                <div class="task-name-row">
+                  <input
+                    id="task-name-text"
+                    list="task-name-earlier"
+                    maxlength="200"
+                    enterkeyhint="done"
+                    placeholder="What the demonstrations do, in your own words"
+                    aria-describedby="task-name-note"
+                  />
+                  <button id="task-name-use" type="submit" disabled>Use</button>
+                </div>
+                <datalist id="task-name-earlier"></datalist>
+                <p id="task-name-note" class="muted" role="status"></p>
+              </form>
               <div class="task-actions" role="group" aria-label="Task and recording">
                 <button id="task-setup" hidden>Set up task</button>
                 <button id="task-record" class="task-record" data-action="start_record">
@@ -684,7 +700,11 @@
                     Start a session on Live both arms (in the simulator, Set up task first). Check both leaders first.
                   </li>
                   <li>Idle, Enable and Engage. Both arms and grippers participate.</li>
-                  <li>Record; pick up the cube, pass it to the other gripper, then release it into the bucket.</li>
+                  <li>
+                    Name the task above in your own words. Each episode records the task named when it starts: change it
+                    between episodes at any time.
+                  </li>
+                  <li>Record, then do the task.</li>
                   <li>
                     Finish recording (or pedal A again) and wait for Saved. A failed episode is kept as a partial file:
                     record the next one.

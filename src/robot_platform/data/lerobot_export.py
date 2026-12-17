@@ -457,10 +457,17 @@ def encode_video(images, path, fps):
             output.mux(packet)
 
 
+def episode_task(planned, task):
+    """The task a planned episode's frames are labelled with: the one recorded with it (the operator's words in Helm,
+    or the generator's), else `task`, for a recording that named none."""
+    return planned.get('language_instruction') or task
+
+
 def write(plans, out, repo_id, fps, task, *, create=None, held_out=()):
     """Write the planned episodes as one LeRobot dataset under `out`, with the provenance sidecar: a LeRobot episode
     for each stretch (a teleop episode has one; a policy session's has one per stretch the policy or a correction
-    drove), its provenance saying which recorded rows it came from and who drove them."""
+    drove), its provenance saying which recorded rows it came from and who drove them. Each is labelled with its own
+    recorded task (episode_task); `task` labels those recorded without one."""
     if not plans:
         raise ExportError('nothing to export: no episode is kept for training')
     if create is None:
@@ -480,7 +487,7 @@ def write(plans, out, repo_id, fps, task, *, create=None, held_out=()):
         digest = _sha256(planned['path'])
         for stretch in planned['stretches']:
             rows = stretch['rows']
-            for frame in frames(planned, task, rows):
+            for frame in frames(planned, episode_task(planned, task), rows):
                 dataset.add_frame(frame)
             dataset.save_episode()
             provenance.append(
@@ -492,6 +499,7 @@ def write(plans, out, repo_id, fps, task, *, create=None, held_out=()):
                     collected_at=planned['collected_at'],
                     data_source=planned['data_source'],
                     review=planned['review'],
+                    task=episode_task(planned, task),
                     source_span=[int(stretch['first']), int(stretch['last'])],
                     source_rows=int(stretch['last'] - stretch['first'] + 1),
                     frames=len(rows),
@@ -507,7 +515,8 @@ def write(plans, out, repo_id, fps, task, *, create=None, held_out=()):
         json.dumps(
             dict(
                 fps=fps,
-                task=task,
+                task=task,  # For the recordings that named no task of their own.
+                tasks=sorted({episode_task(planned, task) for planned in plans}),
                 format=f'minerva task capture {first["version"]} -> LeRobot v2.1',
                 state='qpos',
                 action='actions',
@@ -547,7 +556,11 @@ def main(argv=None):
     parser.add_argument('--out', help='the dataset directory to create (must not exist)')
     parser.add_argument('--repo-id', default='minerva/handoff')
     parser.add_argument('--fps', type=int, default=15)
-    parser.add_argument('--task', default=TASK)
+    parser.add_argument(
+        '--task',
+        default=TASK,
+        help='the task for recordings that named none (each recording that named one is labelled with its own)',
+    )
     parser.add_argument(
         '--joints',
         help='joints or groups of the robot definition to export, comma-separated (left,right: both arms and their '
@@ -606,6 +619,13 @@ def main(argv=None):
                 f'{stretch["last"]} -> {len(rows)} frames at {args.fps} fps '
                 f'({len(rows) / args.fps:.1f} s, {len(rows) - len(set(rows.tolist()))} repeated{trimmed})'
             )
+    tasks = {}
+    for planned in plans:
+        named = episode_task(planned, args.task)
+        tasks[named] = tasks.get(named, 0) + 1
+    for named, count in sorted(tasks.items()):
+        own = '' if any(planned.get('language_instruction') == named for planned in plans) else ' (--task)'
+        print(f'task{own}: "{named}", {count} recording{"" if count == 1 else "s"}')
     for path, reason in refused:
         print(f'refused {path.parent.parent.name}/{path.stem}: {reason}', file=sys.stderr)
     if args.dry_run:

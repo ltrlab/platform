@@ -1,5 +1,11 @@
 import assert from 'node:assert/strict';
-import { lastEpisode, readiness, taskView } from '../../src/robot_platform/helm/static/task_view.js';
+import {
+  lastEpisode,
+  readiness,
+  taskNameView,
+  taskView,
+  tidyTask,
+} from '../../src/robot_platform/helm/static/task_view.js';
 
 // The Task card: Record works in any session on Live both arms, says why it cannot otherwise, and a failed episode
 // leaves the next one possible (2026-11-08: a session started without Set up task could never record, and an episode
@@ -125,4 +131,54 @@ assert.equal(
   taskView({ mode: 'simulation', teleop: { phase: 'running', state: 'HOLD', task: ready } }).setup.enabled,
   false,
 );
-console.log('Helm task card: record in any session, its reasons and a failed episode passed.');
+
+// The Task box: the operator's own words for what each episode records, never a list to choose from (2026-12-17:
+// recordings named no task, and only the cube handoff could be trained). A change applies from the next episode.
+{
+  const helm = (teleop, mode = 'robot') => ({ mode, teleop: { phase: 'stopped', ...teleop } });
+  assert.equal(tidyTask('  put the red bird\n  in the blue bin '), 'put the red bird in the blue bin');
+  let named = taskNameView(helm({ recording_task_saved: '' }), '');
+  assert.equal(named.inUse, '');
+  assert.equal(named.missing, true);
+  assert.equal(named.use.enabled, false);
+  assert.match(named.note, /^No task named: episodes are saved without one/);
+  assert.match(taskNameView(helm({}, 'simulation'), '').note, /the simulator records its cube handoff/);
+  named = taskNameView(helm({ recording_task_saved: '' }), ' put the red bird in the blue bin ');
+  assert.equal(named.changed, true);
+  assert.equal(named.use.enabled, true);
+  assert.equal(named.missing, false);
+  assert.match(named.note, /^Use \(or Enter\) records “put the red bird in the blue bin” from the next episode\.$/);
+  // Saved: what the next session records, and the operator's earlier tasks offered back, the one in use left out.
+  const saved = {
+    recording_task_saved: 'put the red bird in the blue bin',
+    recording_tasks: ['put the red bird in the blue bin', 'put the toy in the bin'],
+  };
+  named = taskNameView(helm(saved), 'put the red bird  in the blue bin');
+  assert.equal(named.changed, false);
+  assert.equal(named.use.enabled, false);
+  assert.deepEqual(named.earlier, ['put the toy in the bin']);
+  assert.equal(named.note, 'Each new episode records “put the red bird in the blue bin”.');
+  // Running: the session's own task, which a change reaches from its next episode; one recording keeps its own.
+  const running = { ...saved, phase: 'running', recording_task: 'put the toy in the bin' };
+  named = taskNameView(helm(running), 'put the toy in the bin');
+  assert.equal(named.inUse, 'put the toy in the bin');
+  const recording = (task) => ({
+    ...running,
+    recording_task: 'put the red bird in the blue bin',
+    task: { recording: { active: true, task } },
+  });
+  assert.equal(
+    taskNameView(helm(recording('put the toy in the bin')), 'put the red bird in the blue bin').note,
+    'This episode records “put the toy in the bin”; the next records “put the red bird in the blue bin”.',
+  );
+  assert.equal(
+    taskNameView(helm(recording('put the red bird in the blue bin')), 'put the red bird in the blue bin').note,
+    'This episode records “put the red bird in the blue bin”.',
+  );
+  // Clearing it is a change too; while the session starts, it waits.
+  assert.match(taskNameView(helm(saved), '').note, /with no task named/);
+  assert.equal(taskNameView(helm({ ...saved, phase: 'starting' }), 'another task').use.enabled, false);
+  assert.equal(taskNameView({ mode: 'robot', teleop: null }, 'a task').use.enabled, false);
+}
+
+console.log('Helm task card: record in any session, its reasons and a failed episode and its Task box passed.');

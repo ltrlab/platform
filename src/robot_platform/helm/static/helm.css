@@ -2385,6 +2385,37 @@ body[data-teleop-state='FAULT'] #t-state,
 #task-recording {
   overflow-wrap: anywhere;
 }
+/* The task each episode records, in the operator's words: the box takes the card's width, Use beside it. */
+.task-name {
+  margin: 10px 0 0;
+}
+.task-name label {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 12px;
+  font-weight: 700;
+}
+.task-name-row {
+  display: flex;
+  gap: 8px;
+}
+.task-name-row input {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 10px;
+  font-size: 15px;
+}
+.task-name.missing input {
+  background: var(--warn-soft);
+}
+#task-name-note {
+  margin: 4px 0 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.task-name.missing #task-name-note {
+  color: var(--warn-ink);
+}
 .steady-levels {
   display: flex;
   gap: 8px;

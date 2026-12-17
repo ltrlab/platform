@@ -18,6 +18,7 @@ from urllib.parse import urlparse
 from robot_platform.transport.wire import unpack_camera
 from robot_platform.data.capture_process import RECORDING_HEALTH, STATUS_TIMEOUT_S
 from robot_platform.data.roster import ARM_AXES, HEAD_AXES, HEAD_JOINTS
+from robot_platform.data.task_text import clean
 
 CAMERAS = ('left_wrist', 'right_wrist', 'head')
 EPISODE_CLOSE_S = 5.0  # A failed episode's partial file closes within this, as a capture's teardown budget.
@@ -465,6 +466,16 @@ def paired_receiver_sample(result, rows, names, config, *, dropped=0, started_at
         return dict(error=str(exc), received_at=received_at)
 
 
+def start_task(action, payload):
+    """The task a start names ({'language_instruction': the operator's words}, data.task_text), tidied; '' for none.
+    Only a start names one: any other payload is refused."""
+    if not payload:
+        return ''
+    if action != 'start_record' or not isinstance(payload, dict) or set(payload) != {'language_instruction'}:
+        raise ValueError('Only a start of recording names its task ({"language_instruction": text})')
+    return clean(payload['language_instruction'])
+
+
 class LiveTaskCapture:
     _episode = 0  # Episodes started (set per capture in __init__; the default serves views built without it).
 
@@ -501,6 +512,7 @@ class LiveTaskCapture:
         self._lock = threading.Lock()
         self._request = 0
         self._episode = 0  # Each recording's status names its own episode (recording['episode']).
+        self._episode_task = ''  # And the task it records (its language instruction): the operator's words.
         self._state = dict(
             available=False,
             capabilities={'source': 'real', 'contacts': 'unobserved', 'task_success': 'operator_review_required'},
@@ -554,17 +566,18 @@ class LiveTaskCapture:
             writer.abort(self._abort_reason)
 
     def command(self, action, payload=None):
-        if action not in ('start_record', 'stop_record') or payload:
+        if action not in ('start_record', 'stop_record'):
             raise ValueError(
                 'Live capture supports start_record and stop_record; physical scenes are reset by the operator'
             )
+        task = start_task(action, payload)
         with self._lock:
             if self._stop.is_set() or self._state['failed']:
                 raise ValueError(self._state['error'] or 'Task capture is closed')
             self._request += 1
             request = self._request
             try:
-                self._commands.put_nowait((request, action))
+                self._commands.put_nowait((request, action, task))
             except queue.Full as exc:
                 raise ValueError('Task command queue is full') from exc
             self._state['last_command'] = dict(id=request, action=action, state='pending')
@@ -615,7 +628,7 @@ class LiveTaskCapture:
 
         context = None
         sockets, writer = {}, None
-        waiting = None  # A start asked for before its samples lined up: (request, when it was asked).
+        waiting = None  # A start asked for before its samples lined up: (request, when it was asked, its task).
         last_sources = None
         next_frame = 0.0
         opened_at = None  # When the episode now recording finished opening, until its first frame.
@@ -665,12 +678,12 @@ class LiveTaskCapture:
                     writer = self._end_episode(writer)
                 now, sample = self.clock(), self._sample
                 if waiting is not None:
-                    request, asked = waiting
+                    request, asked, task = waiting
                     action, waiting = 'start_record', None
                 else:
                     asked = now
                     try:
-                        request, action = self._commands.get_nowait()
+                        request, action, task = self._commands.get_nowait()
                     except queue.Empty:
                         request = action = None
                 if action == 'start_record' and writer is None and now - asked < START_WAIT_S:
@@ -681,7 +694,7 @@ class LiveTaskCapture:
                         cache.select(sample['source_time'])
                         head.select(sample['source_time'])
                     except ValueError:
-                        waiting, action = (request, asked), None
+                        waiting, action = (request, asked, task), None
                 if action is not None:
                     error = None
                     try:
@@ -696,6 +709,8 @@ class LiveTaskCapture:
                                 self.roster,
                                 dict(
                                     self.metadata,
+                                    # The task the operator named in Helm for this episode: its language instruction.
+                                    **({'language_instruction': task} if task else {}),
                                     capture_profile=self.config,
                                     clock='host_monotonic_seconds',
                                     camera_clock='mapped_same_host_unix',
@@ -715,6 +730,7 @@ class LiveTaskCapture:
                             with self._lock:
                                 self._writer = writer
                                 self._episode += 1
+                                self._episode_task = task
                                 cancelled = self._abort_reason
                             if cancelled:
                                 writer.abort(cancelled)
@@ -735,7 +751,7 @@ class LiveTaskCapture:
                                 with self._lock:
                                     self._finalizing = False
                             with self._lock:
-                                self._state['recording'] = dict(writer.status(), episode=self._episode)
+                                self._state['recording'] = self._recording(writer)
                                 self._writer = None
                             writer = None
                     except Exception as exc:
@@ -820,14 +836,14 @@ class LiveTaskCapture:
                     }
                     if writer is not None:
                         # A writer error ends the episode at the next pass (_end_episode), not the capture.
-                        self._state['recording'] = dict(writer.status(), episode=self._episode)
+                        self._state['recording'] = self._recording(writer)
         except Exception as exc:
             if writer is not None:
                 writer.abort(str(exc))
             with self._lock:
                 self._state.update(error=str(exc), failed=True)
                 if writer is not None:
-                    self._state['recording'] = dict(writer.status(), episode=self._episode)
+                    self._state['recording'] = self._recording(writer)
         finally:
             if writer is not None and writer.status().get('active'):
                 writer.abort('Session ended before explicit recording completion')
@@ -846,7 +862,11 @@ class LiveTaskCapture:
                         error='The session ended before the recording started',
                     )
                 if writer is not None:
-                    self._state['recording'] = dict(writer.status(), episode=self._episode)
+                    self._state['recording'] = self._recording(writer)
+
+    def _recording(self, writer):
+        """The status of the episode `writer` records: its number in this session and its task."""
+        return dict(writer.status(), episode=self._episode, task=getattr(self, '_episode_task', ''))
 
     def _end_episode(self, writer, error=None):
         """The capture thread's end of an episode that failed: abort its writer (its first reason stays), wait for its
@@ -861,7 +881,7 @@ class LiveTaskCapture:
             with self._lock:
                 self._finalizing = False
                 self._last_progress = self.clock()
-                self._state['recording'] = dict(writer.status(), episode=self._episode)
+                self._state['recording'] = self._recording(writer)
         with self._lock:
             self._writer = None
         return None
@@ -938,5 +958,5 @@ class LiveTaskCapture:
         if writer is not None:
             writer.wait_closed(timeout=max(0.0, deadline - time.monotonic()))
             with self._lock:
-                self._state['recording'] = dict(writer.status(), episode=self._episode)
+                self._state['recording'] = self._recording(writer)
                 self._writer = None

@@ -64,7 +64,7 @@ def record(
             torques=torques,
             velocities=[j / 10 for j in range(16)],
             head=dict(time=t - 0.01, angles=[0.1, -0.2], camera_pose=POSE),
-            scene_time=t - times[0] if metadata else None,
+            scene_time=t - times[0] if (metadata or {}).get('data_source') == 'simulation' else None,
             images={role: np.full((6, 8, 3), i % 250, dtype=np.uint8) for role in ROLES},
             camera_times={role: t - 0.02 for role in ROLES},
             task_state={'row': i, **({'lifecycle': lifecycle[i]} if lifecycle else {})},
@@ -338,6 +338,40 @@ def test_frames_carry_state_action_cameras_and_task_and_the_sidecar_records_prov
     assert entry['review']['note'] == 'good' and len(entry['sha256']) == 64
     with pytest.raises(export.ExportError, match='nothing to export'):
         export.write([], tmp_path / 'empty', 'x/y', 15, export.TASK, create=create)
+
+
+def test_each_recording_is_labelled_with_its_own_task_and_task_labels_the_ones_that_named_none(tmp_path):
+    """Helm records the task the operator named with each episode (data.task_text): a dataset of two tasks says each
+    one; a recording that named none (before 2026-12-17) takes --task."""
+    bird = 'put the red bird stuffed animal in the blue bin'
+    named, _ = record(tmp_path, steady(12), metadata={'language_instruction': bird})
+    unnamed, _ = record(tmp_path, steady(12))
+    for kept in (named, unnamed):
+        Episodes(tmp_path).review(kept, 'keep')
+    plans, refused = export.plan(tmp_path, 15)
+    assert not refused and len(plans) == 2
+
+    class Dataset:
+        frames = []
+
+        def add_frame(self, frame):
+            Dataset.frames.append((len(Dataset.saved), frame['task']))
+
+        def save_episode(self):
+            Dataset.saved.append(1)
+
+    Dataset.saved = []
+    out = tmp_path / 'dataset'
+    export.write(plans, out, 'minerva/tasks', 15, 'the task for the rest', create=lambda **options: Dataset())
+    by_episode = {}
+    for episode, task in Dataset.frames:
+        by_episode.setdefault(episode, set()).add(task)
+    sidecar = json.loads((out / 'meta' / 'minerva_provenance.json').read_text(encoding='utf-8'))
+    tasks = {entry['source']: entry['task'] for entry in sidecar['episodes']}
+    assert tasks == {named: bird, unnamed: 'the task for the rest'}
+    order = [entry['source'] for entry in sidecar['episodes']]
+    assert by_episode == {order.index(named): {bird}, order.index(unnamed): {'the task for the rest'}}
+    assert sidecar['task'] == 'the task for the rest' and sidecar['tasks'] == sorted([bird, 'the task for the rest'])
 
 
 def test_the_dry_run_lists_the_plan_without_lerobot(tmp_path):
