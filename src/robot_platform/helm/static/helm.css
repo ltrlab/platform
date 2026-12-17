@@ -2385,6 +2385,14 @@ body[data-teleop-state='FAULT'] #t-state,
 #task-recording {
   overflow-wrap: anywhere;
 }
+.steady-levels {
+  display: flex;
+  gap: 8px;
+}
+.steady-levels button[aria-pressed='true'] {
+  background: var(--green);
+  color: var(--on-accent);
+}
 /* The one recording button: Record, then Finish recording. Its width holds both, so nothing beside it moves. */
 .task-record {
   display: inline-flex;

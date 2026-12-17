@@ -10,6 +10,7 @@ are real.
 
 import importlib.util
 import json
+import math
 from pathlib import Path
 from types import SimpleNamespace
 import pytest
@@ -467,3 +468,29 @@ def test_pedal_a_records_while_the_captures_readiness_flickers(rig):
         rig.tick()
         core.status_view()
     assert all(offered) and capture.commands == ['start_record', 'start_record', 'stop_record', 'start_record']
+
+
+@pytest.mark.parametrize('level, kept', [('off', (0.9, 1.1)), ('light', (0.2, 0.5)), ('strong', (0.1, 0.3))])
+def test_steady_arms_takes_the_wobbles_shake_out_of_the_arms_commands(rig, level, kept):
+    """The leaders shaken at the arms' wobble, through the whole session to the receiver's commands: the arms are told
+    less of it, the level changed while they followed starts once they hold, and nothing faults."""
+    core = rig.core
+    rig.engage()
+    core.set_steady(level)
+    rig.tick()
+    assert core.steady.level == 'off'  # Following: not yet.
+    rig.until('HOLD', 'T')
+    rig.tick()
+    assert core.steady.level == level and core.status_view()['steady']['level'] == level
+    rig.engage()
+    told, asked = [], []
+    for n in range(400):
+        shake = 0.02 * math.sin(2 * math.pi * 3.7 * n * core.period_s)
+        for side in fixtures.CENTERS:
+            rig.leaders.offsets[side] = [fixtures.HANG + 0.015 + shake] * 7
+        rig.tick()
+        told.append(core.session.lifecycle.target[core.session.lifecycle.names.index('left_arm_j5')])
+        asked.append({row['name']: row['position'] for row in core.last_target}['left_arm_j5'])
+    assert core.fault is None and core.session.lifecycle.state == 'TELEOP'
+    ratio = (max(told[200:]) - min(told[200:])) / (max(asked[200:]) - min(asked[200:]))
+    assert kept[0] < ratio < kept[1]

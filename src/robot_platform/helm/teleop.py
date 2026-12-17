@@ -391,6 +391,7 @@ class TeleopCore:
 
         self.grip_feedback = GripFeedback(self.profile.get('grip_feedback'))
         self.grip_feedback.set(**(bundle.get('grip_feedback') or {}))  # Helm's saved strength and feel.
+        self.steady = None  # The leaders' targets without the shake that sets the arms wobbling (teleop.steady).
         self.period_s = loop_period_s(self.profile)
         self.collision_mode = self.profile['receiver'].get('collision_mode', 'enforced')
         receiver = bundle.get('receiver') or {'mode': 'virtual'}
@@ -777,6 +778,11 @@ class TeleopCore:
             for motor, route in routes.items()
         }
         routes = build_routes(routes, self.ranges, self.derived['joint_map'], usable, opens, anchors)
+        if self.steady is None:
+            from robot_platform.teleop.steady import SteadyArms
+
+            self.steady = SteadyArms(self.period_s, {}, self.bundle.get('steady') or 'off')
+        self.steady.limits = {r['actuator']: (r['follower_min'], r['follower_max']) for r in routes}
         # One live arm routes from one leader; the mapper takes exactly the leaders it routes.
         self.route_leaders = {route['leader'] for route in routes}
         self.scales = {
@@ -1363,6 +1369,14 @@ class TeleopCore:
         self.grip_feedback.set(**payload)
         return self.grip_feedback.snapshot()
 
+    def set_steady(self, value):
+        """Steady arms' level (teleop.steady.LEVELS), taken once the arms follow nothing."""
+        if self.steady is None:
+            raise ValueError('This session has no leaders to steady')
+        self.steady.set(value)
+        self._event('steady', level=value)
+        return self.steady.snapshot()
+
     def _leader_target(self, engaged):
         from robot_platform.teleop.leader_routes import unwrap_samples
 
@@ -1399,7 +1413,8 @@ class TeleopCore:
         if age + margin >= self.session.lifecycle.target_max_age_s:
             self.late_targets += 1
             return None, None
-        return target, None
+        # `last_target` stays the leaders' own: a repeated sample goes through the filter again as itself.
+        return self.steady.apply(target, self.clock(), following=engaged), None
 
     def queue_tuning(self, payload):
         from .manual_tuning import validate
@@ -2535,6 +2550,7 @@ class TeleopCore:
             if getattr(self, 'task_capture', None) is None
             else getattr(self, '_capture_lost', None),
             'grip_feedback': self._grip_status(),
+            'steady': self.steady.snapshot() if getattr(self, 'steady', None) is not None else None,
             'replay': self._replay_view(),
             'policy': self._policy_view(),
             'headset': self._headset_view(),
@@ -3019,6 +3035,13 @@ def run_loop(commands, views, core, *, silence_s=None):
                         reply(request, None, core.head_look(payload))
                     except Exception as exc:
                         reply(request, str(exc) or type(exc).__name__)
+                elif message[0] == 'steady':
+                    view_changed = True
+                    _, request, payload = message
+                    try:
+                        reply(request, None, core.set_steady(payload))
+                    except Exception as exc:
+                        reply(request, str(exc) or type(exc).__name__)
                 elif message[0] == 'grip_feedback':
                     view_changed = True
                     _, request, payload = message
@@ -3198,6 +3221,9 @@ class TeleopSession:
         self.grip_defaults = GripFeedback(self.profile.get('grip_feedback')).settings()
         self.grip_saved = self._load_grip_settings()
         self.grip_settings = dict(self.grip_defaults, **self.grip_saved)
+        # Steady arms' level (teleop.steady), kept for every later session.
+        self.steady_path = Path(runs) / (helm.asset_id + '-teleop') / 'steady-arms.json'
+        self.steady_level = self._load_steady()
         # Where the operator last aimed the head (head_look), for every later session; a simulation's own starts at
         # its table each time.
         self.head_aim_path = Path(runs) / (helm.asset_id + '-teleop') / 'head-aim.json'
@@ -3334,6 +3360,7 @@ class TeleopSession:
             **({'manual_tuning': self.manual.bundle()} if self.manual else {}),
             **({'operator_settings': self.settings.bundle()} if self.settings and self.settings.enabled else {}),
             'grip_feedback': dict(self.grip_settings),
+            'steady': self.steady_level,
             'head': self._head_bundle(),
         }
 
@@ -3423,6 +3450,29 @@ class TeleopSession:
             return reference
         except (OSError, ValueError, KeyError):
             return None
+
+    def _load_steady(self):
+        from robot_platform.teleop.steady import level
+
+        try:
+            return level(json.loads(self.steady_path.read_text(encoding='utf-8'))['level'])
+        except (OSError, ValueError, TypeError, KeyError):
+            return 'off'  # Never set, or unreadable: the next change rewrites it.
+
+    def steady(self, payload):
+        """Steady arms ({'level'}: teleop.steady.LEVELS): saved for every later session, and taken by the running one
+        once its arms follow nothing."""
+        from robot_platform.teleop.steady import level
+
+        if not isinstance(payload, dict) or set(payload) != {'level'}:
+            raise ValueError('Steady arms takes a level')
+        wanted = level(payload['level'])
+        if self._view.get('phase') == 'running' and self._view.get('steady') is not None:
+            self._request('steady', wanted)
+        self.steady_level = wanted
+        self.steady_path.parent.mkdir(parents=True, exist_ok=True)
+        self.steady_path.write_text(json.dumps({'level': wanted}) + '\n', encoding='utf-8')
+        return wanted
 
     def _load_head_aim(self):
         """The operator's last aim of the head ({neck joint: CAD rad}), or None: its zero. An unreadable file is None
@@ -4076,6 +4126,7 @@ class TeleopSession:
                 control_law=law,
                 control_law_next=upcoming,
                 grip_settings=dict(self.grip_settings),
+                steady_level=self.steady_level,
                 tuning=self.manual.snapshot(can_apply=allowed, reason=reason) if self.manual else {'enabled': False},
             )
 

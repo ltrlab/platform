@@ -223,6 +223,10 @@ what each does now, and a press that cannot act says why under them. They are no
 Settings → Pedals has **Test pedals** (counts A, B, C; sends nothing to Minerva; only while no session runs). Keys are ignored
 while typing in a field. Pedals ran on the robot (they are deployed and used with the recording flow).
 
+**Steady arms** (Off, Light, Strong) takes out of your commands the shake that sets Minerva's arms wobbling (3 to 4.5 Hz). The arms
+then follow a little later: 17 ms on Light, 43 ms on Strong. A change starts once the arms hold (T), and is kept for later
+sessions. Keep one level for a whole set of demonstrations. What the wobble is: [arm wobble](../robots/minerva/ARM_WOBBLE.md).
+
 **How the arms follow.** Each joint's route says which leader channel drives it and its sign; **Flip** reverses a route and
 **Looks right** marks it verified (both need the follower held, not engaged). An arm joint scales from the leader zero, which
 maps onto the robot's reference pose, with one scale for both directions; where the leader has travel to spare the robot stops

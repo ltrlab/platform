@@ -140,6 +140,7 @@ CORE = [
     'tests/unit/test_helm_task_capture.py',
     'tests/unit/test_helm_episodes.py',
     'tests/unit/test_grip_feedback.py',
+    'tests/unit/test_steady.py',
     'tests/unit/test_ups.py',
     'tests/unit/test_helm_ups.py',
     'tests/unit/test_lerobot_export.py',

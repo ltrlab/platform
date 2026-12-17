@@ -1,6 +1,7 @@
 import { SettingsPanel } from './settings.js';
 import { LiveCameraView } from './camera_live.js';
 import { PedalControls, presentation, recordingLabel, recordingMode, StateOrder } from './pedals.js';
+import { steadyView } from './steady.js';
 import { LiveReplayCard, ReplayView, replayTelemetry, linkedEpisode } from './replay.js';
 import { driverText, HOLD_STILL, policyLabel, policyNote, policyOptions, policyStats, switchLabel } from './policy.js';
 import { GRIP_SETTINGS, gripLive, gripSettingText, gripSliderValue, gripView } from './grip.js';
@@ -531,6 +532,7 @@ function render(state) {
   renderTeleop(state.teleop);
   replayView?.setTeleop(state.teleop, state.mode);
   renderGripFeedback(state.teleop);
+  renderSteady(state.teleop);
   renderHead(state);
   renderHeadset(state);
   renderHeadSetup(state);
@@ -841,6 +843,16 @@ function renderPower(state) {
 // Gripper force feedback: the leader trigger pushes open while the robot's gripper squeezes, only while following.
 // Teleop shows the switch and a force bar per gripper; Settings → Grippers holds the saved maximum and strength.
 let gripPending = false;
+// Steady arms (steady.js): the leaders' shake that sets Minerva's arms wobbling, taken out of their commands.
+function renderSteady(teleop) {
+  const view = steadyView(teleop);
+  $('t-steady').hidden = !view.shown;
+  for (const button of document.querySelectorAll('[data-steady]'))
+    button.setAttribute('aria-pressed', String(button.dataset.steady === view.level));
+  $('steady-note').textContent = view.text;
+}
+for (const button of document.querySelectorAll('[data-steady]'))
+  button.onclick = () => act('/api/helm/teleop/steady', { level: button.dataset.steady });
 // The head and the headset steering it (head.js).
 function renderHead(state) {
   const view = headView(state.teleop, state.xr, location.host);

@@ -404,6 +404,7 @@ def create_app(
                 '/api/helm/teleop/tuning/restore',
                 '/api/helm/task',
                 '/api/helm/teleop/grip_feedback',
+                '/api/helm/teleop/steady',
                 '/api/helm/xr/zero',
                 '/api/helm/xr/preview',
                 '/api/helm/sim/view',
@@ -1202,6 +1203,12 @@ def create_app(
         await off_loop(lambda: teleop.grip_feedback(payload))
         return state_response()
 
+    async def teleop_steady(request):
+        payload = await body(request)
+        need_teleop()
+        await off_loop(lambda: teleop.steady(payload))
+        return state_response()
+
     async def teleop_route(request):
         payload = await body(request)
         need_teleop()
@@ -1889,6 +1896,7 @@ def create_app(
     app.router.add_post('/api/helm/teleop/key', teleop_key)
     app.router.add_post('/api/helm/teleop/pedal', teleop_pedal)
     app.router.add_post('/api/helm/teleop/grip_feedback', teleop_grip_feedback)
+    app.router.add_post('/api/helm/teleop/steady', teleop_steady)
     app.router.add_post('/api/helm/teleop/route', teleop_route)
     app.router.add_post('/api/helm/teleop/tuning/{action}', teleop_manual_tuning)
     app.router.add_get('/api/helm/settings', settings_get)
