@@ -153,6 +153,9 @@ def test_helm_keeps_the_task_for_every_later_session_and_gives_it_to_the_running
     )
     fake, asked, bundles = FakeCore(), [], []
     fake.set_recording_task = lambda text: asked.append(text) or text
+    inner, records = fake.view, [True]
+    # A session that records reports its task; a head-only one does not, and is never asked.
+    fake.view = lambda: dict(inner(), **({'recording_task': asked[-1] if asked else ''} if records[0] else {}))
     leaders = SimpleNamespace(saved=None, missing=lambda routes: [], store_reference=lambda zero: None)
     make = lambda: TeleopSession(  # noqa: E731
         helm,
@@ -179,6 +182,14 @@ def test_helm_keeps_the_task_for_every_later_session_and_gives_it_to_the_running
             with pytest.raises(ValueError):
                 session.recording_task_change(wrong)
         assert asked == [BIRD]
+        records[0] = False
+        deadline = time.monotonic() + 5.0
+        while 'recording_task' in session.snapshot():
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        assert session.recording_task_change({'task': 'put the toy in the bin'}) == 'put the toy in the bin'
+        assert asked == [BIRD]  # Kept for the next session only.
+        assert session.recording_task_change({'task': BIRD}) == BIRD
     finally:
         session.stop()
     view = make().snapshot()

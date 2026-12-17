@@ -3524,7 +3524,8 @@ class TeleopSession:
         if self.active:
             if self._view.get('phase') != 'running':
                 raise ValueError('The session is starting or ending: change the task once it runs or has ended')
-            self._request('recording_task', task)
+            if 'recording_task' in self._view:  # A session that records takes it now; a head-only one never records.
+                self._request('recording_task', task)
         self.recording_task, self.recording_tasks = task, remember_task(self.recording_tasks, task)
         self.recording_task_path.parent.mkdir(parents=True, exist_ok=True)
         self.recording_task_path.write_text(
