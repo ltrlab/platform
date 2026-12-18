@@ -73,7 +73,8 @@ WAIT_TO_REARM = ('feedback_stale', 'limit_violation', 'invalid_state')
 # reference, the arms come down onto the table and fault in a worse way (2026-12-18, the user: "They should hold").
 # After such a fault Engage needs a new session; Return (X) lowers the arms once their path is clear, H disables
 # them, and stopping the session lowers them first, as from any hold. More re-arms than PAUSE_ATTEMPTS in
-# PAUSE_WINDOW_S leave the arm held by the receiver itself.
+# PAUSE_WINDOW_S, or a gripper the receiver set aside (the lifecycle holds no arm without it), leave the arm held by
+# the receiver itself, and Return (X) lowers it from there.
 HOST_STALL = ('command_expired', 'collision_expired')
 CAMERA_PAUSE_S = 10.0
 PAUSE_ATTEMPTS, PAUSE_WINDOW_S = 3, 60.0
@@ -1843,14 +1844,15 @@ class TeleopCore:
             self._event('camera_dropped', camera=dropped)
         pausing = getattr(self, '_pausing', False)
         if self.fault:
-            if pausing and key != 'H':
+            if pausing and key not in ('H', 'X'):
                 self._head_cycle(None, started)  # The head follows on while the arms are taken back to a hold.
             else:
                 self._head_after_fault(key, started)
             # The receiver stopped itself and revoked the lease. It holds the arm: take it back there and hold it
             # (_pause), keeping the original reason on screen. After a late cycle (a camera that dropped out, or the
             # host stalling) or a joint over its speed Engage (T) follows again; after any other fault a new session
-            # is needed to follow again. A fault during Return (X) goes on lowering the arm (_lower).
+            # is needed to follow again. A fault during Return (X) goes on lowering the arm (_lower), and Return
+            # (X) lowers an arm the receiver holds once the operator has cleared its path.
             if key == 'H':
                 self._lowering = self._pausing = False
                 try:
@@ -1866,6 +1868,13 @@ class TeleopCore:
                         f'{self._receiver_name} FAULT · {self.fault} · Disabled at your request: the arm '
                         'is limp where it was. Stop the session and start it again.'
                     )
+            elif key == 'X' and not self._lowering and self._held():
+                self._pausing, self._lowering, self._lowerings = False, True, 0
+                self.message = (
+                    f'{self._receiver_name} FAULT · {self.fault} · {self._set_aside()}Lowering {self._the_arm} to '
+                    'the reference at your request…'
+                )
+                self._lower(started)
             elif pausing:
                 self._pause(started)
             elif self._lowering:
@@ -2343,12 +2352,19 @@ class TeleopCore:
                         'limp); stopping the session lowers them to the reference first.'
                     )
                     return
+                if self._set_aside():
+                    self._hold_without_gripper()
+                    return
                 if session.recover():
                     self._pauses.append(started)
                     self.message = (
-                        f'{self._receiver_name} PAUSED · {self.fault} · {self._set_aside()}Re-armed '
-                        'where the receiver held it; holding it there…'
+                        f'{self._receiver_name} PAUSED · {self.fault} · Re-armed where the receiver held it; '
+                        'holding it there…'
                     )
+                return
+            if self._set_aside():  # A gripper went quiet as it was re-armed: the receiver brakes the arm again.
+                session.fault('A gripper is set aside: the arm is held where the receiver stops it')
+                self._hold_without_gripper()
                 return
             record = session.cycle(action='disengage', target=None, started_at=started)
             self._record(record)
@@ -2384,6 +2400,16 @@ class TeleopCore:
                 f'{self._receiver_name} FAULT · {self.fault} · The receiver stopped itself ({exc}). '
                 'Stop the session and start it again.'
             )
+
+    def _hold_without_gripper(self):
+        """A gripper the receiver set aside (it stopped answering): the lifecycle holds no arm without it, only lowers
+        it (teleop.lifecycle), so the receiver holds the arm on its other drives and the operator lowers it."""
+        self._pausing = False
+        self.message = (
+            f'{self._receiver_name} FAULT · {self.fault} · {self._set_aside()}The receiver holds {self._the_arm} on '
+            'the other drives; Helm cannot hold it without the gripper. Move the table out of its path, then press X '
+            'to lower it to the reference without the gripper; H disables it (it goes limp).'
+        )
 
     def _rearm_refused(self, state, reason):
         """What the operator reads while the receiver holds the arm and refuses to re-arm it (WAIT_TO_REARM): a drive

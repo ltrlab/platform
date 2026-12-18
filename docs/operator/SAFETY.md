@@ -79,7 +79,8 @@ came down onto the table). The reason stays on screen ([Troubleshooting](TROUBLE
 - After any other trip the arms hold (`Hold · after a fault`) and Engage needs a new session. Move the table out of their
   path, then Return (X) lowers them to the reference and disables them; H disables them where they are (they go limp).
 - Helm re-arms at most three times a minute (`PAUSE_ATTEMPTS`, `PAUSE_WINDOW_S`), counting every kind; past that the
-  receiver holds the arms itself until H, or until Stop session lowers them first.
+  receiver holds the arms itself. So it does when a gripper stopped answering and was set aside: Helm holds no arm
+  without its gripper. Return (X) then lowers the arm (without the gripper), H disables it, Stop session lowers it first.
 - A trip during Return (X) goes on lowering the arm, as asked. Stop session lowers held arms first, as from any hold. The checks that trip it, from `limit_error`, the tracking check
 and the collision box in `rust/control_core/src/lib.rs`: a joint past a limit, over its allowed speed, effort or
 temperature, further from its command than its tracking bound, or outside its collision box. Grippers are exempt from the
