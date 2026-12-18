@@ -245,9 +245,11 @@ pulls closed. Settings → Grippers sets *Maximum trigger force* (200 mA is the 
 Details: [gripper force feedback](../robots/minerva/GRIPPER_FORCE_FEEDBACK.md).
 
 **When something is lost** and **trips**: see [Safety](SAFETY.md) and [Troubleshooting](TROUBLESHOOTING.md). In short: leaders
-lost, the arms hold; the receiver trips, the arms hold then Helm lowers and disables them; a camera drops off USB, the arms
-pause; a drive goes quiet, the arm holds on the others. **Trip hold** (the arms hold instead of lowering after a joint-speed
-trip) is merged but not on the robot yet.
+lost, the arms hold; the receiver trips, Helm takes the arms back where the receiver braked them and holds them there, and
+never lowers them on its own; a camera drops off USB, the arms pause; a drive goes quiet, the arm holds on the others. After
+a late cycle, a joint-speed trip or a camera dropping out, Engage (T) follows again. After any other trip the banner reads
+**Hold · after a fault**: move the table out of the arms' path, then **X** lowers them; **H** disables them (limp); a new
+session follows again.
 
 **Live · Both** drives all 14 motors from one receiver. With collision off, nothing keeps the hands apart: keep the leaders'
 paths clear. First powered teleop was 2026-09-27, both arms 2026-10-09, and a 12-minute two-arm session with the head on

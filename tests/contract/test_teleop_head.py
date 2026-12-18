@@ -424,7 +424,9 @@ def test_an_arms_fault_takes_the_head_back_to_its_rest_before_its_torque_goes(bu
         clock.now += 0.035  # a late arms' cycle: their command expires.
         core.tick(None, clock())
         assert core.fault and 'command_expired' in core.fault and core.head.fault is None
-        assert core.land()  # The session is stopped: it lands first.
+        assert core._pausing  # The arms are being taken back to a hold where the receiver braked them,
+        assert core.land()  # but the session is stopped: they are lowered instead, and it lands first.
+        assert core._lowering and not core._pausing
         for _ in range(3000):
             if not core.landing:
                 break

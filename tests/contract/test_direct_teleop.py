@@ -7,7 +7,7 @@ from copy import deepcopy
 
 import pytest
 
-from robot_platform.helm.teleop import TeleopCore, load_profile
+from robot_platform.helm.teleop import PAUSE_ATTEMPTS, TeleopCore, load_profile
 from robot_platform.control.live_receiver import service_config
 from tests.contract.test_helm_teleop_live import bundle, Clock, Leaders, Receiver, run  # noqa: F401
 
@@ -321,9 +321,8 @@ def test_repeated_goal_keeps_original_source_deadline_across_new_receiver_offers
         core.close()
 
 
-@pytest.mark.parametrize('arm', ['left', 'both'])
-def test_direct_command_expiry_recovers_only_to_shutdown(bundle, arm):
-    """A stalled producer revokes ownership; recovery lowers instead of resuming mirroring."""
+def expiring_core(bundle, arm):
+    """(core, clock, leaders, requests): a live `arm` following displaced leaders, `requests` the receiver's."""
     data, path = bundle
     direct_profile(path)
     clock = Clock()
@@ -359,7 +358,57 @@ def test_direct_command_expiry_recovers_only_to_shutdown(bundle, arm):
         run(core, clock, limit=20)
         joints = core.session.lifecycle.joints
         assert any(abs(q - j['zero_position']) > j['tolerance'] for q, j in zip(core.session.lifecycle.target, joints))
+    except BaseException:
+        core.close()
+        raise
+    return core, clock, leaders, requests
 
+
+@pytest.mark.parametrize('arm', ['left', 'both'])
+def test_direct_command_expiry_holds_the_arm_where_the_receiver_braked_it(bundle, arm):
+    """A stalled producer revokes ownership and the receiver brakes the arm: Helm takes it back there and holds it,
+    rather than lowering it (2026-12-18: lowered from mid-task, both arms came down onto the table). Engage follows
+    again only once it holds."""
+    core, clock, _leaders, requests = expiring_core(bundle, arm)
+    try:
+        clock.now += 0.06  # Beyond the direct command deadline, but still inside the 150 ms lease.
+        core.tick(None, clock())
+        stopped = core.harness.last['status']
+        assert stopped['state'] in ('stopping', 'stopped') and stopped['reason'] == 'command_expired'
+        assert core.session.lifecycle.state == 'FAULT' and 'command_expired' in core.fault
+        assert core._pausing and not core._lowering
+        assert 'PAUSED' in core.message and 'taking it back there' in core.message, core.message
+        braked = [row['position'] for row in core.harness.last['feedback']]
+
+        # Engage on every cycle while it is taken back must not follow the leaders.
+        for _ in range(200):
+            if core.fault is None:
+                break
+            clock.now += core.period_s
+            core.tick('T', clock())
+            assert core.session.lifecycle.state not in ('ENGAGING', 'TELEOP')
+        assert core.fault is None and core.session.lifecycle.state == 'HOLD', core.message
+        assert 'PAUSED: a late command stopped the arms (Receiver' in core.message, core.message
+        assert 'Engage (T) follows again' in core.message
+        assert core.harness.last['hardware_enabled'] and core.session.owned
+        held = [row['position'] for row in core.harness.last['feedback']]
+        assert all(abs(a - b) < 0.05 for a, b in zip(held, braked)), (held, braked)
+        assert requests.count('acquire') == 2 and requests.count('arm') == 2
+
+        run(core, clock, 'T', until='TELEOP', limit=1000)
+    finally:
+        core.close()
+
+
+@pytest.mark.parametrize('arm', ['left', 'both'])
+def test_direct_command_expiry_past_the_re_arms_allowed_stays_held_until_a_stop_lowers_it(bundle, arm):
+    """A stalled producer revokes ownership; once PAUSE_ATTEMPTS re-arms took the arm back in the last minute, the
+    receiver holds it where it braked it: Helm neither lowers it on its own (2026-12-18: lowered arms came down onto
+    the table) nor follows the leaders again. Stopping the session lowers it to the reference, then disables it."""
+    core, clock, _leaders, requests = expiring_core(bundle, arm)
+    try:
+        joints = core.session.lifecycle.joints
+        core._pauses.extend([clock()] * PAUSE_ATTEMPTS)
         # Beyond the direct command deadline, but still inside the 150 ms lease.
         # The harness advances when the next RPC observes the stalled producer.
         clock.now += 0.06
@@ -370,11 +419,23 @@ def test_direct_command_expiry_recovers_only_to_shutdown(bundle, arm):
         assert stopped['lease'] is None and not core.session.controller.owned
         assert core.session.lifecycle.state == 'FAULT'
         assert core.fault and 'command_expired' in core.fault
-        assert core._lowering
+        assert not core._lowering
         fault = core.fault
+        braked = [row['position'] for row in core.harness.last['feedback']]
 
-        # Even an Engage key on every recovery cycle must not follow the leaders.
-        # Keep the leaders displaced so merely re-entering TELEOP could not pass.
+        # Even an Engage key on every cycle must not follow the leaders, and nothing lowers the arm.
+        for _ in range(100):
+            clock.now += core.period_s
+            core.tick('T', clock())
+            assert core.session.lifecycle.state == 'FAULT' and not core._lowering
+        assert core.fault == fault and core.harness.last['status']['state'] in ('stopping', 'stopped')
+        assert 'holds them where they stopped' in core.message and 'press H' in core.message, core.message
+        held = [row['position'] for row in core.harness.last['feedback']]
+        assert all(abs(a - b) < 0.05 for a, b in zip(held, braked)), (held, braked)
+        assert requests.count('acquire') == 1 and requests.count('arm') == 1  # Never re-armed.
+
+        # The session is stopped: the arm is lowered first, as from any hold.
+        assert core.land()
         states = []
         shutdown_seconds = (
             max(
@@ -385,7 +446,7 @@ def test_direct_command_expiry_recovers_only_to_shutdown(bundle, arm):
         )
         for _ in range(math.ceil(shutdown_seconds / core.period_s)):
             clock.now += core.period_s
-            core.tick('T', clock())
+            core.tick(None, clock())
             state = core.session.lifecycle.state
             states.append(state)
             assert state not in ('ENGAGING', 'TELEOP')
@@ -394,7 +455,7 @@ def test_direct_command_expiry_recovers_only_to_shutdown(bundle, arm):
 
         assert 'SHUTDOWN' in states
         assert states[-1] == 'DISABLED', core.message
-        assert core.fault == fault and not core._lowering
+        assert core.fault == fault and not core._lowering and not core.landing
         assert requests.count('acquire') == 2 and requests.count('arm') == 2
         assert not core.session.owned and not core.session.controller.owned
         assert core.harness.last['status']['state'] == 'disarmed'

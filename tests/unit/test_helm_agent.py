@@ -473,3 +473,12 @@ def test_a_faulted_session_still_answers_status_with_its_fault_and_what_comes_ne
     view = json.loads(status[0]['text'])
     assert not failed and view['session']['fault'] == fault and view['agent_session'] is False
     assert 'stop_session' in view['next'] and teleop.sent == []  # No planner setup asked of a faulted session.
+    assert 'never lowers them on its own' in view['next'] and 'clear the table' in view['next']
+    # Arms held after a fault: the fault has cleared to a hold, but Engage needs a new session, so it is no session
+    # to drive either.
+    teleop = FakeTeleop({'phase': 'running', 'state': 'HOLD', 'held_fault': fault, 'agent': {'following': False}})
+    desk.bind(teleop=teleop, simulation=False)
+    status, failed = asyncio.run(desk.call('status', {}))
+    view = json.loads(status[0]['text'])
+    assert not failed and view['session']['held_fault'] == fault and view['agent_session'] is False
+    assert 'stop_session' in view['next'] and teleop.sent == []

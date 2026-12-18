@@ -56,8 +56,10 @@ When the receiver stops itself, the Teleop message reads like:
 
 `LIVE LEFT ARM FAULT · Receiver stopping: limit_violation (Left J4 moving at X rad/s for three readings, over the Y rad/s allowed there) · <detail>`
 
-then either "The receiver braked the arm to a hold; lowering to the reference, then disabling...", or "PAUSED ... taking it
-back there...", or "The receiver stopped itself ... Stop the session and start it again". The first word after `Receiver` is
+then either "PAUSED ... taking it back there..." (a late cycle, a joint over its speed, a camera dropping out: T follows
+again), "FAULT ... taking it back there..." (any other trip: the arms hold, T needs a new session), or "The receiver
+stopped itself ... Stop the session and start it again" (torque was cut). Helm never lowers the arms on its own after a
+trip ([Safety](SAFETY.md#trips)). The first word after `Receiver` is
 the state (`stopping`, `stopped`, `faulted`), the second the receiver's **reason**, the parenthesis its own account of the
 joint and reading. The reasons you will see:
 
@@ -66,7 +68,7 @@ joint and reading. The reasons you will see:
 | `limit_violation` | A joint broke a check. The parenthesis names it: `at ... below its lower limit`, `above its upper limit`, `moving at ... rad/s, over three times the ... allowed there` (`speed`), `... for three readings, over the ... allowed there` (`sustained_speed`), `torque ... over its ... Nm limit` (`effort`), `at ... C, over its ... C limit` (`temperature`) |
 | `tracking_error` | `<joint> ... rad from its command, over its ... bound`: the joint could not follow, or is blocked or caught |
 | `collision_violation` / `collision_expired` | Collision box (not used in the production profile) |
-| `command_expired` | No fresh command reached the receiver in its window (30 ms in production): the loop stalled. See [late cycles](#late-cycles-and-command_expired) |
+| `command_expired` | No fresh command reached the receiver in its window (30 ms in production): the loop or the receiver stalled. The arms hold where braked; T follows again. See [late cycles](#late-cycles-and-command_expired) |
 | `lease_expired` | The loop's ownership lapsed (150 ms in production): the loop stopped or stalled |
 | `feedback_stale` | `<joint> silent for N ms (limit M ms)`: one drive stopped answering; the receiver holds the arm on the others. `every drive silent` cuts torque |
 | `feedback_invalid` | `<joint> sent invalid feedback` or `feedback went backwards`: torque is cut |
@@ -80,7 +82,9 @@ not the last.
 
 | Banner | Meaning |
 |---|---|
-| `LIVE BOTH ARMS PAUSED ... The receiver braked the arm to a hold; taking it back there...` | A camera dropped off USB, or (in a release with trip hold) a joint was too fast. The arms hold; **T** follows again. Three within a minute are lowered. |
+| `LIVE BOTH ARMS PAUSED ... The receiver braked the arm to a hold; taking it back there...` | A late cycle (`command_expired`), a camera dropped off USB, or a joint was too fast. The arms hold; **T** follows again. |
+| `HOLD · HELD AFTER A FAULT: <fault>` (banner: **Hold · after a fault**) | Any other trip. The arms hold where the receiver stopped them; nothing lowers them on its own. Move the table out of their path, then **X** lowers them to the reference and disables them; **H** disables them where they are (limp). Engage needs a new session. |
+| `The receiver stopped the arms 3 times in a minute ... and holds them where they stopped` | Helm re-armed three times in a minute. The receiver holds the arms itself: support them, then **H**; Stop session lowers them first. |
 | `... dropped off USB. The arms hold: Engage (T) follows again once it is back.` | Reseat the camera cable. See [Cameras](#cameras). |
 | `waiting to re-arm it (feedback_stale)` / `If it stays held, support the arm, then press H to disable it (it goes limp).` | The receiver holds the arm but cannot re-arm yet. Support the arm and press H if it persists. |
 | `... stopped answering and is set aside. ` | A gripper went quiet; the arm is lowered without it. |
@@ -106,9 +110,12 @@ a motor's identity differs or CAN cleanup was not confirmed.
 
 ### Late cycles and `command_expired`
 
-The loop must send a command every 10 ms. A stall of tens of milliseconds expires the command and the receiver stops the arm.
-Known causes in the record: a camera dropping off USB (a hotplug burst on every CPU), a login or logout on the Jetson during
-teleop (Helm's own helpers avoid it), heavy work on the control CPUs (4-5), deep CPU idle states (c7, switched off by the
+The loop must send a command every 10 ms. A stall of tens of milliseconds expires the command and the receiver stops the arm;
+Helm holds it there and T follows again. Known causes in the record: the kernel's disk write-back running on the control
+CPUs while an episode is written (2026-12-18; `ops.cpu_partition install` keeps it off them, see
+[CPU split](../architecture/JETSON_CPU_SPLIT.md#kernel-work-off-the-control-cpus)), a camera dropping off USB (a hotplug
+burst on every CPU), a login or logout on the Jetson during teleop (Helm's own helpers avoid it; so must any work over SSH,
+including copying files off it), heavy work on the control CPUs (4-5), deep CPU idle states (c7, switched off by the
 CPU-partition unit), a loose camera cable. Check `journalctl -k` for `usb ... disconnect`, the camera services, and that
 nothing else is using the control CPUs ([CPU split](../architecture/JETSON_CPU_SPLIT.md)). The loop writes any cycle that
 started more than 40 ms after the last to `slow-cycles.jsonl` in a sweep's folder.

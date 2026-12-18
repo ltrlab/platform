@@ -124,8 +124,9 @@ def built(tmp_path_factory):
     current = []
 
     def rig():
-        # Loading the keep-out model dominates, so tests share a build unless one faulted it.
-        if not current or current[0][0].fault:
+        # Loading the keep-out model dominates, so tests share a build unless one faulted it (or left its arms held
+        # after a fault, which refuses Engage for the rest of its session).
+        if not current or current[0][0].fault or current[0][0]._held_fault:
             while current:
                 current.pop()[0].close()
             clock = Clock()
@@ -257,8 +258,9 @@ def test_engage_needs_live_leaders_and_a_lost_leader_holds(rig):
     assert state(core) == ('DISABLED', 'disarmed')
 
 
-def test_a_stalled_cycle_faults_with_the_receivers_reason_then_lowers_the_held_arm(rig):
+def test_a_stalled_cycle_faults_with_the_receivers_reason_then_holds_the_arm_where_it_was_braked(rig, monkeypatch):
     core, clock, _leaders = rig
+    monkeypatch.setattr(core, '_pauses', deque(maxlen=PAUSE_ATTEMPTS))
     run(core, clock, 'I')
     run(core, clock, 'E')
     run(core, clock, 'T', until='TELEOP', seconds=16)
@@ -266,17 +268,19 @@ def test_a_stalled_cycle_faults_with_the_receivers_reason_then_lowers_the_held_a
     core.tick(None, clock())
     assert re.match(r'Receiver stop(ping|ped): collision_expired · ', core.fault), core.fault
     assert core.session.lifecycle.state == 'FAULT'
-    fault = core.fault
-    # The receiver holds the arm: the session takes it back there and lowers it, rather than dropping it.
-    for _ in range(2000):
-        clock.now += core.period_s
-        core.tick('T', clock())  # Keys do not bring following back.
-        if core.session.lifecycle.state == 'DISABLED':
+    braked = [row['position'] for row in core.harness.last['feedback']]
+    # The receiver holds the arm: the session takes it back there and holds it, rather than lowering or dropping it.
+    for _ in range(200):
+        if core.fault is None:
             break
-    assert core.fault == fault
-    assert core.session.lifecycle.state == 'DISABLED' and core.harness.last['status']['state'] == 'disarmed'
-    assert 'lowered to the reference and disabled' in core.message
-    assert 'Stop the session and start it again' in core.message
+        clock.now += core.period_s
+        core.tick('T', clock())  # Keys do not bring following back while it is taken back.
+        assert core.session.lifecycle.state not in ('ENGAGING', 'TELEOP')
+    assert core.fault is None and core.session.lifecycle.state == 'HOLD', core.message
+    assert 'PAUSED: a late command stopped the arms' in core.message and 'Engage (T) follows again' in core.message
+    held = [row['position'] for row in core.harness.last['feedback']]
+    assert all(abs(a - b) < 0.05 for a, b in zip(held, braked)), (held, braked)
+    run(core, clock, 'T', until='TELEOP', seconds=16)
 
 
 class Drops:
@@ -391,7 +395,7 @@ def test_a_joint_over_its_speed_is_held_where_the_receiver_stopped_it_and_engage
     run(core, clock, 'T', until='TELEOP', seconds=16)
 
 
-def test_a_joint_past_its_limit_still_lowers_the_arm(rig, monkeypatch):
+def test_a_joint_past_its_limit_holds_the_arm_and_engage_needs_a_new_session(rig, monkeypatch):
     core, clock, _leaders = rig
     run(core, clock, 'I')
     run(core, clock, 'E')
@@ -413,8 +417,26 @@ def test_a_joint_past_its_limit_still_lowers_the_arm(rig, monkeypatch):
     monkeypatch.setattr(core.harness, 'step', stepped)
     monkeypatch.setattr(core, '_pauses', deque(maxlen=PAUSE_ATTEMPTS))
     tick_until(core, clock, lambda: core.fault, limit=10)
-    assert re.match(r'Receiver stop(ping|ped): limit_violation \(', core.fault), core.fault
-    assert 'lowering to the reference, then disabling' in core.message, core.message
+    fault = core.fault
+    assert re.match(r'Receiver stop(ping|ped): limit_violation \(', fault), fault
+    assert 'FAULT' in core.message and 'taking it back there' in core.message, core.message
+    braked = [row['position'] for row in core.harness.last['feedback']]
+    # Taken back where the receiver braked it and held there, never lowered on its own: lowered, the arms come down
+    # onto the table (2026-12-18).
+    tick_until(core, clock, lambda: core.fault is None)
+    assert core.session.lifecycle.state == 'HOLD' and core.harness.last['hardware_enabled'], core.message
+    assert core.status_view()['held_fault'] == fault
+    assert 'HELD AFTER A FAULT' in core.message and 'Return (X) lowers them' in core.message, core.message
+    held = [row['position'] for row in core.harness.last['feedback']]
+    assert all(abs(a - b) < 0.05 for a, b in zip(held, braked)), (held, braked)
+    # A real fault, unlike a late cycle: Engage needs a new session.
+    for _ in range(20):
+        core.tick('T', clock())
+        clock.now += core.period_s
+        assert core.session.lifecycle.state == 'HOLD' and core.fault is None
+    assert 'Engage needs a new session after the fault' in core.message, core.message
+    # Return (X) lowers the arms once their path is clear, then disables them.
+    run(core, clock, 'X', until='DISABLED', seconds=30)
 
 
 def test_a_drive_that_left_run_mode_is_named_while_the_receiver_holds_the_arm(rig, monkeypatch):
@@ -444,7 +466,7 @@ def test_a_drive_that_left_run_mode_is_named_while_the_receiver_holds_the_arm(ri
     for _ in range(3):
         clock.now += core.period_s
         core.tick(None, clock())
-    assert core.landing and core.harness.last['status']['state'] == 'stopped'
+    assert core._pausing and core.harness.last['status']['state'] == 'stopped'
     assert 'right_arm_j4: left Run mode while driven. The receiver holds the arm' in core.message, core.message
     assert 'press H' in core.message
 

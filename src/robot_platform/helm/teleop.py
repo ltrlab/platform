@@ -64,15 +64,23 @@ LOWERING_ATTEMPTS = 3  # Re-arms after the receiver stops the arm, before it is 
 WAIT_TO_REARM = ('feedback_stale', 'limit_violation', 'invalid_state')
 # A camera that drops off USB pauses the arms (helm.camera_watch): following stops, and a receiver trip for a late
 # cycle this soon after (the reconnect's hotplug burst stalls the loop) holds the arm where the receiver braked it
-# rather than lowering it (2026-11-01, the user: "pause and not shutdown when a camera drops out"). More such trips
-# than PAUSE_ATTEMPTS in PAUSE_WINDOW_S are lowered, as any other fault.
+# rather than lowering it (2026-11-01, the user: "pause and not shutdown when a camera drops out").
+# A late cycle's trip with no camera behind it is held the same way: the Jetson stalled for a moment (the kernel's
+# disk write-back on the control CPUs while an episode was written, ops.cpu_partition), and lowering a raised arm
+# drove it into the table (2026-12-18, the user: "shutting down the arms (instead of holding, so I have to quickly
+# move the table out of the way)").
+# Any other fault the receiver brakes the arm for is held there too, never lowered on its own: lowered to the
+# reference, the arms come down onto the table and fault in a worse way (2026-12-18, the user: "They should hold").
+# After such a fault Engage needs a new session; Return (X) lowers the arms once their path is clear, H disables
+# them, and stopping the session lowers them first, as from any hold. More re-arms than PAUSE_ATTEMPTS in
+# PAUSE_WINDOW_S leave the arm held by the receiver itself.
 HOST_STALL = ('command_expired', 'collision_expired')
 CAMERA_PAUSE_S = 10.0
 PAUSE_ATTEMPTS, PAUSE_WINDOW_S = 3, 60.0
 # A joint over the speed allowed where it is, reading after reading (the receiver's sustained_speed check), is braked
 # to a hold, and the arms are held there as after a camera drop rather than lowered: left J4 lurched into its lower
 # end in VR (2026-11-03; the user: "if this fault happens, it doesn't trigger full shutdown, just a hold"). Engage
-# (T) follows again. Pauses of either kind count together: more than PAUSE_ATTEMPTS in PAUSE_WINDOW_S are lowered.
+# (T) follows again. Re-arms of every kind count together: past PAUSE_ATTEMPTS in PAUSE_WINDOW_S the receiver holds.
 HOLD_TRIPS = ('sustained_speed',)
 
 
@@ -495,7 +503,8 @@ class TeleopCore:
         self.camera_watch = None
         self._camera_dropped = self._camera_dropped_at = None
         self._camera_hold = self._pausing = False
-        self._paused_by = None  # 'camera' or 'trip': what the pause in progress holds the arms after.
+        self._paused_by = None  # 'camera', 'stall', 'trip' or 'fault': what the pause in progress holds the arms after.
+        self._held_fault = None  # The fault the arms were held after (_pause): Engage needs a new session.
         self._pauses = deque(maxlen=PAUSE_ATTEMPTS)
         self._land = False  # Closing: shut down (lower, then disable) before the receiver closes.
         self.late_targets, self.sequence, self.overruns = 0, 0, 0
@@ -1838,10 +1847,10 @@ class TeleopCore:
                 self._head_cycle(None, started)  # The head follows on while the arms are taken back to a hold.
             else:
                 self._head_after_fault(key, started)
-            # The receiver stopped itself and revoked the lease. It holds the arm: take it back there and
-            # lower it, keeping the original reason on screen; a new session is needed to follow again. After a
-            # camera dropped out, or a joint over its speed, it is held there instead, and Engage (T) follows again
-            # (_pause).
+            # The receiver stopped itself and revoked the lease. It holds the arm: take it back there and hold it
+            # (_pause), keeping the original reason on screen. After a late cycle (a camera that dropped out, or the
+            # host stalling) or a joint over its speed Engage (T) follows again; after any other fault a new session
+            # is needed to follow again. A fault during Return (X) goes on lowering the arm (_lower).
             if key == 'H':
                 self._lowering = self._pausing = False
                 try:
@@ -1982,6 +1991,12 @@ class TeleopCore:
             # new session, which checks the reference pose and the watchdogs again.
             notice = f'[{key}] The arm was disabled. Stop the session and start a new one to enable it again.'
             action = None
+        if action == 'engage' and getattr(self, '_held_fault', None):
+            notice = (
+                f'[{key}] Engage needs a new session after the fault: {self._held_fault}. The arms hold where they '
+                'stopped: Return (X) lowers them once their path is clear, H disables them.'
+            )
+            action = None
         if action == 'engage' and target is None and policy_drives:
             notice = (
                 f"[{key}] Engage waits for the policy's first action"
@@ -2049,11 +2064,14 @@ class TeleopCore:
                 else str(exc)
             )
             camera = reason in HOST_STALL and self._camera_pause_due(started)
-            if previous in ('HOLD', *ENGAGED) and (camera or self._trip_hold_due(status, started)) and self._held():
-                self._pausing, self._paused_by = True, 'camera' if camera else 'trip'
+            stall = reason in HOST_STALL and self._pauses_left(started)
+            trip = self._trip_hold_due(status, started)
+            if previous in ('HOLD', *ENGAGED) and self._held():
+                self._pausing = True
+                self._paused_by = 'camera' if camera else 'stall' if stall else 'trip' if trip else 'fault'
                 self._head_cycle(None, started)
                 self.message = (
-                    f'{self._receiver_name} PAUSED · {self.fault} · '
+                    f'{self._receiver_name} {"PAUSED" if camera or stall or trip else "FAULT"} · {self.fault} · '
                     + (f'{self._camera_dropped} dropped off USB and the receiver' if camera else 'The receiver')
                     + f' braked {self._the_arm} to a hold; taking it back there…'
                 )
@@ -2274,14 +2292,7 @@ class TeleopCore:
         except Exception as exc:
             self._record(session.last_cycle or {}, failure=str(exc))
             if getattr(exc, 'reason', None) in WAIT_TO_REARM and self._held():
-                dropped = (self.harness.last or {}).get('hardware_dropped') if self.harness else None
-                self.message = f'{self._receiver_name} FAULT · {self.fault} · ' + (
-                    f'{dropped}. The receiver holds the arm on the other drives and cannot re-arm it this session. '
-                    'Support the arm, then press H to disable it (it goes limp).'
-                    if dropped
-                    else f'The receiver holds the arm; waiting to re-arm it ({exc.reason}). If it stays held, support '
-                    'the arm, then press H to disable it (it goes limp).'
-                )
+                self.message = self._rearm_refused('FAULT', exc.reason)
             if not self._held():  # The receiver cut the arm's torque: nothing left to lower.
                 self._lowering = False
                 self.message = (
@@ -2311,22 +2322,25 @@ class TeleopCore:
         )
 
     def _pause(self, started):
-        """After a camera dropped out and the receiver braked the arm for a late cycle, or after it braked the arm
-        for a joint over its speed (HOLD_TRIPS): take the arm back where the receiver holds it, as _lower does, and
-        hold it there (the lifecycle's shutdown disengaged at once, to HOLD) instead of lowering it. The fault
-        clears; Engage (T) follows again. Another trip while it is taken back tries again, PAUSE_ATTEMPTS times in
-        PAUSE_WINDOW_S, then the arm is lowered as after any other fault."""
+        """After the receiver braked the arm for a fault while it held or followed: take the arm back where the
+        receiver holds it, as _lower does, and hold it there (the lifecycle's shutdown disengaged at once, to HOLD)
+        instead of lowering it. After a late cycle (HOST_STALL: a camera that dropped out, or the host stalling) or a
+        joint over its speed (HOLD_TRIPS) the fault clears and Engage (T) follows again; after any other fault the
+        arms hold and Engage needs a new session (_held_fault). Another trip while it is taken back tries again, up
+        to PAUSE_ATTEMPTS re-arms in PAUSE_WINDOW_S; past them the receiver holds the arm itself."""
         session = self.session
-        camera = getattr(self, '_paused_by', None) != 'trip'
+        paused_by = getattr(self, '_paused_by', None)
+        camera = paused_by == 'camera'
         try:
             if session.lifecycle.state == 'FAULT':
                 if not self._pauses_left(started):
-                    self._pausing, self._lowering, self._lowerings = False, True, 0
+                    self._pausing = False
                     self.message = (
                         f'{self._receiver_name} FAULT · {self.fault} · The receiver stopped the arms '
                         f'{PAUSE_ATTEMPTS} times in a minute'
                         + (' after cameras dropped out' if camera else '')
-                        + '; lowering to the reference, then disabling…'
+                        + ' and holds them where they stopped. Support them, then press H to disable them (they go '
+                        'limp); stopping the session lowers them to the reference first.'
                     )
                     return
                 if session.recover():
@@ -2338,32 +2352,50 @@ class TeleopCore:
                 return
             record = session.cycle(action='disengage', target=None, started_at=started)
             self._record(record)
-            if session.lifecycle.state == 'HOLD':
+            if session.lifecycle.state == 'HOLD' and paused_by == 'fault':
+                self._pausing, self._held_fault, self.fault = False, self.fault, None
+                self.message = (
+                    f'{self._receiver_name} · HOLD · HELD AFTER A FAULT: {self._held_fault}. The arms hold where the '
+                    'receiver stopped them. Return (X) lowers them once their path is clear (move the table first); '
+                    'H disables them (they go limp). Engage needs a new session.'
+                )
+            elif session.lifecycle.state == 'HOLD':
                 self._pausing = False
                 self.message = (
                     f'{self._receiver_name} · HOLD · PAUSED: {self._camera_dropped} dropped off USB and '
                     f'a late cycle stopped the arms ({self.fault}). They hold where the receiver stopped '
                     'them: Engage (T) follows again once the camera is back.'
                     if camera
+                    else f'{self._receiver_name} · HOLD · PAUSED: a late command stopped the arms '
+                    f'({self.fault}). They hold where the receiver stopped them: Engage (T) follows again.'
+                    if paused_by == 'stall'
                     else f'{self._receiver_name} · HOLD · PAUSED: the receiver stopped the arms '
                     f'({self.fault}). They hold where it stopped them: Engage (T) follows again.'
                 )
                 self.fault = None
         except Exception as exc:
             self._record(session.last_cycle or {}, failure=str(exc))
-            if self._held():  # The next cycle takes it back again, or lowers it once the attempts are spent.
+            if self._held():  # The next cycle tries again; past PAUSE_ATTEMPTS the receiver holds it itself.
                 if getattr(exc, 'reason', None) in WAIT_TO_REARM:
-                    self.message = (
-                        f'{self._receiver_name} PAUSED · {self.fault} · The receiver holds the arm; '
-                        f'waiting to re-arm it ({exc.reason}). If it stays held, support the arm, then '
-                        'press H to disable it (it goes limp).'
-                    )
+                    self.message = self._rearm_refused('PAUSED', exc.reason)
                 return
             self._pausing = False
             self.message = (
                 f'{self._receiver_name} FAULT · {self.fault} · The receiver stopped itself ({exc}). '
                 'Stop the session and start it again.'
             )
+
+    def _rearm_refused(self, state, reason):
+        """What the operator reads while the receiver holds the arm and refuses to re-arm it (WAIT_TO_REARM): a drive
+        that dropped out is named, as it cannot come back this session."""
+        dropped = (self.harness.last or {}).get('hardware_dropped') if self.harness else None
+        return f'{self._receiver_name} {state} · {self.fault} · ' + (
+            f'{dropped}. The receiver holds the arm on the other drives and cannot re-arm it this session. '
+            'Support the arm, then press H to disable it (it goes limp).'
+            if dropped
+            else f'The receiver holds the arm; waiting to re-arm it ({reason}). If it stays held, support '
+            'the arm, then press H to disable it (it goes limp).'
+        )
 
     def _set_aside(self):
         """The grippers the receiver set aside (they stopped answering; the arm is lowered without them), as the
@@ -2387,6 +2419,11 @@ class TeleopCore:
             return False
         if not self.fault and self.session.lifecycle.state in ('HOLD', 'ENGAGING', 'TELEOP'):
             self._land = True
+        lowering, lowerings = getattr(self, '_lowering', False), getattr(self, '_lowerings', 0)
+        if self.fault and not lowering and lowerings < LOWERING_ATTEMPTS and self._held():
+            # Stopped while the receiver holds the arm after a fault (or a pause takes it back there): lower it, as a
+            # stop does from a hold, rather than closing the receiver with the arm held up (it would go limp there).
+            self._pausing, self._lowering, self._lowerings = False, True, 0
         return self.landing
 
     @property
@@ -2531,6 +2568,7 @@ class TeleopCore:
             'phase': self.phase,
             'message': self.message,
             'fault': self.fault,
+            'held_fault': getattr(self, '_held_fault', None),
             'recording_fault': self.recording_fault,
             'trial': deepcopy(self.profile.get('trial')),
             'position_only': self.profile['receiver'].get('direct', {}).get('position_only', False),

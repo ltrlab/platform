@@ -46,6 +46,18 @@ for (const fault of ['fault', 'recording_fault']) {
   assert.equal(presentation(s).tone, 'fault');
 }
 assert.equal(presentation(base, false).tone, 'fault');
+// After a fault the arms hold where the receiver stopped them: a hold, not a fault, that says how to lower them.
+const heldAfter = {
+  ...base,
+  teleop: { ...base.teleop, state: 'HOLD', held_fault: 'Receiver stopping: limit_violation' },
+};
+assert.equal(presentation(heldAfter).tone, 'hold');
+assert.equal(presentation(heldAfter).label, 'Hold · after a fault');
+assert.match(
+  presentation(heldAfter).detail,
+  /^Receiver stopping: limit_violation\. Held where they stopped: X returns/,
+);
+assert.match(presentation(heldAfter).detail, /move the table first/);
 const ended = clone(base);
 ended.teleop.state = 'DISABLED';
 ended.teleop.pedals.ended = true;

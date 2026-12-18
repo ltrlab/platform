@@ -790,21 +790,24 @@ class AgentDesk:
         result = {
             'helm': 'simulation' if self.simulation else 'robot',
             'session': {
-                key: view.get(key) for key in ('phase', 'state', 'fault', 'message', 'input_error', 'recording_fault')
+                key: view.get(key)
+                for key in ('phase', 'state', 'fault', 'held_fault', 'message', 'input_error', 'recording_fault')
             },
             'frame': FRAME,
         }
         agent = view.get('agent')
         running = view.get('phase') == 'running'
-        faulted = bool(view.get('fault'))
+        faulted = bool(view.get('fault') or view.get('held_fault'))
         # A faulted session is no session to drive: its status still answers (its fault and what comes next), without
-        # the planner, whose setup a faulted session refuses (2026-12-14: status itself failed after a fault).
+        # the planner, whose setup a faulted session refuses (2026-12-14: status itself failed after a fault). Arms held
+        # after a fault (held_fault) are one too: Engage needs a new session.
         result['agent_session'] = running and not faulted and agent is not None and not agent.get('loading')
         result['may_start_and_enable'] = self.may_start() is None
         if faulted and view.get('phase') in ('running', 'starting', 'fault'):
             result['next'] = (
-                'The session faulted: Helm lowers the arms to their reference and disables them. Then call '
-                'stop_session, and start a new session to go on'
+                'The session faulted: Helm holds the arms where the receiver stopped them and never lowers them on its '
+                'own (lowered, they come down onto the table). Ask the operator to clear the table from below the arms, '
+                'then call stop_session (it lowers them to their reference first), and start a new session to go on'
             )
         elif view.get('phase') not in ('running', 'starting'):
             result['next'] = self._next_step(view)

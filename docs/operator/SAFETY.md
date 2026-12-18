@@ -69,10 +69,18 @@ Details that matter:
 
 ### Trips
 
-A trip is the receiver stopping itself. In the running release a trip while the arm is held brakes the arm to a hold that
-keeps its gravity feed-forward (it does not cut torque), revokes the session's lease, and Helm then takes the arm back
-where it is held, **lowers it to the reference and disables it**. The reason stays on screen
-([Troubleshooting](TROUBLESHOOTING.md#reading-a-trip)). The checks that trip it, from `limit_error`, the tracking check
+A trip is the receiver stopping itself. A trip while the arm is held or following brakes the arm to a hold that keeps its
+gravity feed-forward (it does not cut torque) and revokes the session's lease. Helm then takes the arm back where the
+receiver holds it and **holds it there; it never lowers it on its own** (2026-12-18: lowered to the reference, both arms
+came down onto the table). The reason stays on screen ([Troubleshooting](TROUBLESHOOTING.md#reading-a-trip)):
+
+- After a late cycle (`command_expired`, `collision_expired`), a joint over its speed (`sustained_speed`) or a camera
+  dropping off USB, the fault clears and Engage (T) follows again.
+- After any other trip the arms hold (`Hold · after a fault`) and Engage needs a new session. Move the table out of their
+  path, then Return (X) lowers them to the reference and disables them; H disables them where they are (they go limp).
+- Helm re-arms at most three times a minute (`PAUSE_ATTEMPTS`, `PAUSE_WINDOW_S`), counting every kind; past that the
+  receiver holds the arms itself until H, or until Stop session lowers them first.
+- A trip during Return (X) goes on lowering the arm, as asked. Stop session lowers held arms first, as from any hold. The checks that trip it, from `limit_error`, the tracking check
 and the collision box in `rust/control_core/src/lib.rs`: a joint past a limit, over its allowed speed, effort or
 temperature, further from its command than its tracking bound, or outside its collision box. Grippers are exempt from the
 tracking check. The collision box is not active in the production profile.
@@ -80,14 +88,8 @@ tracking check. The collision box is not active in the production profile.
 Torque is cut at once, not held, for: invalid feedback, every drive silent, a drive's own fault, an adapter failure, an
 emergency stop, or the receiver's own loop running late.
 
-**Trip hold (merged, not deployed).** The merged code (`_trip_hold_due` in `src/robot_platform/helm/teleop.py`) holds the arms
-after a `sustained_speed` trip instead of lowering them, so a joint that lurches is not followed by a long return. T
-follows again. Three such pauses within a minute, counting camera pauses, are lowered as any other fault. The release on the
-robot (`20261105T040341Z-fc68d9d`) predates it and still lowers after every trip.
-
-**Camera drop pause (in the running release).** If a camera drops off USB, the arms stop following and hold. A late-cycle trip
-within 10 s of the drop also holds rather than lowers. Engage (T) follows again. This is the same limit of three pauses in a
-minute (`CAMERA_PAUSE_S`, `PAUSE_ATTEMPTS`, `PAUSE_WINDOW_S`).
+**Camera drop pause.** If a camera drops off USB, the arms stop following and hold, and the message names the camera
+(`CAMERA_PAUSE_S`). Engage (T) follows again once it is back.
 
 ### UPS low battery
 

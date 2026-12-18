@@ -57,14 +57,24 @@ export function presentation(state, fresh = true) {
       'off',
     ],
     IDLE: ['off', 'Idle', 'Motors on, zero torque. C: Enable holding.', 'idle'],
-    HOLD: [
-      'hold',
-      t.pedals?.paused ? 'Hold · paused' : 'Hold · enabled',
-      takeover
-        ? `Holding position; motors stay enabled. ${you ? 'You drive' : 'The policy drives'} after Resume.`
-        : 'Holding position; motors stay enabled.',
-      'hold',
-    ],
+    // After a fault the arms are held where the receiver stopped them, never lowered on their own (2026-12-18): the
+    // operator lowers them with Return once the table is out of their path, and a new session follows again.
+    HOLD: t.held_fault
+      ? [
+          'hold',
+          'Hold · after a fault',
+          `${t.held_fault}. Held where they stopped: X returns them once their path is clear (move the table ` +
+            'first), H disables them. A new session follows again.',
+          'hold',
+        ]
+      : [
+          'hold',
+          t.pedals?.paused ? 'Hold · paused' : 'Hold · enabled',
+          takeover
+            ? `Holding position; motors stay enabled. ${you ? 'You drive' : 'The policy drives'} after Resume.`
+            : 'Holding position; motors stay enabled.',
+          'hold',
+        ],
     ENGAGING: ['engaging', 'Engaging · aligning', `Aligning to ${followed}. Waiting for reported Teleop.`, 'align'],
     TELEOP: t.replay
       ? ['teleop', 'Replay · following', 'Following the recorded episode. B pauses in Hold.', 'teleop']
