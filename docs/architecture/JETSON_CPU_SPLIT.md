@@ -139,6 +139,31 @@ sudo install -m 644 ~/minerva/setup/minerva-control-cpus.service /etc/systemd/sy
 
 Both files should print 1.
 
+## Kernel work off the control CPUs
+
+On 2026-12-18 a recording session's command expired mid-task (`command_expired`, 02:15 UTC): one receiver call took
+14.0 ms, and the receiver's own SCHED_FIFO 40 thread missed its 2.5 ms ticks in bursts of two or three, 6-9 ms apart, nine
+times in two and a half minutes. Replay sessions the same evening, which write no episodes, had no late tick (0.19 ms at
+most). Nothing logged in, and the kernel logged nothing.
+
+The cause is the kernel's own work, which the split did not cover:
+
+- Unbound workqueues, the disk write-back among them, may run on every CPU (`/sys/devices/virtual/workqueue/cpumask` was
+  `3f`), and the scheduler placed them on the quiet control CPUs. An episode is 100-320 MB, written to the NVMe drive.
+- The NVMe driver keeps a queue per CPU, so I/O started on CPU 4 or 5 completes on that CPU's queue. Its interrupt
+  thread (`irq/237-nvme0q5`, `irq/238-nvme0q6`; the kernel runs with `nvme.use_threaded_interrupts=1`) runs SCHED_FIFO
+  50, above the receiver's 40 and the loop's 30.
+
+Reproduced with nothing else running: a SCHED_FIFO 40 thread on CPUs 4-5 ticking every 2.5 ms woke at most 0.13 ms late
+for 20 s, then up to 7.2 ms late (three ticks over 4 ms) while `dd` wrote 3 GB to the NVMe drive from CPUs 0-2. Of the
+drive's interrupts in that time, 22,000 were for CPUs 4-5's queues and 1,100 for CPUs 0-2's.
+
+`ops.cpu_partition install` therefore also writes `/usr/local/sbin/minerva-kernel-work` and
+`minerva-kernel-work.service` (root's, enabled at boot). It holds unbound workqueues and every kernel thread not bound to
+a CPU to the background CPUs, and runs the NVMe interrupt threads at SCHED_FIFO 25, below the loop and the receiver, so
+I/O started on a control CPU anyway waits for them rather than stopping them. Install checks both took; `status` reports
+them under `kernel`; `remove` stops the unit, which puts both back.
+
 ## Install, check, undo
 
 ```bash
@@ -187,5 +212,7 @@ closes it only once the session has stopped.
   cores with the loop's Python process. Real-time priority for it was not tried for the arms.
 - Live task capture runs on the background CPUs with this change, but has not been run that way on the robot.
 - The wrist nodes now use `passthrough_mjpg` (2026-12-14): ~3 % of a core each instead of ~43 %.
-- The cause of the 6-13 ms receiver stalls with no login nearby is not known; real-time priority is the measure.
+- The 6-13 ms receiver stalls with no login nearby: the kernel's disk write-back and NVMe interrupts on the control CPUs
+  ([above](#kernel-work-off-the-control-cpus)), found 2026-12-18. Whether the kernel step removes every such stall on the
+  robot is measured once it is installed.
 - Tests: `tests/unit/test_cpu_partition.py` and `tests/unit/test_cpu_partition_install.py` are in the gate.
