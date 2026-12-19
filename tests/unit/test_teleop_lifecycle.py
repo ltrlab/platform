@@ -641,10 +641,51 @@ def test_one_late_leader_sample_holds_a_moving_joint_following_had_allowed_to_la
     assert lifecycle.state == 'TELEOP' and proposal['operation'] == 'move' and tuple(proposal['positions']) == held
 
 
-def test_one_late_leader_sample_still_faults_a_joint_that_stopped_short():
+def test_one_late_leader_sample_pulls_a_joint_that_stopped_short_back_within_its_lead():
+    """A joint that stops gets no credit for motion, and the command following allowed it now sits beyond its lead:
+    on a cycle without a leader sample that command is pulled back toward the joint, as following pulls it on every
+    cycle with one, and never pushed on (right J4 stopped at its lead, 0.0362 rad: this faulted, 2026-12-19)."""
+    lifecycle, now, q = wrist_lagging_a_fast_leader()
+    held = lifecycle.target[0]
+    now += 0.01
+    assert held < q - WRIST['max_lead']  # Beyond the lead of the stopped wrist: the old check faulted here.
+    proposal = lifecycle.step(wrist_feedback(now, q), target=None, now=now)  # Stuck where it was.
+    assert lifecycle.state == 'TELEOP' and proposal['operation'] == 'move'
+    pulled = proposal['positions'][0]
+    assert pulled == pytest.approx(q - WRIST['max_lead']) and held < pulled < q  # Toward the wrist only.
+    assert proposal['reference_velocities'] == [0.0]  # Held: nothing is fed forward.
+    # Still no sample, still stopped: it stays where it was pulled to.
+    proposal = lifecycle.step(wrist_feedback(now + 0.01, q), target=None, now=now + 0.01)
+    assert lifecycle.state == 'TELEOP' and proposal['positions'][0] == pulled
+
+
+def test_one_late_leader_sample_still_faults_a_joint_too_far_off_for_one_cycles_pull():
+    """A joint further from its command than its lead plus a cycle's travel (4 rad/s for 10 ms) still faults, as
+    following does when its lead and its slew no longer meet."""
     lifecycle, now, q = wrist_lagging_a_fast_leader()
     with pytest.raises(ValueError, match='holding lead bound'):
-        lifecycle.step(wrist_feedback(now + 0.01, q), target=None, now=now + 0.01)  # Stuck where it was.
+        lifecycle.step(wrist_feedback(now + 0.01, q + 0.1), target=None, now=now + 0.01)  # Thrown back.
+    assert lifecycle.state == 'FAULT'
+
+
+def test_one_late_leader_sample_keeps_the_strict_check_in_a_fixed_trial():
+    """A fixed trial qualifies one motor: there a command beyond the lead still faults rather than being pulled."""
+    trial = dict(motor='wrist', max_excursion_rad=0.5, max_velocity=1.0)
+    lifecycle = TeleopLifecycle([dict(WRIST, position_only=True)], settle_time_s=0.0, trial=trial)
+    lifecycle.action('idle', wrist_feedback(0.0, 0.0), now=0.0)
+    lifecycle.action('enable', wrist_feedback(0.0, 0.0), now=0.0)
+    lifecycle.action('engage', wrist_feedback(0.0, 0.0), target=wrist_leader(0.0, 0.0), now=0.0)
+    now, q = 0.0, 0.0
+    while lifecycle.state == 'ENGAGING' and now < 0.5:
+        now += 0.01
+        lifecycle.step(wrist_feedback(now, q), target=wrist_leader(now, q), now=now)
+    assert lifecycle.state == 'TELEOP'
+    for _ in range(40):  # The wrist closes at half the trial's speed, as far behind as following allows.
+        now, q = now + 0.01, q - 0.005
+        lifecycle.step(wrist_feedback(now, q), target=wrist_leader(now, -0.4), now=now)
+    assert q - lifecycle.target[0] > WRIST['max_lead']
+    with pytest.raises(ValueError, match='holding lead bound'):
+        lifecycle.step(wrist_feedback(now + 0.01, q), target=None, now=now + 0.01)
     assert lifecycle.state == 'FAULT'
 
 

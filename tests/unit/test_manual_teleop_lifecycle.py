@@ -240,6 +240,27 @@ def test_source_loss_holds_and_disable_is_the_only_way_to_start_a_new_window():
     assert trace[-1][1]['positions'] == pytest.approx([0.53, 0.1])
 
 
+def test_a_missing_leader_sample_pulls_a_pushed_back_joint_within_its_lead_under_motor_tuning():
+    """Motor tuning as on Minerva (every joint following, no travel window): a joint held at its lead by something
+    in its way, nudged back on a cycle without a leader sample, has its command pulled back with it rather than
+    faulting the session (right J4, 2026-12-19)."""
+    lifecycle = TeleopLifecycle(joints(), allow_repeated_source=True, settle_time_s=0.0)
+    lifecycle.configure_manual([dict(row, follow=True, travel_rad=None) for row in settings()])
+    stuck = (0.1, -0.2)
+    lifecycle.action('idle', observations(0.0, stuck), now=0.0)
+    lifecycle.action('enable', observations(0.0, stuck), now=0.0)
+    now = engage(lifecycle, 0.01)
+    for _ in range(250):  # The leader asks the first joint on; it stays where it is.
+        now += 0.01
+        lifecycle.step(observations(now, stuck), target=observations(now, (1.0, -0.2), source=True), now=now)
+    assert lifecycle.state == 'TELEOP' and lifecycle.target[0] == pytest.approx(stuck[0] + 0.2)  # At its lead.
+    now += 0.01
+    pushed = (stuck[0] - 0.0004, stuck[1])
+    result = lifecycle.step(observations(now, pushed), target=None, now=now)
+    assert lifecycle.state == 'TELEOP' and result['operation'] == 'move'
+    assert result['positions'][0] == pytest.approx(pushed[0] + 0.2) and result['positions'][1] == stuck[1]
+
+
 def test_caller_mutation_cannot_change_committed_manual_settings():
     lifecycle = held()
     candidate = settings()

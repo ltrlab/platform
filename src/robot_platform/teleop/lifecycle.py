@@ -576,20 +576,43 @@ class TeleopLifecycle:
         ahead = (row['position'] - last) / dt * (max(0.0, now - row['sampled_at']) + period) if dt > 0 else 0.0
         return row['position'] + min(0.0, ahead), row['position'] + max(0.0, ahead)
 
-    def _holds_within_lead(self, measured, dt, now):
-        """The held command is still one following could have sent: within each joint's lead of where it will be
-        (_lead_origin), as _approach bounds it. Raw feedback alone faulted a wrist still closing a lead following
-        had allowed, on the first late leader sample (left J5, 0.0880 > 0.0874 rad, 2026-10-11). Joints held
-        rather than following keep the raw check, as _approach applies it to them."""
+    def _hold_within_lead(self, measured, dt, now):
+        """The command held while a leader sample is missing: the last one, kept within each joint's lead of where it
+        will be (_lead_origin), as _approach bounds it. Raw feedback alone faulted a wrist still closing a lead
+        following had allowed, on the first late leader sample (left J5, 0.0880 > 0.0874 rad, 2026-10-11).
+
+        A command beyond the lead is pulled back toward the joint, never pushed on: following does the same on every
+        cycle with a sample. A joint stopped at its lead (right J4, pressed on something) gets no credit for motion,
+        and its command then sat 0.0362 rad ahead: faulting it on the one cycle a sample went missing ended a
+        session (2026-12-19). The pull is no larger than the joint may move in a cycle, and within a manual travel
+        window; a joint further off still faults, as following does when its lead and its slew no longer meet.
+        Joints held rather than following, set aside, or in a fixed trial keep the check without the pull."""
         before = self._last_measured or tuple(row['position'] for row in measured)
+        speed = 'align_speed' if self.state == 'ENGAGING' else 'max_velocity'
+        held = []
         for index, (q, row, joint, last) in enumerate(zip(self.target, measured, self._joints, before)):
             inactive = (self.trial and joint['name'] != self.trial['motor']) or (
                 self._manual and not self._manual[index]['follow']
             )
             low, high = (row['position'],) * 2 if inactive else self._lead_origin(row, joint, last, dt, now)
-            if not low - joint['max_lead'] <= q <= high + joint['max_lead']:
-                return False
-        return True
+            lower, upper = low - joint['max_lead'], high + joint['max_lead']
+            if lower <= q <= upper:
+                held.append(q)
+                continue
+            if inactive or self.trial or row.get('aside') is True:
+                raise ValueError('Measured pose exceeds the holding lead bound')
+            period = joint.get('interpolation_s') or 0.0
+            step = min(dt, period) if period > 0 else dt
+            pulled = max(lower, min(upper, q))
+            travel = self._manual[index]['travel_rad'] if self._manual else None
+            if (
+                abs(pulled - q) > joint[speed] * step
+                or not joint['lower'] <= pulled <= joint['upper']
+                or (travel is not None and abs(pulled - self._trial_origin[index]) > travel + 1e-12)
+            ):
+                raise ValueError('Measured pose exceeds the holding lead bound')
+            held.append(pulled)
+        return tuple(held)
 
     def _approach(self, measured, goal, speed, dt, now):
         proposed, velocities = [], []
@@ -656,7 +679,7 @@ class TeleopLifecycle:
             if self.allow_repeated_source:
                 # Construct endpoints inside the exact bound. Otherwise subtracting
                 # a rounded endpoint from feedback can exceed max_lead by one ULP
-                # and falsely trip the source-loss check (_holds_within_lead), which uses the same bound.
+                # and falsely trip the source-loss check (_hold_within_lead), which uses the same bound.
                 lead_lower = math.nextafter(lead_lower, down_from)
                 lead_upper = math.nextafter(lead_upper, up_from)
             # A target beyond a shrunken lead may come back toward the joint at once: that only eases the pull.
@@ -769,8 +792,8 @@ class TeleopLifecycle:
                     self.reason = 'Leader input lost; holding measured pose until Engage'
                     self.target = self._lost_source_hold(measured)
                     self._source, self._misses = None, 0
-                elif not self._holds_within_lead(measured, dt, now):
-                    raise ValueError('Measured pose exceeds the holding lead bound')
+                else:
+                    self.target = self._hold_within_lead(measured, dt, now)
             elif self.state in {'ENGAGING', 'TELEOP'}:
                 previous_source = self._source
                 source = self._read(target, now, feedback=False)
