@@ -2363,8 +2363,8 @@ class TeleopCore:
                 if session.recover():
                     self._pauses.append(started)
                     self.message = (
-                        f'{self._receiver_name} PAUSED · {self.fault} · Re-armed where the receiver held it; '
-                        'holding it there…'
+                        f'{self._receiver_name} {"FAULT" if paused_by == "fault" else "PAUSED"} · {self.fault} · '
+                        'Re-armed where the receiver held it; holding it there…'
                     )
                 return
             if self._set_aside():  # A gripper went quiet as it was re-armed: the receiver brakes the arm again.

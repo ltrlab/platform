@@ -423,7 +423,10 @@ def test_a_joint_past_its_limit_holds_the_arm_and_engage_needs_a_new_session(rig
     braked = [row['position'] for row in core.harness.last['feedback']]
     # Taken back where the receiver braked it and held there, never lowered on its own: lowered, the arms come down
     # onto the table (2026-12-18).
-    tick_until(core, clock, lambda: core.fault is None)
+    messages = []
+    tick_until(core, clock, lambda: messages.append(core.message) or core.fault is None)
+    assert not any('PAUSED' in message for message in messages), messages  # A fault is no pause (2026-12-19).
+    assert any('FAULT' in message and 'Re-armed where the receiver held it' in message for message in messages)
     assert core.session.lifecycle.state == 'HOLD' and core.harness.last['hardware_enabled'], core.message
     assert core.status_view()['held_fault'] == fault
     assert 'HELD AFTER A FAULT' in core.message and 'Return (X) lowers them' in core.message, core.message
