@@ -249,7 +249,9 @@ lost, the arms hold; the receiver trips, Helm takes the arms back where the rece
 never lowers them on its own; a camera drops off USB, the arms pause; a drive goes quiet, the arm holds on the others. After
 a late cycle, a joint-speed trip or a camera dropping out, Engage (T) follows again. After any other trip the banner reads
 **Hold · after a fault**: move the table out of the arms' path, then **X** lowers them; **H** disables them (limp); a new
-session follows again.
+session follows again. When Helm holds following arms itself, the banner says why: **Hold · camera dropped**, **leader
+input lost**, **late command**, **speed trip**, **head fault**, **episode failed**, **new zero**, **replay finished**, or
+held from the headset or by the agent. **Hold · paused** and **Hold · enabled** are your own holds.
 
 **Live · Both** drives all 14 motors from one receiver. With collision off, nothing keeps the hands apart: keep the leaders'
 paths clear. First powered teleop was 2026-09-27, both arms 2026-10-09, and a 12-minute two-arm session with the head on

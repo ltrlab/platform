@@ -254,6 +254,7 @@ def test_engage_needs_live_leaders_and_a_lost_leader_holds(rig):
     run(core, clock, seconds=0.12)
     assert state(core)[0] == 'HOLD'
     assert 'Leader input lost' in core.message
+    assert core.status_view()['hold_reason']['cause'] == 'leader input lost'
     run(core, clock, 'H')
     assert state(core) == ('DISABLED', 'disarmed')
 
@@ -312,7 +313,12 @@ def test_a_camera_dropping_off_usb_pauses_the_following_arm_and_engage_follows_a
     run(core, clock)
     assert core.session.lifecycle.state == 'HOLD'
     assert core.message.startswith('Paused: the camera at USB 1-2.2 (05a3:9230) dropped off USB'), core.message
+    # The card says why Helm holds them (2026-12-19: it read only "Hold · enabled").
+    assert core.status_view()['hold_reason'] == {'cause': 'camera dropped', 'detail': core.message}
     run(core, clock, 'T', until='TELEOP', seconds=16)
+    assert core.status_view()['hold_reason'] is None
+    run(core, clock, 'T')  # The operator's own hold gives no reason.
+    assert core.session.lifecycle.state == 'HOLD' and core.status_view()['hold_reason'] is None
 
 
 def test_a_late_cycle_just_after_a_camera_dropped_holds_the_arm_where_it_stopped(rig, monkeypatch):

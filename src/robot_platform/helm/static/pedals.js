@@ -67,14 +67,18 @@ export function presentation(state, fresh = true) {
             'first), H disables them. A new session follows again.',
           'hold',
         ]
-      : [
-          'hold',
-          t.pedals?.paused ? 'Hold · paused' : 'Hold · enabled',
-          takeover
-            ? `Holding position; motors stay enabled. ${you ? 'You drive' : 'The policy drives'} after Resume.`
-            : 'Holding position; motors stay enabled.',
-          'hold',
-        ],
+      : // Helm held following arms itself (a camera dropped, the leaders went quiet, a late command...): say why
+        // here, not only in the message line under the keys (2026-12-19: the card read "Hold · enabled").
+        t.hold_reason && !t.pedals?.paused
+        ? ['hold', `Hold · ${t.hold_reason.cause}`, t.hold_reason.detail, 'hold']
+        : [
+            'hold',
+            t.pedals?.paused ? 'Hold · paused' : 'Hold · enabled',
+            takeover
+              ? `Holding position; motors stay enabled. ${you ? 'You drive' : 'The policy drives'} after Resume.`
+              : 'Holding position; motors stay enabled.',
+            'hold',
+          ],
     ENGAGING: ['engaging', 'Engaging · aligning', `Aligning to ${followed}. Waiting for reported Teleop.`, 'align'],
     TELEOP: t.replay
       ? ['teleop', 'Replay · following', 'Following the recorded episode. B pauses in Hold.', 'teleop']

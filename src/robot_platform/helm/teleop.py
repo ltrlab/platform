@@ -506,6 +506,9 @@ class TeleopCore:
         self._camera_hold = self._pausing = False
         self._paused_by = None  # 'camera', 'stall', 'trip' or 'fault': what the pause in progress holds the arms after.
         self._held_fault = None  # The fault the arms were held after (_pause): Engage needs a new session.
+        # Why Helm itself held following arms ({'cause', 'detail'}), until they follow again: the card says so
+        # (pedals.js). On 2026-12-19 a camera dropped off USB and the card read only "Hold · enabled".
+        self._hold_reason = None
         self._pauses = deque(maxlen=PAUSE_ATTEMPTS)
         self._land = False  # Closing: shut down (lower, then disable) before the receiver closes.
         self.late_targets, self.sequence, self.overruns = 0, 0, 0
@@ -1889,7 +1892,7 @@ class TeleopCore:
         previous = lifecycle.state
         engaged = previous in ENGAGED
         action = minerva_action(key, previous) if key else None
-        notice, switched = None, False
+        notice, switched, cause = None, False, None  # cause: why Helm holds following arms itself (_hold_reason).
         if key == 'O':
             action, notice, switched = self._switch_driver(previous)
         if self._land:
@@ -1901,11 +1904,11 @@ class TeleopCore:
             self._hold = False
             if engaged and action not in ('disable', 'shutdown'):
                 action = 'disengage'  # A new zero never overrides H/X or a session stop.
-                notice = 'Leader zero set. Holding: engage (T) to follow from it.'
+                notice, cause = 'Leader zero set. Holding: engage (T) to follow from it.', 'new zero'
         if getattr(self, '_head_hold', False):
             self._head_hold = False
             if engaged and action not in ('disable', 'shutdown'):
-                action = 'disengage'
+                action, cause = 'disengage', 'head fault'
                 notice = (
                     f'{self.head.fault} · The arms hold: Engage (T) follows again without the head. Restart head '
                     '(the Head card) re-arms it where its receiver holds it, while the arms hold.'
@@ -1913,7 +1916,7 @@ class TeleopCore:
         if getattr(self, '_camera_hold', False):
             self._camera_hold = False
             if engaged and action not in ('disable', 'shutdown'):
-                action = 'disengage'
+                action, cause = 'disengage', 'camera dropped'
                 notice = (
                     f'Paused: {self._camera_dropped} dropped off USB. The arms hold: Engage (T) follows again '
                     'once it is back.'
@@ -1924,7 +1927,7 @@ class TeleopCore:
                 action = 'disengage'
             elif action in ('enable', 'engage'):
                 action = None  # A key queued with the failure never beats its hold: press it again.
-            notice = self._episode_notice
+            notice, cause = self._episode_notice, 'episode failed'
         capture_hold = False
         if self.recording_fault and action not in ('disable', 'shutdown'):
             # Never poll/reuse leader targets or allow a queued enable/engage
@@ -1958,7 +1961,7 @@ class TeleopCore:
             )
             self.last_target = target  # The joint rows show the headset's target where a leader's would be.
             if source.hold_wanted(previous) and action is None:
-                action = 'disengage'
+                action, cause = 'disengage', 'from the headset'
                 notice = 'Held from the headset (B/Y). Engage (T) follows again from where the arms are.'
         elif key != 'H' and not self.recording_fault and source is not None and self._source_kind == 'agent':
             target = self._agent_exchange(previous, self.clock())
@@ -1966,7 +1969,7 @@ class TeleopCore:
             self.last_target = target  # The joint rows show the agent's target where a leader's would be.
             wanted = source.action_wanted(previous)
             if wanted is not None and action is None:
-                action = wanted
+                action, cause = wanted, 'by the agent'
                 notice = (
                     'Engaged by the agent: it drives the arms. Hold (T), Return (X) and Disable (H) stay yours.'
                     if wanted == 'engage'
@@ -1983,7 +1986,7 @@ class TeleopCore:
                 and source.finished
                 and self.clock() - source.finished_at >= REPLAY_SETTLE_S
             ):
-                action = 'disengage'
+                action, cause = 'disengage', 'replay finished'
                 notice = (
                     'Replay finished: holding its last pose. Engage (T) replays it again from the start; '
                     'Return (X) lowers the arms.'
@@ -2138,6 +2141,14 @@ class TeleopCore:
                 )
         if self.recording_fault and not self.fault:
             self.message = self._recording_notice()
+        if current == 'HOLD' and previous in ENGAGED and key not in ('T', 'O'):
+            # Helm held following arms itself (T is the operator's, from a key or pedal B; O hands over a policy).
+            # The lifecycle holds on its own when the leaders go quiet (its reason says so).
+            if cause is None and lifecycle.reason and lifecycle.reason.startswith('Leader input lost'):
+                cause = 'leader input lost'
+            self._hold_reason = {'cause': cause or 'held by Helm', 'detail': self.message}
+        elif current != 'HOLD':
+            self._hold_reason = None
 
     def _head_cycle(self, action, started):
         """The head's cycle with the arms' action (helm.head_teleop); a fault in it holds the arms next cycle. In
@@ -2393,6 +2404,8 @@ class TeleopCore:
                     else f'{self._receiver_name} · HOLD · PAUSED: the receiver stopped the arms '
                     f'({self.fault}). They hold where it stopped them: Engage (T) follows again.'
                 )
+                cause = 'camera dropped' if camera else 'late command' if paused_by == 'stall' else 'speed trip'
+                self._hold_reason = {'cause': cause, 'detail': self.message}
                 self.fault = None
         except Exception as exc:
             self._record(session.last_cycle or {}, failure=str(exc))
@@ -2600,6 +2613,7 @@ class TeleopCore:
             'message': self.message,
             'fault': self.fault,
             'held_fault': getattr(self, '_held_fault', None),
+            'hold_reason': getattr(self, '_hold_reason', None),
             'recording_fault': self.recording_fault,
             'trial': deepcopy(self.profile.get('trial')),
             'position_only': self.profile['receiver'].get('direct', {}).get('position_only', False),

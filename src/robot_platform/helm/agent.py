@@ -791,7 +791,16 @@ class AgentDesk:
             'helm': 'simulation' if self.simulation else 'robot',
             'session': {
                 key: view.get(key)
-                for key in ('phase', 'state', 'fault', 'held_fault', 'message', 'input_error', 'recording_fault')
+                for key in (
+                    'phase',
+                    'state',
+                    'fault',
+                    'held_fault',
+                    'hold_reason',
+                    'message',
+                    'input_error',
+                    'recording_fault',
+                )
             },
             'frame': FRAME,
         }

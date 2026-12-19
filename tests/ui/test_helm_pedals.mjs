@@ -292,6 +292,22 @@ restarted.teleop.pedals.session_id = 'new';
 restarted.teleop.status_at = 1;
 assert.equal(order.accept(restarted, 5), true);
 assert.equal(order.accept(fault, 4), false);
+// Helm held following arms itself: the card says why, not "Hold · enabled" (2026-12-19).
+{
+  const s = clone(base);
+  s.teleop.state = 'HOLD';
+  s.teleop.hold_reason = {
+    cause: 'camera dropped',
+    detail:
+      'Paused: the camera at USB 1-2.2 (05a3:9230) dropped off USB. The arms hold: Engage (T) follows again once it is back.',
+  };
+  const view = presentation(s);
+  assert.equal(view.label, 'Hold · camera dropped');
+  assert.match(view.detail, /dropped off USB/);
+  assert.equal(view.stage, 'hold');
+  s.teleop.pedals.paused = true; // The operator's own pause reads as theirs.
+  assert.equal(presentation(s).label, 'Hold · paused');
+}
 // The loop clears a fault itself: a late command paused the arms, or they are held after a fault. A status it sent
 // after the fault's says so (2026-12-19: the page refused every later status, froze on the fault and went stale).
 {

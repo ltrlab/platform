@@ -390,6 +390,7 @@ def test_direct_command_expiry_holds_the_arm_where_the_receiver_braked_it(bundle
         assert core.fault is None and core.session.lifecycle.state == 'HOLD', core.message
         assert 'PAUSED: a late command stopped the arms (Receiver' in core.message, core.message
         assert 'Engage (T) follows again' in core.message
+        assert core.status_view()['hold_reason'] == {'cause': 'late command', 'detail': core.message}
         assert core.harness.last['hardware_enabled'] and core.session.owned
         held = [row['position'] for row in core.harness.last['feedback']]
         assert all(abs(a - b) < 0.05 for a, b in zip(held, braked)), (held, braked)
