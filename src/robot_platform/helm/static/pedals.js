@@ -311,7 +311,10 @@ export class PedalControls {
   // Do not clear held keys on blur/visibility: reconnecting must not reinterpret a held pedal.
 }
 
-// Response order and worker time both matter: a delayed green snapshot cannot replace a fault.
+// Response order and worker time both matter: a delayed green snapshot cannot replace a fault. The loop itself may
+// clear one (a late command paused the arms, or they are held after a fault: helm/teleop.py _pause), and only a status
+// it sent after the fault's says so: before 2026-12-19 the page refused every later status of that session, froze on
+// the fault and went stale ("Connection lost") until a reload.
 export class StateOrder {
   constructor() {
     this.requestId = 0;
@@ -327,8 +330,12 @@ export class StateOrder {
     const faulted = !!(t?.fault || t?.recording_fault || t?.phase === 'fault' || t?.state === 'FAULT');
     if (session && session === this.session) {
       if (Number.isFinite(status) && status < this.statusAt) return false;
-      // Parent-side failure can retain the last worker timestamp. It still latches until a new session.
-      if (this.faulted && running(t) && !faulted) return false;
+      // Parent-side failure can retain the last worker timestamp: a green status no newer than the fault's never
+      // replaces it.
+      if (this.faulted && running(t) && !faulted) {
+        if (!(Number.isFinite(status) && status > this.statusAt)) return false;
+        this.faulted = false; // The loop cleared it itself.
+      }
     } else this.faulted = false;
     this.faulted = this.faulted || faulted;
     this.requestId = requestId;

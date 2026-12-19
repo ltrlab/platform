@@ -2771,10 +2771,12 @@ function renderTeleop(t) {
   session.className = running || starting || live ? 'danger' : 'primary';
   session.disabled = starting || unchosen;
   session.title = unchosen ? 'Choose a policy first' : '';
+  // After a fault the receiver holds the arms where it stopped them: Return (X) lowers them once the operator has
+  // cleared their path, H disables them (helm/teleop.py). The keys reach Helm in a fault, so the buttons do too.
   for (const button of document.querySelectorAll('.lifecycle button'))
     button.disabled =
       !running ||
-      (!!t.fault && button.dataset.key !== 'H') ||
+      (!!t.fault && !['H', 'X'].includes(button.dataset.key)) ||
       (!!t.recording_fault && !['H', 'X'].includes(button.dataset.key));
   if (replaying || policyMode || (running && t.headset)) $('t-zero').disabled = true; // No leaders to zero.
   $('t-engage').innerHTML = ENGAGED.includes(t.state) ? 'Hold <kbd>T</kbd>' : 'Engage <kbd>T</kbd>';
@@ -3984,7 +3986,7 @@ function renderGlobalControls(state) {
     !!state.teleop?.recording_fault ||
     !['HOLD', 'ENGAGING', 'TELEOP'].includes(state.teleop?.state);
   $('global-hold').innerHTML = ENGAGED.includes(state.teleop?.state) ? 'Hold <kbd>T</kbd>' : 'Engage <kbd>T</kbd>';
-  $('global-shutdown').disabled = !sweeping && (!running || !!state.teleop?.fault);
+  $('global-shutdown').disabled = !sweeping && !running; // Return (X) lowers a held arm after a fault too.
   $('global-disable').disabled = !visible;
 }
 $('global-hold').onclick = () => sendKey('T');

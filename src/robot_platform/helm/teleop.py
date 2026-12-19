@@ -1879,6 +1879,11 @@ class TeleopCore:
                 self._pause(started)
             elif self._lowering:
                 self._lower(started)
+            elif key == 'X':  # The page offers X in a fault: say why it moves nothing.
+                self.message = (
+                    f'{self._receiver_name} FAULT · {self.fault} · [X] Nothing to lower: the receiver no longer holds '
+                    f'{self._the_arm}. Stop the session and start it again.'
+                )
             return
         lifecycle = self.session.lifecycle
         previous = lifecycle.state
@@ -2348,8 +2353,8 @@ class TeleopCore:
                         f'{self._receiver_name} FAULT · {self.fault} · The receiver stopped the arms '
                         f'{PAUSE_ATTEMPTS} times in a minute'
                         + (' after cameras dropped out' if camera else '')
-                        + ' and holds them where they stopped. Support them, then press H to disable them (they go '
-                        'limp); stopping the session lowers them to the reference first.'
+                        + ' and holds them where they stopped. Return (X) lowers them once their path is clear (move '
+                        'the table first); H disables them (they go limp); stopping the session lowers them first.'
                     )
                     return
                 if self._set_aside():

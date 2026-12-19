@@ -292,6 +292,31 @@ restarted.teleop.pedals.session_id = 'new';
 restarted.teleop.status_at = 1;
 assert.equal(order.accept(restarted, 5), true);
 assert.equal(order.accept(fault, 4), false);
+// The loop clears a fault itself: a late command paused the arms, or they are held after a fault. A status it sent
+// after the fault's says so (2026-12-19: the page refused every later status, froze on the fault and went stale).
+{
+  const order = new StateOrder(),
+    fault = clone(base);
+  fault.teleop.fault = 'Receiver stopping: requested_stop · Measured pose exceeds the holding lead bound';
+  fault.teleop.status_at = 21;
+  assert.equal(order.accept(base, 1), true);
+  assert.equal(order.accept(fault, 2), true);
+  const same = clone(base);
+  same.teleop.status_at = 21;
+  assert.equal(order.accept(same, 3), false); // A green status no newer than the fault's.
+  const held = clone(base);
+  Object.assign(held.teleop, { state: 'HOLD', held_fault: fault.teleop.fault, status_at: 22 });
+  assert.equal(order.accept(held, 4), true);
+  assert.equal(presentation(held).label, 'Hold · after a fault');
+  assert.equal(order.accept(fault, 5), false); // The fault's own, older status cannot come back.
+  assert.equal(order.accept(clone(held), 6), true); // The same worker status, a later poll: still shown.
+  const again = clone(fault);
+  again.teleop.status_at = 30;
+  assert.equal(order.accept(again, 7), true); // A new fault latches again.
+  const old = clone(held);
+  old.teleop.status_at = 30;
+  assert.equal(order.accept(old, 8), false);
+}
 // The recording indicator's mode follows the same facts as the label.
 assert.equal(recordingMode(null), 'off');
 assert.equal(recordingMode({ last_command: { state: 'pending', action: 'start_record' } }), 'starting');

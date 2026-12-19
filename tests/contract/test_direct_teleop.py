@@ -400,6 +400,29 @@ def test_direct_command_expiry_holds_the_arm_where_the_receiver_braked_it(bundle
         core.close()
 
 
+def test_direct_return_after_a_fault_moves_nothing_once_the_receiver_holds_nothing(bundle):
+    """The page offers Return (X) in a fault, for an arm the receiver holds (2026-12-19). Once it holds nothing (here
+    H disabled it), X neither re-arms nor lowers anything, and says why."""
+    core, clock, _leaders, requests = expiring_core(bundle, 'left')
+    try:
+        core._pauses.extend([clock()] * PAUSE_ATTEMPTS)
+        clock.now += 0.06
+        core.tick(None, clock())
+        assert core.session.lifecycle.state == 'FAULT' and core.fault and core._held()
+        clock.now += core.period_s
+        core.tick('H', clock())
+        assert 'Disabled at your request' in core.message, core.message
+        assert not core._held()
+        acquired, armed = requests.count('acquire'), requests.count('arm')
+        clock.now += core.period_s
+        core.tick('X', clock())
+        assert 'Nothing to lower' in core.message and 'no longer holds the arm' in core.message, core.message
+        assert not core._lowering and not core._pausing
+        assert (requests.count('acquire'), requests.count('arm')) == (acquired, armed)
+    finally:
+        core.close()
+
+
 @pytest.mark.parametrize('arm', ['left', 'both'])
 def test_direct_command_expiry_past_the_re_arms_allowed_stays_held_until_a_stop_lowers_it(bundle, arm):
     """A stalled producer revokes ownership; once PAUSE_ATTEMPTS re-arms took the arm back in the last minute, the
@@ -429,7 +452,8 @@ def test_direct_command_expiry_past_the_re_arms_allowed_stays_held_until_a_stop_
             core.tick('T', clock())
             assert core.session.lifecycle.state == 'FAULT' and not core._lowering
         assert core.fault == fault and core.harness.last['status']['state'] in ('stopping', 'stopped')
-        assert 'holds them where they stopped' in core.message and 'press H' in core.message, core.message
+        assert 'holds them where they stopped' in core.message, core.message
+        assert 'Return (X) lowers them' in core.message and 'H disables them' in core.message, core.message
         held = [row['position'] for row in core.harness.last['feedback']]
         assert all(abs(a - b) < 0.05 for a, b in zip(held, braked)), (held, braked)
         assert requests.count('acquire') == 1 and requests.count('arm') == 1  # Never re-armed.

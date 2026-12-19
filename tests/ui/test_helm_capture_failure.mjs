@@ -99,8 +99,10 @@ assert.equal(Boolean($('task-record').disabled), false);
 assert.equal($('global-hold').disabled, false);
 assert.ok(lifecycle.every((button) => !button.disabled));
 render({ ...running, fault: 'receiver watchdog expired' });
-assert.equal($('global-shutdown').disabled, true); // Real receiver fault retains its existing recovery path.
+// After a receiver fault Helm holds the arms where the receiver stopped them: Return (X) lowers them once their path
+// is clear, H disables them (2026-12-19: X was disabled while Helm's message asked for it). Nothing else acts.
+assert.equal($('global-shutdown').disabled, false);
 assert.equal($('global-disable').disabled, false);
-assert.equal(lifecycle.find((button) => button.dataset.key === 'H').disabled, false);
-assert.equal(lifecycle.find((button) => button.dataset.key === 'X').disabled, true);
+assert.equal($('global-hold').disabled, true);
+for (const button of lifecycle) assert.equal(button.disabled, !['H', 'X'].includes(button.dataset.key));
 console.log('Helm capture-fault lifecycle, task publication, and emergency controls passed.');
