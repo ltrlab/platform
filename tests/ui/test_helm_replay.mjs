@@ -86,7 +86,7 @@ assert.equal(empty.time, 0);
 assert.equal(empty.duration, 0);
 empty.load([3]);
 assert.equal(empty.play(0), false);
-assert.deepEqual(SPEEDS, [0.25, 0.5, 1, 2, 4]);
+assert.deepEqual(SPEEDS, [0.1, 0.25, 0.5, 0.75, 1, 2, 4]);
 
 // Labels.
 assert.equal(formatSeconds(4.25), '4.3 s');
@@ -322,6 +322,7 @@ assert.match(status('TELEOP', { ...arms, paused: true }).text, /^Paused: the arm
 assert.match(status('DISABLED', { ...arms, starting: true }).text, /powering the motors \(Idle\)/);
 assert.match(status('IDLE', { ...arms, starting: true }).text, /holding the arms \(Enable\)/);
 assert.match(status('HOLD', { ...arms, starting: true }).text, /alignment speed \(Engage\)/);
+assert.match(status(null, { ...arms, starting: true }).text, /^Starting the session/); // Still opening.
 assert.match(status('ENGAGING', arms).text, /^Aligning/);
 assert.match(status('HOLD', { ...arms, realigning: true }).text, /new frame at the alignment speed/);
 assert.deepEqual(status('TELEOP', { ...arms, loading: 's/f' }), {
@@ -453,7 +454,8 @@ assert.match(
   assert.equal(el.play.textContent, 'Pause');
   assert.equal(el.liveStart.hidden, true);
   assert.equal(el.liveSession.hidden, false);
-  assert.match(el.status.textContent, /^ON THE ARMS · LIVE · Playing on the arms at 0.5×/);
+  assert.match(el.liveNow.textContent, /Playing on the arms at 0.5×$/);
+  assert.equal(el.stage.attributes['data-arms'], 'true'); // The controls outlined: they are the arms'.
   assert.equal(el.speed.options.find((option) => option.value === '2').disabled, true); // Faster than recorded.
   replayView.toggle();
   assert.deepEqual(sent.at(-1), ['/api/helm/teleop/replay', { action: 'pause' }]);

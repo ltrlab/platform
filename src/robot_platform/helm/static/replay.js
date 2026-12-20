@@ -9,7 +9,7 @@ export const ROLE_LABEL = { head: 'Head', right_wrist: 'Right wrist', left_wrist
 // An episode's cameras in that order, then any others as recorded.
 const orderRoles = (roles) =>
   ROLE_ORDER.filter((role) => roles.includes(role)).concat(roles.filter((role) => !ROLE_ORDER.includes(role)));
-export const SPEEDS = [0.25, 0.5, 1, 2, 4];
+export const SPEEDS = [0.1, 0.25, 0.5, 0.75, 1, 2, 4]; // On the arms, up to 1x (ARM_SPEEDS).
 const PREFETCH_S = 1.2;
 const JOINT_COLORS = ['#7cc4ff', '#7fdca4', '#f2c380', '#ff8b98', '#c39bff', '#7fe0dc'];
 // The same hues, deep enough to read on the white day screen.
@@ -332,7 +332,8 @@ export function armsStatus(state, replay, label = (id) => id) {
     IDLE: 'Starting: holding the arms (Enable)…',
     HOLD: 'Starting: the arms move to the frame at the alignment speed (Engage)…',
   };
-  if (replay.starting && starting[state]) return { text: starting[state], tone: 'warn' };
+  if (replay.starting)
+    return { text: starting[state] || 'Starting the session: the arms are checked, then the receiver…', tone: 'warn' };
   if (state === 'ENGAGING')
     return { text: `Aligning: the arms move to the frame at the alignment speed${loop}`, tone: 'warn' };
   if (replay.realigning)
@@ -1108,10 +1109,6 @@ export class ReplayView {
       e.speed.value = String(this.arms.speed);
     }
     e.title.textContent = loaded ? `${this.episodeLabel()} · ${this.episode.id.split('/')[1]}` : 'No episode selected';
-    if (linked && e.status.dataset.tone !== 'bad') {
-      const live = this.teleop?.receiver_choice?.mode === 'live';
-      e.status.textContent = `${live ? 'ON THE ARMS · LIVE' : 'ON THE ARMS'} · ${armsStatus(this.teleop?.state, this.arms).text}`;
-    } else if (!linked && e.status.textContent.startsWith('ON THE ARMS')) e.status.textContent = '';
     if (!loaded) {
       e.time.textContent = '—';
       return;
