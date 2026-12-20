@@ -168,6 +168,12 @@ impl SupplyCheck {
     }
 }
 
+/// Why a state read failed: a reply missing or garbled (asked for once more), or the adapter itself.
+enum StateRead {
+    Reply(String),
+    Adapter(String),
+}
+
 /// A half-duplex serial bus: requests out, replies back, strictly one exchange at a time.
 pub trait SerialPort {
     /// Drop anything unread (a late reply must not be taken for the next one).
@@ -244,6 +250,9 @@ pub struct FeetechHardware<P: SerialPort> {
     now_ms: u64,
     pub requests: u64,
     pub replies: u64,
+    /// State reads asked again after a reply was missing or garbled, and why the last one was.
+    pub read_retries: u64,
+    pub last_retried: Option<String>,
     pub reply_timeout_us: u64,
     virtual_enable: bool,
     reference: Option<crate::reference::Gate>,
@@ -290,6 +299,8 @@ impl<P: SerialPort> FeetechHardware<P> {
             now_ms: 0,
             requests: 0,
             replies: 0,
+            read_retries: 0,
+            last_retried: None,
             reply_timeout_us: 4000 + 1000 * n as u64,
             virtual_enable: false,
             reference: None,
@@ -458,31 +469,49 @@ impl<P: SerialPort> FeetechHardware<P> {
         }
         self.send(&instruction(BROADCAST, SYNC_WRITE, &params))
     }
-    /// The state block of every servo, in roster order.
+    /// The state block of every servo, in roster order. A reply missing or garbled is asked for once more at once, in
+    /// the same tick: on 2026-12-20 the tilt missed one reply as Return lifted the head, and the fault that followed cut
+    /// the torque and dropped it. The servos hold their last goal meanwhile (they keep no watchdog), and the late tick
+    /// is counted, never a stop. A second miss in a row fails as one did before; so does the adapter failing.
     fn read_states(&mut self) -> Result<Vec<(u8, [u8; STATE_BYTES])>, String> {
+        match self.read_states_once() {
+            Err(StateRead::Reply(reason)) => {
+                self.read_retries += 1;
+                self.last_retried = Some(reason);
+                self.read_states_once().map_err(|failure| match failure {
+                    StateRead::Reply(reason) => format!("{reason}, and again when read once more"),
+                    StateRead::Adapter(reason) => reason,
+                })
+            }
+            Err(StateRead::Adapter(reason)) => Err(reason),
+            Ok(states) => Ok(states),
+        }
+    }
+    fn read_states_once(&mut self) -> Result<Vec<(u8, [u8; STATE_BYTES])>, StateRead> {
         let mut params = vec![STATE_START, STATE_BYTES as u8];
         params.extend(self.servos.iter().map(|s| s.id));
-        self.send(&instruction(BROADCAST, SYNC_READ, &params))?;
+        self.send(&instruction(BROADCAST, SYNC_READ, &params))
+            .map_err(StateRead::Adapter)?;
         let size = STATE_BYTES + 6;
         let mut replies = vec![0u8; size * self.servos.len()];
         let got = self
             .port
             .receive(&mut replies, self.reply_timeout_us)
-            .map_err(|_| "serial read failed".to_string())?;
+            .map_err(|_| StateRead::Adapter("serial read failed".to_string()))?;
         let mut states = Vec::with_capacity(self.servos.len());
         for (i, servo) in self.servos.iter().enumerate() {
             let reply = &replies[i * size..((i + 1) * size).min(got.max(i * size))];
             if reply.len() < 3 || reply[2] != servo.id {
                 // How many bytes came tells a silent servo (none of its own) from a garbled reply.
-                return Err(format!(
+                return Err(StateRead::Reply(format!(
                     "{}: no reply to the state read (servo id {}; {got} of {} bytes arrived)",
                     servo.name,
                     servo.id,
                     replies.len()
-                ));
+                )));
             }
             let (error, data) = parse_status(reply, servo.id, STATE_BYTES)
-                .map_err(|e| format!("{}: {e}", servo.name))?;
+                .map_err(|e| StateRead::Reply(format!("{}: {e}", servo.name)))?;
             let mut block = [0u8; STATE_BYTES];
             block.copy_from_slice(data);
             states.push((error, block));
@@ -722,6 +751,8 @@ pub mod sim {
     pub struct SimServo {
         pub memory: [u8; 128],
         pub silent: bool,
+        /// Replies it leaves out before answering again (a missed reply).
+        pub misses: u32,
         pub error_bits: u8,
         pub speed_steps: f64,
         position: f64,
@@ -743,6 +774,7 @@ pub mod sim {
             Self {
                 memory,
                 silent: false,
+                misses: 0,
                 error_bits: 0,
                 speed_steps: 2900.0,
                 position: f64::from(steps),
@@ -796,6 +828,10 @@ pub mod sim {
             }
         }
         fn reply(&mut self, index: usize, params: &[u8]) {
+            if self.servos[index].misses > 0 {
+                self.servos[index].misses -= 1;
+                return;
+            }
             let servo = &self.servos[index];
             if servo.silent {
                 return;
@@ -1016,10 +1052,12 @@ mod tests {
         assert_eq!(
             hw.failure().unwrap(),
             format!(
-                "head_tilt: no reply to the state read (servo id 2; {size} of {} bytes arrived)",
+                "head_tilt: no reply to the state read (servo id 2; {size} of {} bytes arrived), \
+                 and again when read once more",
                 2 * size
             )
         );
+        assert_eq!(hw.read_retries, 1);
         let mut hot = head(true);
         hot.port.servos[0].error_bits = 4;
         hot.read(0, &mut feedback).unwrap();
@@ -1189,6 +1227,41 @@ mod tests {
         assert_eq!(read(&mut hw, 130, 72), 72.0);
         assert_eq!(hw.temperatures()[0].held_back, 1 + 4 + 1);
         assert_eq!(hw.temperatures()[1].held_back, 0);
+    }
+
+    #[test]
+    fn a_missed_reply_is_read_once_more_in_the_same_tick() {
+        // 2026-12-20: the tilt missed one reply as Return lifted the head; the fault cut the torque and the head fell.
+        let mut hw = head(true);
+        let mut feedback = [JointFeedback::default(); 2];
+        hw.port.servos[1].misses = 1;
+        hw.read(10, &mut feedback).unwrap();
+        assert_eq!((feedback[1].sequence, feedback[1].sampled_at_ms), (1, 10));
+        assert!(hw.failure().is_none());
+        assert_eq!(hw.read_retries, 1);
+        assert!(hw
+            .last_retried
+            .as_deref()
+            .unwrap()
+            .starts_with("head_tilt: no reply to the state read (servo id 2;"));
+        let reads = |hw: &FeetechHardware<SimBus>| {
+            hw.port
+                .log
+                .iter()
+                .filter(|(code, _)| *code == SYNC_READ)
+                .count()
+        };
+        assert_eq!(reads(&hw), 2);
+        hw.read(20, &mut feedback).unwrap(); // Answering again: one read.
+        assert_eq!((reads(&hw), hw.read_retries), (3, 1));
+        // Two in a row fail as one did before: the receiver faults.
+        hw.port.servos[1].misses = 2;
+        assert!(hw.read(30, &mut feedback).is_err());
+        assert!(hw
+            .failure()
+            .unwrap()
+            .ends_with("and again when read once more"));
+        assert_eq!((reads(&hw), hw.read_retries), (5, 2));
     }
 
     #[test]

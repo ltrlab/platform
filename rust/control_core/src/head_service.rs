@@ -172,6 +172,9 @@ struct Output<'a> {
     /// Bus requests sent and replies received.
     tx_frames: u64,
     rx_frames: u64,
+    /// State reads asked again after a missed or garbled reply, and why the last one was (feetech::read_states).
+    read_retries: u64,
+    last_retried: Option<&'a str>,
     timing: &'a Timing,
     /// Per servo, its temperature readings taken and held back (feetech::TemperatureCheck).
     temperatures: &'a [crate::feetech::TemperatureCheck],
@@ -361,6 +364,8 @@ fn serve<P: SerialPort>(
                         reference: hardware.reference_status(),
                         tx_frames: hardware.requests,
                         rx_frames: hardware.replies,
+                        read_retries: hardware.read_retries,
+                        last_retried: hardware.last_retried.as_deref(),
                         timing: &timing,
                         temperatures: hardware.temperatures(),
                         supplies: hardware.supplies(),
@@ -416,7 +421,8 @@ fn serve<P: SerialPort>(
         serde_json::json!({"timing": timing, "requests": hardware.requests, "replies": hardware.replies,
         "parked": parked, "disable_operation_succeeded": disabled, "mode": config.mode,
         "hardware_failure": hardware.failure(), "hardware_dropped": hardware.dropped(),
-        "temperatures": hardware.temperatures(), "supplies": hardware.supplies()})
+        "temperatures": hardware.temperatures(), "supplies": hardware.supplies(),
+        "read_retries": hardware.read_retries, "last_retried": hardware.last_retried})
     );
     Ok(())
 }

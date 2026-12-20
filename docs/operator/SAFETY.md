@@ -46,6 +46,8 @@ Details that matter:
 - **The head.** H cuts the head's torque at once in any state. X returns it to its reference and then to where it rested
   (never dropped from straight ahead), then disables it. A servo holds its last goal and the head has **no command
   watchdog**: if its receiver stops, it keeps its pose with torque on ([neck](../robots/minerva/NECK_FEETECH.md)).
+  Its receiver reads a servo once more when a reply is missed; two missed in a row fault it, and its torque goes at
+  once, wherever the head is.
 - **The foot switch** is the only way to remove motor power without software. After one press with the motors on, the
   right gripper reported overcurrent and right J1 left Run mode, most likely from the power cut itself. Helm then faults
   the session; stop it and run Minerva Check before the next start. Pressing it does not stop the head. The device log

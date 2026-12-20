@@ -48,12 +48,15 @@ zero.
   (`feetech::TemperatureCheck`) holds back a reading more than 5 °C from the last one taken until 5 readings in
   a row (50 ms) agree with it, so a real rise still reaches the limit; the servo's own overheat alarm still faults
   at once. The service's status and exit summary (`live-head.log`) count what it held back (`temperatures`).
-- **A missed reply:** one state read with no reply from a servo faults the head's receiver, which cuts both servos'
-  torque at once. The tilt missed one on 2026-12-20 while Return lifted the head to its reference, and the head fell
-  from about 14° below level onto its rest at 56° (its receiver's speed check tripped at 2.1 rad/s on the way); the pan missed one on
-  2026-11-03 and on 2026-11-08. The fault says how many of the read's bytes arrived (none of a servo's own: it was
-  silent; some: a garbled reply), and the status and exit summary give each servo's newest and lowest input voltage
-  and its most load (`supplies`), so a sag or a brown-out shows.
+- **A missed reply:** a state read with a reply missing or garbled is sent again at once, in the same tick
+  (`FeetechHardware::read_states`); the servos hold their last goal meanwhile, and the longer tick is counted, never a
+  stop. A second miss in a row faults the head's receiver, which cuts both servos' torque at once, as one miss did
+  before: on 2026-12-20 the tilt missed one reply while Return lifted the head to its reference, and the head fell from
+  about 14° below level onto its rest at 56° (its receiver's speed check tripped at 2.1 rad/s on the way); the pan
+  missed one on 2026-11-03 and on 2026-11-08. The status and exit summary (`live-head.log`) count the reads asked again
+  and why the last one was (`read_retries`, `last_retried`); a fault says how many of the read's bytes arrived (none of
+  a servo's own: it was silent; some: a garbled reply); and `supplies` gives each servo's newest and lowest input
+  voltage and its most load, so a sag or a brown-out shows.
 - **Sources:**
   - LeRobot v0.4.0 [`tables.py`](https://github.com/huggingface/lerobot/blob/v0.4.0/src/lerobot/motors/feetech/tables.py)
     and [`feetech.py`](https://github.com/huggingface/lerobot/blob/v0.4.0/src/lerobot/motors/feetech/feetech.py)
