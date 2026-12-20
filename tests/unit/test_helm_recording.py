@@ -191,6 +191,20 @@ def test_close_timeout_is_bounded_and_reports_incomplete_recording(tmp_path):
     assert sinks['samples.f32'].chunks == [b'pending'] and sinks['samples.f32'].closed
 
 
+def test_a_close_that_does_not_wait_says_so(tmp_path):
+    writer, stream, started, release, _, sinks = blocked_writer(tmp_path)
+    stream.write(b'pending')
+    assert started.wait(2.0)
+    try:
+        with pytest.raises(RecordingError, match=r'^Recording not waited for; .* still pending$'):
+            writer.close(timeout=0)
+    finally:
+        release.set()
+        with pytest.raises(RecordingError, match='not waited for'):
+            writer.close(timeout=2.0)
+    assert sinks['samples.f32'].chunks == [b'pending'] and sinks['samples.f32'].closed
+
+
 def test_real_stream_contents_append_flush_close_and_empty_files_are_preserved(tmp_path):
     (tmp_path / 'events.jsonl').write_text('before\n', encoding='utf-8')
     writer = RecordingWriter(tmp_path)

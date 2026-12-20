@@ -103,6 +103,11 @@ off USB) closes that episode's partial file with its reason, and Helm:
 - shows `Episode failed: <reason>. Its partial file is kept` on the task card. **Record** starts the next episode in the
   same session once every camera is fresh again.
 
+A frame is never written with a receiver sample more than 30 ms old where it is admitted. One that ages past that while
+its images are prepared (a pause in the capture process, about 1 frame in 5,000 on 2026-12-20) is not written, and is paired
+again with a newer sample on the next pass, until a period after it was due; its `task_state.admission_retries` counts the
+tries. Only a longer pause, or a receiver that has stopped, fails the episode with `Receiver sample expired before capture`.
+
 A timestamp-skew failure names the camera that fell behind, for example `left_wrist's newest frame is 41 ms older than the
 others' (stalling, or off USB?)`. A failed episode that does not close within 5 seconds stops the capture, as below.
 

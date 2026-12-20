@@ -411,6 +411,33 @@ def test_receiver_cleanup_failure_never_claims_confirmed_disable(tmp_path):
     assert 'CAN link is down' not in instance.message
 
 
+def test_the_first_closing_step_that_failed_heads_the_message_not_the_recording_left_unwaited(tmp_path):
+    # Live 2026-12-20: the head's landing failed as the session closed, so its recording was closed without waiting,
+    # and Helm's message opened with "Recording drain timed out after 0s", the head's failure after it.
+    instance = core(tmp_path)
+    instance.live_arm = 'both'
+    landing = 'The head was not lowered to its rest before its torque went: The receiver is faulted (limit_violation)'
+
+    def land():
+        raise RuntimeError(landing)
+
+    class Recorder:
+        def close(self, *, timeout):
+            assert timeout == 0.0
+            raise RecordingError('Recording not waited for; 3 operations / 12076 bytes still pending')
+
+    instance.session = SimpleNamespace(disable=lambda: None)
+    instance._closers.append(land)
+    instance._recorder = Recorder()
+    instance.close()
+    assert instance.phase == 'fault' and instance.fault == landing
+    assert instance.message.startswith(f'Teleop stopped: {landing}')
+    assert instance.message.count(landing) == 1
+    assert instance.message.endswith(
+        'Closing reported: Recording not waited for; 3 operations / 12076 bytes still pending'
+    )
+
+
 def test_failed_disable_and_receiver_teardown_never_wait_for_recording_drain(tmp_path):
     instance = core(tmp_path)
     instance.live_arm, instance.fault = 'left', 'primary motor fault'

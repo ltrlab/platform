@@ -54,7 +54,7 @@ motor's sign, scale and offset onto its URDF joint. `head_pan` drives `neck_z` a
 | `actions` | `[T, 16]` float32 | The next frame's `qcmd`; the last row repeats its own. |
 | `action_valid` | `[T]` bool | False on the last row and before any change of authority. |
 | `authority` | `[T]` string | `human`, `policy`, `correction`, `agent` (an AI agent drove it through Helm's MCP endpoint, `helm.agent`) or `scripted_fixture`. |
-| `task_state` | `[T]` string | JSON per frame: camera, receiver and head provenance, task events. |
+| `task_state` | `[T]` string | JSON per frame: camera, receiver and head provenance, task events. Live frames also carry `capture_admission_at` and `admission_retries` (tries of that frame whose sample expired while its images were prepared). |
 | `timestamps/telem` | `[T]` float64 | The paired receiver sample's source time, s. Strictly increasing. |
 | `timestamps/head` | `[T]` float64 | The head sample's time, in the same clock. Never later than `timestamps/telem`. |
 | `timestamps/head_valid` | `[T]` bool | True where the frame has a head sample. |

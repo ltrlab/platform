@@ -240,8 +240,8 @@ class RecordingWriter:
         if self._worker.is_alive():
             with self._ready:
                 self._fail_locked(
-                    f'Recording drain timed out after {timeout:g}s; '
-                    f'{self._chunks} operations / {self._bytes} bytes still pending'
+                    (f'Recording drain timed out after {timeout:g}s; ' if timeout else 'Recording not waited for; ')
+                    + f'{self._chunks} operations / {self._bytes} bytes still pending'
                 )
             raise RecordingError(self._error)
         self.check()

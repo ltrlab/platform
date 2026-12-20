@@ -475,6 +475,7 @@ def socket_capture(tmp_path, request):
                 return
         pytest.fail(f'Capture fixture timed out: {capture.snapshot()}')
 
+    pump.clock = clock  # A test may pause the capture: the simulated time its own work takes.
     yield capture, writers, pump
     capture.close()
     head_pub.close()
@@ -688,6 +689,69 @@ def test_a_receiver_stalled_after_a_slow_open_still_fails_the_episode(socket_cap
     assert writers and not writers[0].frames and not writers[0].complete
     assert 'expired' in (writers[0].error or '')
     assert not capture.snapshot()['failed']  # The episode failed; the capture records the next one.
+
+
+def paused_preparation(monkeypatch, pump, *, times):
+    """The capture's image work outlasts the receiver age bound on the 3rd frame (`times` frames in a row; None:
+    every frame from then on): a pause in the capture process, the receiver's samples arriving on time."""
+    from robot_platform.helm import task_capture
+
+    original, calls = task_capture.recording_images, []
+
+    def paused(frames, size):
+        calls.append(len(calls))
+        if len(calls) >= 3 and (times is None or len(calls) < 3 + times):
+            pump.clock[0] += 0.035
+        return original(frames, size)
+
+    monkeypatch.setattr(task_capture, 'recording_images', paused)
+    return calls
+
+
+def test_a_frame_whose_sample_expires_while_its_images_are_prepared_is_paired_again(socket_capture, monkeypatch):
+    # Live 2026-12-20 (live-20261220T145734Z): 66 frames into the 16th episode, one frame's receiver sample was over
+    # the 30 ms bound once its images were prepared, the arms' loop on time, and the episode failed. Across the 15
+    # complete episodes 4,899 frames were admitted at 11 ms typically, 21 ms at the 99.9th percentile, 27.8 ms at
+    # most. Nothing of that frame is written; the next poll pairs a newer sample, every frame still within the bound.
+    capture, writers, pump = socket_capture
+    calls = paused_preparation(monkeypatch, pump, times=1)
+    pump(lambda: capture.snapshot()['capture_ready'])
+    capture.command('start_record')
+    pump(lambda: writers and len(writers[0].frames) >= 6)
+    capture.command('stop_record')
+    pump(lambda: capture.snapshot()['recording'].get('complete'))
+    frames = writers[0].frames
+    assert writers[0].error is None and not capture.snapshot()['failed']
+    assert len(calls) == len(frames) + 1  # One preparation was thrown away.
+    assert [frame['task_state']['admission_retries'] for frame in frames[:4]] == [0, 0, 1, 0]
+    admitted = [frame['task_state']['capture_admission_at'] for frame in frames]
+    for frame, at in zip(frames, admitted):
+        assert 0 <= at - frame['source_time'] <= capture.config['max_receiver_age_s']
+    assert max(np.diff(admitted)) <= 2 / capture.config['hz'] + 0.015  # The export refuses a gap of 2.5 periods.
+
+
+def test_image_work_that_keeps_outlasting_the_receiver_age_bound_still_fails_the_episode(socket_capture, monkeypatch):
+    capture, writers, pump = socket_capture
+    paused_preparation(monkeypatch, pump, times=None)
+    pump(lambda: capture.snapshot()['capture_ready'])
+    capture.command('start_record')
+    pump(lambda: failed_episode(capture))
+    assert len(writers[0].frames) == 2 and not writers[0].complete  # Nothing after the pause was written.
+    assert 'Receiver sample expired' in writers[0].error
+    assert not capture.snapshot()['failed']  # The episode failed; the capture records the next one.
+
+
+def test_a_receiver_that_stalls_after_a_frame_expired_in_preparation_still_fails_the_episode(
+    socket_capture, monkeypatch
+):
+    capture, writers, pump = socket_capture
+    calls = paused_preparation(monkeypatch, pump, times=1)
+    pump(lambda: capture.snapshot()['capture_ready'])
+    capture.command('start_record')
+    pump(lambda: len(calls) >= 3)
+    pump(lambda: failed_episode(capture), receiver=False)
+    assert len(writers[0].frames) == 2 and not writers[0].complete
+    assert 'Receiver sample expired' in writers[0].error
 
 
 def test_socket_worker_aborts_stalled_receiver_without_completed_episode(socket_capture):

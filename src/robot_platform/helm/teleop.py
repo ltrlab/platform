@@ -1256,7 +1256,9 @@ class TeleopCore:
             except Exception as exc:
                 reason = str(exc) or type(exc).__name__
                 failures.append(reason)
-                self.fail(self.fault or reason)
+                # The first step that failed says why: on 2026-12-20 the head's landing failed, and the recording,
+                # not waited for because of it, headed the message.
+                self.fail(self.fault or failures[0])
         finally:
             try:
                 if self._frozen:
@@ -1275,8 +1277,9 @@ class TeleopCore:
                 if self.live_arm
                 else 'Teleop stopped. The virtual receiver is closed.'
             )
-        if failures:
-            self.message += ' Closing reported: ' + '; '.join(failures)
+        others = [failure for failure in failures if failure != self.fault]  # The headline is not repeated.
+        if others:
+            self.message += ' Closing reported: ' + '; '.join(others)
 
     def fail(self, reason):
         self.phase, self.fault = 'fault', reason

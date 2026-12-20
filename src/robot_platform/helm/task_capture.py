@@ -25,6 +25,10 @@ EPISODE_CLOSE_S = 5.0  # A failed episode's partial file closes within this, as 
 START_WAIT_S = 1.0  # A start waits this long for samples that line up, then is refused with the reason.
 
 
+class AdmissionExpired(ValueError):
+    """A receiver sample older than the capture's age bound (max_receiver_age_s) where a frame would be admitted."""
+
+
 def validate_config(value):
     if not isinstance(value, dict) or value.get('schema') != 1:
         raise ValueError('Task capture needs a schema 1 camera profile')
@@ -735,7 +739,7 @@ class LiveTaskCapture:
                             if cancelled:
                                 writer.abort(cancelled)
                                 raise RuntimeError(cancelled)
-                            next_frame, last_sources = 0.0, None
+                            next_frame, last_sources, retry_until, retries = 0.0, None, None, 0
                             # Opening the episode (an HDF5 file on the Jetson's SD card) can outlast the receiver
                             # sample read before it: the first frame then failed as expired, and so did every
                             # first recording (2026-10-19). The first frame waits for a sample from after the open.
@@ -777,23 +781,49 @@ class LiveTaskCapture:
                     # Waiting for that sample never extends a sample's freshness: none arriving within the
                     # receiver age bound of the open fails here like any stalled receiver.
                     opened_at = None
+                    period = 1 / self.config['hz']
                     try:
-                        self._ready(sample, now, require_commands=True)
-                        frames = cache.select(sample['source_time'])
-                        head_sample = head.select(sample['source_time'])
-                        sources = (sample['source_time'], *(frames[n]['publisher_time'] for n in self.camera_roles))
-                        # Wait for a new acquisition from every camera; never relabel a repeated frame as new. Until
-                        # one comes, look again on the next poll (10 ms at most, sooner when a camera publishes),
-                        # not a whole period later: the slowest camera (the head, ~15 fps) then paces a steady rate
-                        # instead of gaps of one and two periods (demo 1, 2026-10-21).
-                        if last_sources is None or all(a > b for a, b in zip(sources, last_sources)):
-                            self._append_frame(writer, sample, frames, head_sample)
-                            last_sources = sources
-                            # The next tick on a grid from the first frame, not a period after this admission: the
-                            # few milliseconds spent noticing each head frame never add up into a skipped one. A
-                            # grid left more than a period behind restarts from now.
-                            period = 1 / self.config['hz']
-                            next_frame = next_frame + period if now - next_frame < period else now + period
+                        try:
+                            self._ready(sample, now, require_commands=True)
+                        except AdmissionExpired:
+                            # Just after a frame expired in its preparation (below), the receiver's newer sample can
+                            # be a poll away, the same pause having held up its delivery: it is waited for until the
+                            # retry ends. A stalled receiver still ends the episode, then at the latest.
+                            if retry_until is None or now >= retry_until:
+                                raise
+                        else:
+                            frames = cache.select(sample['source_time'])
+                            head_sample = head.select(sample['source_time'])
+                            sources = (
+                                sample['source_time'],
+                                *(frames[n]['publisher_time'] for n in self.camera_roles),
+                            )
+                            # Wait for a new acquisition from every camera; never relabel a repeated frame as new.
+                            # Until one comes, look again on the next poll (10 ms at most, sooner when a camera
+                            # publishes), not a whole period later: the slowest camera (the head, ~15 fps) then paces
+                            # a steady rate instead of gaps of one and two periods (demo 1, 2026-10-21).
+                            if last_sources is None or all(a > b for a, b in zip(sources, last_sources)):
+                                try:
+                                    self._append_frame(writer, sample, frames, head_sample, retries=retries)
+                                except AdmissionExpired:
+                                    # The frame's sample aged past the bound while its images were prepared: a pause
+                                    # in this process (1 of 4,899 frames on 2026-12-20, 66 frames into an episode,
+                                    # the arms' loop on time). Nothing was written. Later polls pair a newer sample
+                                    # with the newest frames, as a frame waiting for a camera does, until a period
+                                    # after the frame was due: two periods between frames at most (the export refuses
+                                    # 2.5), and a longer pause still ends the episode.
+                                    if retry_until is None:
+                                        retry_until = (next_frame or now) + period
+                                    if self.clock() >= retry_until:
+                                        raise
+                                    retries += 1
+                                else:
+                                    retry_until, retries = None, 0
+                                    last_sources = sources
+                                    # The next tick on a grid from the first frame, not a period after this
+                                    # admission: the few milliseconds spent noticing each head frame never add up
+                                    # into a skipped one. A grid left more than a period behind restarts from now.
+                                    next_frame = next_frame + period if now - next_frame < period else now + period
                     except Exception as exc:
                         # A stale or missing camera, head or receiver sample ends this episode (never filled in or
                         # restamped), not the capture: a camera dropping off USB 6 s into an episode (2026-11-08)
@@ -886,7 +916,9 @@ class LiveTaskCapture:
             self._writer = None
         return None
 
-    def _append_frame(self, writer, sample, frames, head):
+    def _append_frame(self, writer, sample, frames, head, *, retries=0):
+        """Admit one frame, or raise and write nothing. `retries`: admissions of this frame that expired before it
+        (AdmissionExpired), recorded in its task_state."""
         images, provenance = recording_images(frames, self.config['recording_image_size'])
         # Resizing may take time or overlap an authority-loss notification. Keep
         # the original paired sample and acquisitions; never restamp or replace q.
@@ -917,6 +949,7 @@ class LiveTaskCapture:
             camera_times={n: f['sampled_at'] for n, f in frames.items()},
             task_state={
                 'capture_admission_at': now,
+                'admission_retries': retries,
                 'lifecycle': sample.get('lifecycle'),
                 'capture': {k: v for k, v in sample.items() if k not in labels},
                 'head': {
@@ -934,7 +967,7 @@ class LiveTaskCapture:
         if sample is None or sample.get('error'):
             raise ValueError((sample or {}).get('error') or 'Waiting for complete receiver feedback')
         if not 0 <= now - sample['source_time'] <= self.config['max_receiver_age_s']:
-            raise ValueError('Receiver sample expired before capture')
+            raise AdmissionExpired('Receiver sample expired before capture')
         if require_commands and not sample.get('command_valid'):
             raise ValueError('Receiver has no active emitted command authority')
 
