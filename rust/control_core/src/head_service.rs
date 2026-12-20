@@ -175,6 +175,8 @@ struct Output<'a> {
     timing: &'a Timing,
     /// Per servo, its temperature readings taken and held back (feetech::TemperatureCheck).
     temperatures: &'a [crate::feetech::TemperatureCheck],
+    /// Per servo, its newest and lowest input voltage and its most load (feetech::SupplyCheck).
+    supplies: &'a [crate::feetech::SupplyCheck],
     observations: [u8; 0],
     recent: Vec<&'a [f64]>,
     recent_dropped: u64,
@@ -361,6 +363,7 @@ fn serve<P: SerialPort>(
                         rx_frames: hardware.replies,
                         timing: &timing,
                         temperatures: hardware.temperatures(),
+                        supplies: hardware.supplies(),
                         observations: [],
                         recent,
                         recent_dropped,
@@ -413,7 +416,7 @@ fn serve<P: SerialPort>(
         serde_json::json!({"timing": timing, "requests": hardware.requests, "replies": hardware.replies,
         "parked": parked, "disable_operation_succeeded": disabled, "mode": config.mode,
         "hardware_failure": hardware.failure(), "hardware_dropped": hardware.dropped(),
-        "temperatures": hardware.temperatures()})
+        "temperatures": hardware.temperatures(), "supplies": hardware.supplies()})
     );
     Ok(())
 }

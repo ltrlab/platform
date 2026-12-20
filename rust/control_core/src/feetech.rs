@@ -144,6 +144,30 @@ impl TemperatureCheck {
     }
 }
 
+/// One servo's supply and load as it reported them: the newest and lowest input voltage, and the most load. A servo
+/// stopped answering one state read on 2026-12-20 (the tilt, lifting the head) and nothing showed whether it had sagged
+/// or browned out; this does, next time.
+#[derive(Clone, Copy, Debug, Default, Serialize)]
+pub struct SupplyCheck {
+    /// Input voltage, decivolts (Present_Voltage): the newest reading and the lowest.
+    pub voltage_dv: Option<u8>,
+    pub lowest_voltage_dv: Option<u8>,
+    /// The largest Present_Load magnitude, per mille of full load.
+    pub peak_load_permille: u16,
+}
+impl SupplyCheck {
+    fn observe(&mut self, voltage_dv: u8, load: i32) {
+        self.voltage_dv = Some(voltage_dv);
+        self.lowest_voltage_dv = Some(
+            self.lowest_voltage_dv
+                .map_or(voltage_dv, |low| low.min(voltage_dv)),
+        );
+        self.peak_load_permille = self
+            .peak_load_permille
+            .max(load.unsigned_abs().min(u32::from(u16::MAX)) as u16);
+    }
+}
+
 /// A half-duplex serial bus: requests out, replies back, strictly one exchange at a time.
 pub trait SerialPort {
     /// Drop anything unread (a late reply must not be taken for the next one).
@@ -226,6 +250,7 @@ pub struct FeetechHardware<P: SerialPort> {
     failure: Option<String>,
     dropped: Option<String>,
     temperatures: Vec<TemperatureCheck>,
+    supplies: Vec<SupplyCheck>,
     /// Park a powered head before the torque goes when this is dropped (an error or a panic ending the service):
     /// the head service sets it for a live head (head_service::run).
     pub park_on_drop: bool,
@@ -271,6 +296,7 @@ impl<P: SerialPort> FeetechHardware<P> {
             failure: None,
             dropped: None,
             temperatures: vec![TemperatureCheck::default(); n],
+            supplies: vec![SupplyCheck::default(); n],
             park_on_drop: false,
         })
     }
@@ -368,6 +394,10 @@ impl<P: SerialPort> FeetechHardware<P> {
     pub fn temperatures(&self) -> &[TemperatureCheck] {
         &self.temperatures
     }
+    /// Per servo, its newest and lowest input voltage and its most load.
+    pub fn supplies(&self) -> &[SupplyCheck] {
+        &self.supplies
+    }
     pub fn failure(&self) -> Option<&str> {
         self.failure.as_deref()
     }
@@ -443,9 +473,12 @@ impl<P: SerialPort> FeetechHardware<P> {
         for (i, servo) in self.servos.iter().enumerate() {
             let reply = &replies[i * size..((i + 1) * size).min(got.max(i * size))];
             if reply.len() < 3 || reply[2] != servo.id {
+                // How many bytes came tells a silent servo (none of its own) from a garbled reply.
                 return Err(format!(
-                    "{}: no reply to the state read (servo id {})",
-                    servo.name, servo.id
+                    "{}: no reply to the state read (servo id {}; {got} of {} bytes arrived)",
+                    servo.name,
+                    servo.id,
+                    replies.len()
                 ));
             }
             let (error, data) = parse_status(reply, servo.id, STATE_BYTES)
@@ -517,6 +550,7 @@ impl<P: SerialPort> FeetechHardware<P> {
                 temperature: block[63 - 40],
                 error,
             };
+            self.supplies[i].observe(reading.voltage_dv, reading.load);
             let servo = &self.servos[i];
             if !reading.locked && self.transmit {
                 return Err(format!(
@@ -977,7 +1011,15 @@ mod tests {
         let mut feedback = [JointFeedback::default(); 2];
         hw.port.servos[1].silent = true;
         assert!(hw.read(0, &mut feedback).is_err());
-        assert!(hw.failure().unwrap().contains("head_tilt: no reply"));
+        // The pan's reply came, the tilt's did not: a silent servo, not a garbled reply.
+        let size = STATE_BYTES + 6;
+        assert_eq!(
+            hw.failure().unwrap(),
+            format!(
+                "head_tilt: no reply to the state read (servo id 2; {size} of {} bytes arrived)",
+                2 * size
+            )
+        );
         let mut hot = head(true);
         hot.port.servos[0].error_bits = 4;
         hot.read(0, &mut feedback).unwrap();
@@ -1147,6 +1189,31 @@ mod tests {
         assert_eq!(read(&mut hw, 130, 72), 72.0);
         assert_eq!(hw.temperatures()[0].held_back, 1 + 4 + 1);
         assert_eq!(hw.temperatures()[1].held_back, 0);
+    }
+
+    #[test]
+    fn each_servo_keeps_its_newest_and_lowest_voltage_and_its_most_load() {
+        let mut hw = head(true);
+        let mut feedback = [JointFeedback::default(); 2];
+        assert_eq!(hw.supplies()[1].voltage_dv, None);
+        for (t, (volts, load)) in [(121u8, 30u16), (114, 0x0400 | 420), (119, 100)]
+            .into_iter()
+            .enumerate()
+        {
+            hw.port.servos[1].memory[62] = volts;
+            hw.port.servos[1].memory[60..62].copy_from_slice(&load.to_le_bytes());
+            hw.read(10 * t as u64, &mut feedback).unwrap();
+        }
+        let tilt = hw.supplies()[1];
+        assert_eq!(
+            (
+                tilt.voltage_dv,
+                tilt.lowest_voltage_dv,
+                tilt.peak_load_permille
+            ),
+            (Some(119), Some(114), 420)
+        );
+        assert_eq!(hw.supplies()[0].lowest_voltage_dv, Some(120));
     }
 
     #[test]
