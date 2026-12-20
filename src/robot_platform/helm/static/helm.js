@@ -3112,26 +3112,34 @@ for (const button of document.querySelectorAll('#t-receiver-choice button')) {
 }
 // Asked in the page, not with window.confirm: embedded browsers (such as an IDE or
 // assistant preview pane) suppress native dialogs, and confirm() then returns false.
+// A live confirmation opens where the operator is: in Replay's ON THE ARMS box on Replay (its Play LIVE and Stop
+// session), else in Teleop. Opened in Teleop's box while Replay showed, it was out of sight and Play LIVE seemed to do
+// nothing (2026-12-20).
 function askConfirm(kind, arm, title, items, action, onConfirm) {
+  closeConfirm();
+  const box = document.body.dataset.tab === 'replay' ? 'r' : 't';
   pendingConfirm = { kind, arm };
-  $('t-confirm-title').textContent = title;
-  $('t-confirm-list').replaceChildren(
+  $(`${box}-confirm-title`).textContent = title;
+  $(`${box}-confirm-list`).replaceChildren(
     ...items.map((text) => Object.assign(document.createElement('li'), { textContent: text })),
   );
-  const go = $('t-confirm-go');
+  const go = $(`${box}-confirm-go`);
   go.textContent = action;
   go.onclick = () => {
     closeConfirm();
     onConfirm();
   };
-  $('t-confirm').hidden = false;
-  $('t-confirm-cancel').focus();
+  $(`${box}-confirm`).hidden = false;
+  $(`${box}-confirm`).scrollIntoView?.({ block: 'nearest' });
+  $(`${box}-confirm-cancel`).focus();
 }
 function closeConfirm() {
   pendingConfirm = null;
   $('t-confirm').hidden = true;
+  $('r-confirm').hidden = true;
 }
 $('t-confirm-cancel').onclick = closeConfirm;
+$('r-confirm-cancel').onclick = closeConfirm;
 $('teleop-session').onclick = () => {
   pedalControls.setTest(false);
   const t = last?.teleop;
@@ -3785,6 +3793,8 @@ function askCheck(arm) {
 function showTab(name) {
   const chosen = document.querySelector(`.tab[data-tab=${name}]`);
   if (!chosen || chosen.disabled) name = 'check';
+  // A live confirmation belongs to the tab it was asked on: leaving it answers no, rather than leave it open unseen.
+  if (pendingConfirm && document.body.dataset.tab !== name) closeConfirm();
   document.body.dataset.tab = name;
   for (const tab of document.querySelectorAll('.tab[data-tab]')) {
     if (tab.dataset.tab === name) tab.setAttribute('aria-current', 'page');

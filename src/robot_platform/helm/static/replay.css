@@ -279,6 +279,11 @@ body[data-touch='on'] .replay-controls select {
   display: flex;
   gap: 10px;
 }
+/* ON THE ARMS's main button and Return/Disable/Stop row hide with no session to act on (display: flex would keep them). */
+.replay-review-actions[hidden],
+.replay-review-actions button[hidden] {
+  display: none;
+}
 .replay-review-actions button {
   flex: 1;
 }

@@ -959,6 +959,14 @@
               <button id="replay-live-start" type="button" class="primary">Play on Minerva</button>
               <select id="replay-live-loop" aria-label="Loop on the arms" title="Loop on the arms"></select>
             </div>
+            <div id="r-confirm" class="confirm-box" role="alertdialog" aria-labelledby="r-confirm-title" hidden>
+              <b id="r-confirm-title"></b>
+              <ul id="r-confirm-list"></ul>
+              <div class="confirm-actions">
+                <button id="r-confirm-cancel">Cancel</button>
+                <button id="r-confirm-go" class="danger"></button>
+              </div>
+            </div>
             <p id="replay-live-now" class="replay-live-now" role="status"></p>
             <div id="replay-live-session" class="replay-review-actions" hidden>
               <button id="replay-live-return" type="button" title="Return (X): lower the arms to the reference">

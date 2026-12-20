@@ -21,6 +21,7 @@ const state = {
   telemetry: { rows: [] },
 };
 const writes = [],
+  starts = [],
   reads = [],
   errors = [],
   pedalRequests = [];
@@ -72,6 +73,9 @@ const server = http
       if (req.method !== 'GET') writes.push(req.url);
       reads.push(req.url);
       if (req.url === '/api/helm/teleop/start') {
+        let raw = '';
+        for await (const chunk of req) raw += chunk;
+        starts.push(JSON.parse(raw || '{}'));
         state.teleop.phase = 'starting';
         setState('DISABLED');
         res.setHeader('Content-Type', 'application/json');
@@ -138,6 +142,38 @@ const server = http
           JSON.stringify({
             can_apply: true,
             cameras: { right_wrist: { available: true, controls: { gain: { value: 30, min: 0, max: 100, step: 1 } } } },
+          }),
+        );
+        return;
+      }
+      // Replay's library: one complete episode, for Play LIVE on Minerva.
+      if (req.url === '/api/helm/episodes') {
+        res.setHeader('Content-Type', 'application/json');
+        res.end(
+          JSON.stringify({
+            episodes: [
+              {
+                id: 'live-20261220T230000Z/task_episode_fixture',
+                session: 'live-20261220T230000Z',
+                complete: true,
+                modified: 1,
+                frames: 5,
+                size: 1e6,
+                duration: 2,
+              },
+            ],
+            busy: null,
+            error: null,
+          }),
+        );
+        return;
+      }
+      if (req.url === '/api/helm/episodes/live-20261220T230000Z/task_episode_fixture') {
+        res.setHeader('Content-Type', 'application/json');
+        res.end(
+          JSON.stringify({
+            series: { t: [0, 0.5, 1, 1.5, 2] },
+            summary: { complete: true, roles: ['head'], joints: [], frames: 5, duration: 2, rate_hz: 2 },
           }),
         );
         return;
@@ -442,6 +478,42 @@ try {
   report.checks.push(
     'Moved Start/Stop remains immediately visible and preserves both live start and powered stop confirmations',
   );
+  // Replay's Play LIVE (2026-12-20): its confirmation opened in Teleop's box, out of sight on Replay, and the press
+  // seemed to do nothing. It opens in ON THE ARMS; Cancel sends nothing; going ahead starts a one-press replay.
+  state.teleop.phase = 'stopped';
+  delete state.teleop.live;
+  setState('DISABLED');
+  await page.locator('.tab[data-tab=replay]').tap();
+  await page.locator('.replay-episode').first().tap();
+  await page.waitForFunction(() => document.getElementById('replay-live-start').textContent === 'Play LIVE on Minerva');
+  await page.locator('#replay-live-start').tap();
+  assert(await page.locator('#r-confirm').isVisible());
+  assert(await page.locator('#t-confirm').isHidden());
+  assert.equal(starts.length, 0);
+  await page.locator('#r-confirm-cancel').tap();
+  assert(await page.locator('#r-confirm').isHidden());
+  await page.locator('#replay-live-start').tap();
+  await page.locator('#r-confirm-go').tap();
+  for (let i = 0; i < 50 && starts.length === 0; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(starts.length, 1);
+  assert.equal(starts[0].confirm, true);
+  assert.equal(starts[0].replay.episode, 'live-20261220T230000Z/task_episode_fixture');
+  assert.equal(starts[0].replay.play, true);
+  assert.equal(await page.evaluate(() => document.body.dataset.tab), 'replay'); // It stays on Replay.
+  // A confirmation left open is answered no by leaving its tab.
+  state.teleop.phase = 'stopped';
+  setState('DISABLED');
+  await page.waitForFunction(() => document.getElementById('replay-live-start').textContent === 'Play LIVE on Minerva');
+  await page.locator('#replay-live-start').tap();
+  assert(await page.locator('#r-confirm').isVisible());
+  await page.locator('.tab[data-tab=teleop]').tap();
+  await page.locator('.tab[data-tab=replay]').tap();
+  assert(await page.locator('#r-confirm').isHidden());
+  await page.locator('.tab[data-tab=teleop]').tap();
+  report.checks.push("Replay's Play LIVE asks its live confirmation in ON THE ARMS and starts a one-press replay");
+  state.teleop.phase = 'running';
+  state.teleop.live = { arm: 'both' };
+  setState('HOLD');
   setState('TELEOP');
   await page.waitForFunction(() => document.body.dataset.touchPhase === 'teleop');
   rejectState = true;
