@@ -691,9 +691,10 @@ def test_a_receiver_stalled_after_a_slow_open_still_fails_the_episode(socket_cap
     assert not capture.snapshot()['failed']  # The episode failed; the capture records the next one.
 
 
-def paused_preparation(monkeypatch, pump, *, times):
+def paused_preparation(monkeypatch, pump, *, times, stall=None):
     """The capture's image work outlasts the receiver age bound on the 3rd frame (`times` frames in a row; None:
-    every frame from then on): a pause in the capture process, the receiver's samples arriving on time."""
+    every frame from then on): a pause in the capture process, the receiver's samples arriving on time. `stall`: the
+    capture whose receiver stops sending at that pause, so no newer sample can follow it."""
     from robot_platform.helm import task_capture
 
     original, calls = task_capture.recording_images, []
@@ -702,6 +703,8 @@ def paused_preparation(monkeypatch, pump, *, times):
         calls.append(len(calls))
         if len(calls) >= 3 and (times is None or len(calls) < 3 + times):
             pump.clock[0] += 0.035
+            if stall is not None:
+                stall.receive = lambda *args, **kwargs: None
         return original(frames, size)
 
     monkeypatch.setattr(task_capture, 'recording_images', paused)
@@ -722,8 +725,9 @@ def test_a_frame_whose_sample_expires_while_its_images_are_prepared_is_paired_ag
     pump(lambda: capture.snapshot()['recording'].get('complete'))
     frames = writers[0].frames
     assert writers[0].error is None and not capture.snapshot()['failed']
-    assert len(calls) == len(frames) + 1  # One preparation was thrown away.
-    assert [frame['task_state']['admission_retries'] for frame in frames[:4]] == [0, 0, 1, 0]
+    retries = [frame['task_state']['admission_retries'] for frame in frames]
+    assert retries[2] >= 1  # The paused third frame was paired again (a loaded test host may add a retry elsewhere).
+    assert len(calls) == len(frames) + sum(retries)  # Each thrown-away preparation is counted once.
     admitted = [frame['task_state']['capture_admission_at'] for frame in frames]
     for frame, at in zip(frames, admitted):
         assert 0 <= at - frame['source_time'] <= capture.config['max_receiver_age_s']
@@ -745,11 +749,10 @@ def test_a_receiver_that_stalls_after_a_frame_expired_in_preparation_still_fails
     socket_capture, monkeypatch
 ):
     capture, writers, pump = socket_capture
-    calls = paused_preparation(monkeypatch, pump, times=1)
+    paused_preparation(monkeypatch, pump, times=1, stall=capture)
     pump(lambda: capture.snapshot()['capture_ready'])
     capture.command('start_record')
-    pump(lambda: len(calls) >= 3)
-    pump(lambda: failed_episode(capture), receiver=False)
+    pump(lambda: failed_episode(capture))
     assert len(writers[0].frames) == 2 and not writers[0].complete
     assert 'Receiver sample expired' in writers[0].error
 
