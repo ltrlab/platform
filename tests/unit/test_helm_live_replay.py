@@ -112,6 +112,8 @@ def test_a_replay_session_carries_the_episode_never_records_and_asks_for_no_lead
         session.start()  # Teleop still needs the leaders.
     with pytest.raises(ValueError, match='Replay runs at'):
         session.start(replay={'episode': EPISODE, 'speed': 2})
+    with pytest.raises(ValueError, match='No replay is running'):
+        session.replay({'action': 'pause'})
     session.start(replay={'episode': EPISODE, 'speed': 0.25})
     try:
         starting = session.snapshot()
@@ -122,6 +124,9 @@ def test_a_replay_session_carries_the_episode_never_records_and_asks_for_no_lead
             'kind': 'episode',
             'episode': EPISODE,
             'speed': 0.25,
+            'play': False,
+            'loop': 'off',
+            'playlist': [],
             'root': [str(episodes.resolve())],  # Helm's folders on this PC (helm.episode_worker.sessions).
         }
         assert 'task_capture' not in bundle

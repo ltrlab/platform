@@ -109,7 +109,7 @@ Discard write their line beside the episode, as on the robot.
 .venv-dev/Scripts/python.exe -m robot_platform helm --profile config/devices/minerva-joint-calibration.json --teleop config/devices/minerva-teleop-direct.json --sim --episodes build/generated/bench-v1
 ```
 
-**Replay on simulated Minerva** drives the simulated arms with the chosen episode, as [Replay on the
+**Play on simulated Minerva** drives the simulated arms with the chosen episode, as [Replay on the
 arms](../operator/LIVE_REPLAY.md) drives the robot's. Two folders of one name (two generated runs both called
 `bench-v1`, say) are refused, because an episode's name would not say which it is: rename one. With the task set up
 first, a replay runs in the task scene, with the live cameras and the overview; it needs no leaders.

@@ -138,7 +138,10 @@ date.
   completed VR arm session.
 - **Lift and base.** The `lift` joint is in the robot definition but inactive: no receiver, no motion. There is no powered base.
 - **Policy and Replay.** Both drive the arms through the same lifecycle, limits and stops as the leaders do, and nothing
-  more. Replay at most 1x; policy mode runs only a trained checkpoint or `hold_still`. [Status](../STATUS.md) says how far each has run
+  more. Replay at most 1x; policy mode runs only a trained checkpoint or `hold_still`. Replay's one press powers, holds and
+  engages the arms itself after the live confirmation, and a seek, another episode or a loop's next turn always holds the arms
+  first, then engages them to the new frame at the alignment speed; an operator key ends the one press, and a fault or a held
+  fault stops all of it. [Status](../STATUS.md) says how far each has run
   on the robot.
 
 ## Before every session

@@ -340,9 +340,13 @@ back with all three cameras, the model posed at the playhead, a scrubber and a j
 Space plays or pauses, the arrow keys step a frame (Shift: one second), speeds from the selector. Replay waits while a
 recording runs. **Keep**, **Discard** and **Clear** set the training verdict, with an optional note.
 
-**Replay on Minerva** drives the arms from the selected episode: choose 0.25x, 0.5x or 1x and press **Replay on Minerva**, which
-starts a session. Engage (T) aligns to the first frame, then plays the recorded commands; T holds; X lowers. Nothing is
-recorded and faster than 1x is refused. See [live replay](LIVE_REPLAY.md).
+**ON THE ARMS** plays the selected episode on the arms in one press: **Play on Minerva** (live: **Play LIVE on Minerva**, after
+its confirmation) starts a session, and Helm itself powers the arms (Idle), holds them (Enable) and engages them (Engage), each
+once the one before has held. While the arms play the episode shown, the controls under the cameras are theirs: Play/Pause
+(Pause holds the frame), the speed (0.1x to 1x, as it plays), the scrubber and timeline (the arms hold, then move to the frame
+at the alignment speed), the arrow keys. **Play this on the arms** switches the running replay to another episode shown;
+**Loop** repeats the episode or plays its session's episodes in turn. Return (X), Disable (H) and Stop session sit in the box,
+and the Teleop keys, pedals and foot switch work as ever. Nothing is recorded. See [live replay](LIVE_REPLAY.md).
 
 ## Policy mode
 

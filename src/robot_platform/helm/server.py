@@ -406,6 +406,7 @@ def create_app(
                 '/api/helm/task/name',
                 '/api/helm/teleop/grip_feedback',
                 '/api/helm/teleop/steady',
+                '/api/helm/teleop/replay',
                 '/api/helm/xr/zero',
                 '/api/helm/xr/preview',
                 '/api/helm/sim/view',
@@ -1217,6 +1218,26 @@ def create_app(
         await off_loop(lambda: teleop.steady(payload))
         return state_response()
 
+    async def teleop_replay(request):
+        """Replay's controls on a running replay: play, pause, seek, speed, another episode (which Replay's library
+        must know as complete, as for a start) or the loop (TeleopCore.replay_control)."""
+        payload = await body(request)
+        need_teleop()
+        if payload.get('action') == 'episode':
+            from robot_platform.teleop.episode_source import check_episode
+            from .episodes import EpisodeError
+
+            need_episodes()
+            name = check_episode(payload.get('episode'))
+            try:
+                summary = (await off_loop(lambda: episodes.episode(name)))['summary']
+            except EpisodeError as exc:
+                raise ValueError(f'The episode could not be read: {exc}') from None
+            if not summary.get('complete'):
+                raise ValueError('Only a complete episode can be replayed on the arms')
+        await off_loop(lambda: teleop.replay(payload))
+        return state_response()
+
     async def teleop_route(request):
         payload = await body(request)
         need_teleop()
@@ -1906,6 +1927,7 @@ def create_app(
     app.router.add_post('/api/helm/teleop/pedal', teleop_pedal)
     app.router.add_post('/api/helm/teleop/grip_feedback', teleop_grip_feedback)
     app.router.add_post('/api/helm/teleop/steady', teleop_steady)
+    app.router.add_post('/api/helm/teleop/replay', teleop_replay)
     app.router.add_post('/api/helm/teleop/route', teleop_route)
     app.router.add_post('/api/helm/teleop/tuning/{action}', teleop_manual_tuning)
     app.router.add_get('/api/helm/settings', settings_get)

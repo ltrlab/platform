@@ -3271,21 +3271,21 @@ $('teleop-session').onclick = () => {
   );
 };
 
-// Replay on Minerva (the Replay tab): the episode drives the arms in a teleop session, started as Start session
-// starts one, with the live confirmation. Teleop then shows the live cameras beside the replay's recorded frames.
-function startReplay(episode, speed, label) {
+// Play on Minerva (Replay's ON THE ARMS): a session whose replay starts on one press. Helm powers the arms (Idle),
+// holds them (Enable) and engages them (Engage), each once the one before has held, as the operator's own presses would;
+// then Replay's controls play, pause, seek, change the speed and the episode. It stays on Replay.
+function startReplay(episode, speed, label, { loop = 'off', playlist = [] } = {}) {
   const t = last?.teleop;
   if (!t || ['running', 'starting'].includes(t.phase)) return;
   pedalControls.setTest(false);
-  showTab('teleop');
-  const replay = { episode, speed };
+  const replay = { episode, speed, play: true, loop, ...(loop === 'list' ? { playlist } : {}) };
   const choice = t.receiver_choice || { mode: 'virtual' };
   if (choice.mode !== 'live') {
-    act('/api/helm/teleop/start', { replay }, `Starting the replay of ${label} at ${speed}×: no motors move.`);
+    act('/api/helm/teleop/start', { replay }, `Playing ${label} at ${speed}×: no motors move.`);
     return;
   }
   if (choice.arm === 'head') {
-    say('A replay drives the arms: choose Left, Right or Both first.', 'bad');
+    say('A replay drives the arms: choose Left, Right or Both in Teleop first.', 'bad');
     return;
   }
   const arm = choice.arm,
@@ -3294,25 +3294,28 @@ function startReplay(episode, speed, label) {
   askConfirm(
     'start',
     arm,
-    `Replay ${label} LIVE on ${arms} at ${speed}×?`,
+    `Play ${label} LIVE on ${arms} at ${speed}×?`,
     [
-      `${arm === 'both' ? "Both arms'" : `The ${arm} arm's`} motors are powered when you press Idle (I).`,
+      `${arm === 'both' ? 'Both arms hang' : `The ${arm} arm hangs`} straight down in the reference pose, untouched.`,
       'The foot switch (e-stop) is in reach.',
-      `${arm === 'both' ? 'Both arms hang' : `The ${arm} arm hangs`} straight down in the reference pose, untouched until Idle.`,
-      "Engage (T) first moves the arms to the episode's first frame at the alignment speed; then they repeat the " +
-        "demonstration's motion, grippers included. Set the workspace up as it was recorded and stand clear.",
+      `On this one press Helm powers ${arms}, holds ${arm === 'both' ? 'them' : 'it'}, then moves ` +
+        `${arm === 'both' ? 'them' : 'it'} to the episode's first frame at the alignment speed and plays it, ` +
+        'grippers included. Set the workspace up as it was recorded and stand clear.',
+      'Pause holds the frame; dragging the timeline or playing another episode moves the arms there at the ' +
+        'alignment speed. Return (X) lowers them; Disable (H) cuts their torque.' +
+        (loop !== 'off' ? ' It loops until you pause, hold or stop it.' : ''),
       direct
         ? 'Collision detection is disabled. Nothing checks the arms against each other or the body.'
         : arm === 'both'
           ? 'The two-arm collision bound is enforced as in teleop. Nothing checks the arms against the body.'
           : 'Collision checks are advisory: nothing stops the arm from reaching the body or the other arm.',
     ],
-    `Replay LIVE on ${arms}`,
+    `Play LIVE on ${arms}`,
     () =>
       act(
         '/api/helm/teleop/start',
         { confirm: true, replay },
-        `Starting the replay LIVE on ${arms}: checking that ${arm === 'both' ? 'they are' : 'it is'} still and in the reference pose, then the receiver.`,
+        `Starting ${label} LIVE on ${arms}: checking that ${arm === 'both' ? 'they are' : 'it is'} still and in the reference pose, then the receiver.`,
       ),
   );
 }
@@ -4026,11 +4029,19 @@ replayView = new ReplayView({
     reviewStatus: $('replay-review-status'),
     live: $('replay-live'),
     liveReceiver: $('replay-live-receiver'),
-    liveSpeed: $('replay-live-speed'),
     liveStart: $('replay-live-start'),
+    liveLoop: $('replay-live-loop'),
+    liveNow: $('replay-live-now'),
+    liveSession: $('replay-live-session'),
+    liveReturn: $('replay-live-return'),
+    liveDisable: $('replay-live-disable'),
+    liveStop: $('replay-live-stop'),
     liveStatus: $('replay-live-status'),
+    stage: $('replay-stage'),
   },
   onLive: startReplay,
+  onKey: (key) => sendKey(key),
+  onStop: () => $('teleop-session').onclick(),
 });
 replayView.subscribe((view) => {
   replayPose = replayTelemetry(view, last?.telemetry, ++replaySequence);

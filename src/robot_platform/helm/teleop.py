@@ -57,6 +57,10 @@ OPENING = {
     'agent': "opening the agent's input",
 }
 REPLAY_SETTLE_S = 0.5  # After a replay's last frame, the arms follow it this long before the loop holds.
+# Replay's one press (Play on Minerva) steps Idle, Enable and Engage itself, each once the state before it has held this
+# long, as an operator's own presses would; an operator key, a fault or a held fault ends it.
+REPLAY_STEP_S = 0.4
+REPLAY_READ_S = 30.0  # Reading the next episode in its own process: given up after this.
 HELD = ('stopping', 'stopped')  # Receiver states in which it brakes or holds the arm itself.
 LOWERING_ATTEMPTS = 3  # Re-arms after the receiver stops the arm, before it is left held where it stopped.
 # A re-arm the receiver refuses for these waits (it holds the arm meanwhile): a drive not answering, a joint over
@@ -469,11 +473,26 @@ class TeleopCore:
             elif spec['kind'] == 'episode':
                 from robot_platform.teleop.episode_source import validate_request
 
-                if set(spec) - {'kind', 'episode', 'speed', 'root'}:
+                fields = ('episode', 'speed', 'play', 'loop', 'playlist')
+                if set(spec) - {'kind', 'root', *fields}:
                     raise ValueError('The loop follows the leaders, replays an episode or runs a policy')
                 self.source_spec = dict(
-                    validate_request({key: spec[key] for key in ('episode', 'speed') if key in spec}),
+                    validate_request({key: spec[key] for key in fields if key in spec}),
                     root=spec.get('root'),
+                )
+                # What the operator asked of the replay since: one press to play (`autoplay`), the loop, an engage
+                # once the arms hold (`engage`: after a seek, the next episode or the end of a loop), the next
+                # episode being read in its own process (`loading`), and what came of it.
+                self._replay = dict(
+                    autoplay=self.source_spec['play'],
+                    engage=False,
+                    loop=self.source_spec['loop'],
+                    playlist=list(self.source_spec['playlist']),
+                    loops=0,
+                    loading=None,
+                    error=None,
+                    since=None,
+                    state=None,
                 )
             else:
                 from robot_platform.teleop.policy_source import validate_request
@@ -1227,12 +1246,187 @@ class TeleopCore:
         )
         return source
 
-    def _episode_path(self):
-        """The file of the episode to replay."""
+    def _episode_path(self, name=None):
+        """The file of the episode to replay (or of `name`)."""
         from robot_platform.helm.episode_worker import resolve_episode
 
         roots = self.source_spec.get('root') or Path.home() / 'minerva' / 'evidence'  # One folder or several.
-        return resolve_episode(roots, self.source_spec['episode'])
+        return resolve_episode(roots, name or self.source_spec['episode'])
+
+    # -- live replay, driven from Replay (helm.static.replay) --------------------------------------------------------
+
+    def replay_control(self, payload):
+        """Change a running replay (teleop.episode_source.validate_control): play or pause it, seek, set its speed,
+        play another episode, or loop. Every move this asks of the arms goes the way Engage does: a seek or another
+        episode while the arms follow holds them, then engages again, so they reach the new frame at the alignment
+        speed; Hold, Return, Disable, the pedals and the foot switch are unchanged."""
+        from robot_platform.teleop.episode_source import validate_control
+
+        if self._source_kind != 'episode':
+            raise ValueError('No replay is running')
+        change, r, source = validate_control(payload), self._replay, getattr(self, 'source', None)
+        if source is None:
+            raise ValueError('The replay is still opening its episode')
+        state = self.session.lifecycle.state if self.session else None
+        action = change['action']
+        if action in ('play', 'seek', 'episode') and self._replay_blocked():
+            raise ValueError(self._replay_blocked())
+        if action == 'pause':
+            source.paused, r['autoplay'], r['engage'] = True, False, False
+        elif action == 'play':
+            if source.finished:
+                source.rewind()
+            source.paused = False
+            if state in ('DISABLED', 'IDLE'):
+                r['autoplay'] = True  # Powered, held and engaged, each in turn.
+            elif state == 'HOLD':
+                r['engage'] = True
+        elif action == 'seek':
+            source.seek(change['time_s'])
+            if state in ENGAGED or state == 'HOLD':
+                r['engage'] = True  # Held, then engaged again: the arms align to the frame at the alignment speed.
+        elif action == 'speed':
+            source.set_speed(change['speed'])
+            self.source_spec['speed'] = source.speed
+        elif action == 'episode':
+            self._replay_read(change['episode'], play=True)
+        else:
+            r['loop'], r['playlist'] = change['loop'], change['playlist']
+        self._event('replay_change', **change)
+        return self._replay_view()
+
+    def _replay_blocked(self):
+        """Why the replay cannot move the arms now ('' when it can)."""
+        if self.fault:
+            return f'The session faulted: {self.fault}'
+        if getattr(self, '_held_fault', None):
+            return f'Held after a fault ({self._held_fault}): Return (X) lowers the arms; play needs a new session'
+        if self.live_arm and self._powered and self.session and self.session.lifecycle.state == 'DISABLED':
+            return 'The arms were disabled: stop the session and start a new one to play again'
+        return ''
+
+    def _replay_step(self, previous):
+        """The action Replay asks this cycle, or None: one press's Idle, Enable and Engage, each once the state before
+        it has held REPLAY_STEP_S; or, after a seek, the next episode or a loop's end, a hold and an engage again."""
+        r, now = self._replay, self.clock()
+        if r['state'] != previous:
+            r['state'], r['since'] = previous, now
+        if self._replay_blocked():
+            r['autoplay'] = r['engage'] = False
+            return None
+        if r['loading'] is not None:
+            return None  # The next episode is still being read: the arms hold or follow the last as they are.
+        if previous in ENGAGED and r['engage']:
+            if previous == 'ENGAGING':
+                r['engage'] = False  # Already aligning: it follows the new frame at the alignment speed.
+                return None
+            return 'disengage'
+        settled = now - r['since'] >= REPLAY_STEP_S
+        if r['autoplay']:
+            if not settled:
+                return None
+            if previous == 'DISABLED' and not (self.live_arm and self._powered):
+                return 'idle'  # Live, the receiver's enable permit is single-use (_replay_blocked).
+            if previous == 'IDLE':
+                return 'enable'
+            r['autoplay'] = False
+            if previous == 'HOLD':
+                self.source.paused = False
+                return 'engage'
+            return None
+        if r['engage'] and previous == 'HOLD':
+            r['engage'] = False
+            return 'engage'
+        return None
+
+    def _replay_next(self, source):
+        """At the end of an episode: loop on (True), or stop there (False)."""
+        r = self._replay
+        if r['loop'] == 'episode':
+            source.rewind()
+            source.paused, r['engage'] = False, True
+            r['loops'] += 1
+            self._event('replay_loop', episode=self.source_spec['episode'], loops=r['loops'])
+            return True
+        if r['loop'] == 'list' and r['playlist']:
+            names, current = r['playlist'], self.source_spec['episode']
+            following = (names.index(current) + 1) if current in names else 0
+            if following >= len(names):
+                following, r['loops'] = 0, r['loops'] + 1
+            self._replay_read(names[following], play=True)
+            return True
+        return False
+
+    def _replay_read(self, name, *, play):
+        """Read episode `name` for this receiver's joints in its own process, off the loop's CPUs: reading a file never
+        holds up a control cycle. The loop takes it once read (_replay_take_read)."""
+        import subprocess
+        import sys
+        import threading
+
+        from robot_platform.teleop.episode_source import check_episode
+
+        r, names = self._replay, list(self.source.names)
+        check_episode(name)
+        if r['loading'] is not None:
+            raise ValueError(f'Still reading {r["loading"]}')
+        r['loading'], r['error'], r['read'] = name, None, None
+        code = (
+            'import os, sys; sys.path[:0] = [p for p in sys.argv[1].split("\\n") if p]\n'
+            'try:\n    os.nice(10)\nexcept (OSError, AttributeError):\n    pass\n'
+            'from robot_platform.teleop.episode_source import main; raise SystemExit(main(sys.argv[2:]))'
+        )
+
+        def read():
+            from robot_platform.control.scheduling import prefer_background_thread
+
+            prefer_background_thread()  # Its process starts there too, at normal priority (SCHED_RESET_ON_FORK).
+            try:
+                path = self._episode_path(name)
+                done = subprocess.run(
+                    [sys.executable, '-c', code, '\n'.join(sys.path), str(path), ','.join(names)],
+                    capture_output=True,
+                    timeout=REPLAY_READ_S,
+                    text=True,
+                )
+                if done.returncode:
+                    raise ValueError(done.stderr.strip().splitlines()[-1] if done.stderr.strip() else 'unreadable')
+                data = json.loads(done.stdout)
+                r['read'] = (name, data['times'], data['positions'], play)
+            except Exception as exc:
+                r['read'] = (name, None, f'{name} could not be read: {exc}', play)
+
+        threading.Thread(target=read, name='replay-read', daemon=True).start()
+
+    def _replay_take_read(self, previous):
+        """The source this cycle: a next episode read meanwhile takes over, paused at its first frame, and the arms
+        hold, then engage to it; one that could not be read leaves the last in place, saying why."""
+        from robot_platform.teleop.episode_source import EpisodeSource
+
+        r, read = self._replay, self._replay.get('read')
+        if read is None:
+            return self.source
+        r['read'], r['loading'] = None, None
+        name, times, positions, play = read
+        if times is None:
+            r['error'], r['autoplay'], r['engage'] = positions, False, False
+            self.message = f'{self._receiver_name} · {previous} · Replay: {positions}'
+            self._event('replay_read_failed', episode=name, error=positions)
+            return self.source
+        try:
+            source = EpisodeSource(self.source.names, times, positions, speed=self.source.speed, episode=name)
+        except ValueError as exc:
+            r['error'] = f'{name} cannot be replayed: {exc}'
+            self.message = f'{self._receiver_name} · {previous} · Replay: {r["error"]}'
+            return self.source
+        source.paused = not play
+        self.source, self.source_spec['episode'] = source, name
+        self._event('replay', episode=name, speed=source.speed, duration_s=source.duration, frames=len(source.times))
+        if previous in ('HOLD', *ENGAGED):
+            r['engage'] = True  # Held, then engaged to its first frame at the alignment speed.
+        elif play:
+            r['autoplay'] = True
+        return source
 
     def close(self):
         failures = []
@@ -1980,6 +2174,9 @@ class TeleopCore:
                     else 'Held by the agent. Engage (T) follows it again from where the arms are.'
                 )
         elif key != 'H' and not self.recording_fault and source is not None and self._source_kind == 'episode':
+            source = self._replay_take_read(previous)  # A next episode read meanwhile takes over before an engage.
+            if action == 'engage' and key:
+                source.paused = False  # The operator's Engage (T) plays on, as it always did.
             if action == 'engage' and source.finished:
                 source.rewind()  # Engage after the end replays from the start, aligning back to it first.
             target, self.input_error = source.target(previous, self.clock()), None
@@ -1991,10 +2188,17 @@ class TeleopCore:
                 and self.clock() - source.finished_at >= REPLAY_SETTLE_S
             ):
                 action, cause = 'disengage', 'replay finished'
-                notice = (
-                    'Replay finished: holding its last pose. Engage (T) replays it again from the start; '
-                    'Return (X) lowers the arms.'
-                )
+                if self._replay_next(source):
+                    notice = 'Replay finished: holding its last pose, then the loop goes on (Hold or Pause stops it).'
+                else:
+                    notice = (
+                        'Replay finished: holding its last pose. Engage (T) or Play replays it again from the start; '
+                        'Return (X) lowers the arms.'
+                    )
+            if key:
+                self._replay['autoplay'] = False  # The operator's own keys take over from the one press.
+            elif action is None:
+                action = self._replay_step(previous)
         elif key != 'H' and not self.recording_fault:
             self._send_grip_feedback(previous)
             target, self.input_error = self._leader_target(engaged)
@@ -2686,8 +2890,19 @@ class TeleopCore:
         if self._source_kind != 'episode':
             return None
         cube = getattr(self, '_cube_start', None)  # Simulated with a task scene: 'recorded' or the scene's 'own'.
+        r = getattr(self, '_replay', None) or {}
+        control = dict(
+            loop=r.get('loop', 'off'),
+            playlist=list(r.get('playlist') or []),
+            loops=r.get('loops', 0),
+            loading=r.get('loading'),
+            error=r.get('error'),
+            starting=bool(r.get('autoplay')),
+            realigning=bool(r.get('engage')),
+            blocked=self._replay_blocked() or None,
+        )
         if getattr(self, 'source', None) is not None:
-            return dict(self.source.snapshot(), cube=cube)
+            return dict(self.source.snapshot(), cube=cube, **control)
         spec = self.source_spec
         return dict(
             cube=cube,
@@ -2697,7 +2912,9 @@ class TeleopCore:
             duration_s=None,
             frame=None,
             frames=None,
+            paused=False,
             finished=False,
+            **control,
         )
 
     def _policy_view(self):
@@ -3158,6 +3375,13 @@ def run_loop(commands, views, core, *, silence_s=None):
                     _, request, payload = message
                     try:
                         reply(request, None, core.set_steady(payload))
+                    except Exception as exc:
+                        reply(request, str(exc) or type(exc).__name__)
+                elif message[0] == 'replay':
+                    view_changed = True
+                    _, request, payload = message
+                    try:
+                        reply(request, None, core.replay_control(payload))
                     except Exception as exc:
                         reply(request, str(exc) or type(exc).__name__)
                 elif message[0] == 'grip_feedback':
@@ -4177,6 +4401,16 @@ class TeleopSession:
         if self.target == 'jetson' and self.core_factory is None:
             # The loop on the robot keeps no files; Helm saves the operator's edits here.
             save_route_edits(self.routes_path, self.profile, self.helm.asset_id, edits)
+
+    def replay(self, payload, timeout=5.0):
+        """A change to the running replay from Replay's controls (teleop.episode_source.validate_control): play,
+        pause, seek, speed, another episode or the loop. Its loop does it (TeleopCore.replay_control)."""
+        from robot_platform.teleop.episode_source import validate_control
+
+        change = validate_control(payload)
+        if self._view.get('phase') not in ('running', 'starting') or self._view.get('replay') is None:
+            raise ValueError('No replay is running: Play on Minerva starts one')
+        return self._request('replay', change, timeout=timeout)
 
     def agent(self, payload, timeout=5.0):
         """An agent's request to the running agent session (helm.agent; TeleopCore.agent_command)."""

@@ -950,16 +950,24 @@
               <span class="eyebrow">ON THE ARMS</span><b id="replay-live-receiver">—</b>
             </div>
             <p class="replay-live-note">
-              The arms follow this episode's recorded commands in a teleop session: Engage (T) first moves them to its
-              first frame at the alignment speed, Hold (T) pauses, Shutdown (X) lowers them. Nothing is recorded.
+              One press plays the shown episode on the arms: Helm powers them, holds them, moves them to its frame at
+              the alignment speed and plays. Then the controls under the cameras are the arms': Pause holds the frame,
+              the speed changes as it plays, and dragging the timeline moves the arms there at the alignment speed.
+              Nothing is recorded.
             </p>
             <div class="replay-review-actions">
-              <select id="replay-live-speed" aria-label="Replay speed on the arms" title="Replay speed on the arms">
-                <option value="0.25">0.25×</option>
-                <option value="0.5" selected>0.5×</option>
-                <option value="1">1×</option>
-              </select>
-              <button id="replay-live-start" type="button" class="primary">Replay on Minerva</button>
+              <button id="replay-live-start" type="button" class="primary">Play on Minerva</button>
+              <select id="replay-live-loop" aria-label="Loop on the arms" title="Loop on the arms"></select>
+            </div>
+            <p id="replay-live-now" class="replay-live-now" role="status"></p>
+            <div id="replay-live-session" class="replay-review-actions" hidden>
+              <button id="replay-live-return" type="button" title="Return (X): lower the arms to the reference">
+                Return (X)
+              </button>
+              <button id="replay-live-disable" type="button" class="danger" title="Disable (H): cut the arms' torque">
+                Disable (H)
+              </button>
+              <button id="replay-live-stop" type="button">Stop session</button>
             </div>
             <p id="replay-live-status" class="replay-review-status" role="status"></p>
           </div>
