@@ -379,6 +379,33 @@ def test_drain_only_after_receiver_cleanup_even_when_disable_failed(tmp_path):
     assert 'evidence incomplete' in instance.message
 
 
+def test_the_session_record_stops_at_its_size_and_says_so_whichever_file_fills_it(tmp_path, monkeypatch):
+    # 2026-12-20: the cycle records filled the session's 512 MiB in 17 minutes, so the right arm's trip 6 minutes later
+    # had none, and no event said the record had stopped.
+    instance = core(tmp_path)
+    receiver = SimpleNamespace(directory=tmp_path, transport=SimpleNamespace(on_result=None))
+    instance._start_recording(receiver, {'joints': [{'name': 'joint'}]})
+    monkeypatch.setattr(teleop, 'RECORDING_BYTES', 100)
+    instance._pending_latency = {'index': 1, 'pad': 'x' * 120}  # The cycle record fills it.
+    instance._flush_latency()
+    instance._pending_latency = {'index': 2}
+    instance._flush_latency()
+    receiver.transport.on_result(sample())
+    instance.session = SimpleNamespace(disable=lambda: None)
+    instance.close()
+    lines = (tmp_path / 'direct-latency.jsonl').read_text().splitlines()
+    assert [json.loads(line)['index'] for line in lines] == [1]
+    assert not (tmp_path / 'samples.f32').read_bytes()
+    events = [json.loads(line) for line in (tmp_path / 'events.jsonl').read_text().splitlines()]
+    full = [event for event in events if event['kind'] == 'recording_full']
+    assert len(full) == 1 and full[0]['bytes'] == len(lines[0]) + 1
+    assert events[-1]['kind'] == 'closed'
+
+
+def test_the_session_record_is_sized_for_about_100_minutes_at_the_measured_rate():
+    assert teleop.RECORDING_BYTES / 518e3 / 60 > 95
+
+
 def test_recording_drains_final_cycle_samples_and_closed_event(tmp_path):
     instance = core(tmp_path)
     receiver = SimpleNamespace(directory=tmp_path, transport=SimpleNamespace(on_result=None))

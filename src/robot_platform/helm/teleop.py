@@ -217,9 +217,11 @@ def source_misses(period_s):
 
 CYCLE_BUDGET_S = 0.035  # A cycle not dispatched this long after it started faults the session; a slower one
 # than its period only starts the next late (the receiver's lease and collision verdict still bound it).
-# A live session records every receiver tick (91 kB/s for both arms at 400 Hz) up to this much, about 90
-# minutes; its events go on being logged.
-RECORDING_BYTES = 512 * 1024 * 1024
+# A live session records every receiver tick and every cycle's record up to this much, about 100 minutes; its events
+# go on being logged. Both arms measured 518 kB/s on 2026-12-20 (samples.f32 181 kB/s at 400 Hz, direct-latency.jsonl
+# 337 kB/s), so the 512 MiB first set here (for the samples alone, 91 kB/s then) filled in 17 minutes: that session's
+# right-arm trip, 6 minutes later, had no cycle records. Its rate is unchanged; it only goes on longer.
+RECORDING_BYTES = 3 * 1024 * 1024 * 1024
 RECORDING_FLUSH_S = 1.0
 # A status-only view at least this often, even when nothing changed and no cycle has time for a full view: Idle's
 # three receiver exchanges leave none, and Helm must still tell a quiet loop from a lost one (the pedals lock at
@@ -1551,9 +1553,7 @@ class TeleopCore:
                     # error for the loop, never interrupt the receiver stop RPC.
                     self._recording_error = str(exc)
                     return
-                self._recorded += len(data)
-                if self._recorded >= RECORDING_BYTES:
-                    self._event('recording_full', bytes=self._recorded)
+                self._count_recorded(len(data))
 
         transport.on_result = on_result
         self._event('session', receiver=self.live_arm, collision=self.collision_mode, joints=names)
@@ -2534,7 +2534,14 @@ class TeleopCore:
             except RecordingError as exc:
                 self._recording_error = str(exc)
                 return
-            self._recorded += len(encoded.encode('utf-8'))
+            self._count_recorded(len(encoded.encode('utf-8')))
+
+    def _count_recorded(self, size):
+        """Count bytes written to the session's record; the write that fills it says so, whichever file it went to (the
+        cycle records filled it on 2026-12-20, and no event said the record had stopped)."""
+        before, self._recorded = self._recorded, self._recorded + size
+        if before < RECORDING_BYTES <= self._recorded:
+            self._event('recording_full', bytes=self._recorded)
 
     def finish_cycle(self, started, scheduled, completed, skipped_slots=0):
         """Measure commands, prior trace write, tick/flush and UI construction on one clock.

@@ -417,7 +417,7 @@ categories (limits, braking guards, the full profile, bindings), then **Network*
 | `~/minerva/helm/logs/helm.log` | What Helm prints |
 | `~/minerva/helm/operator/` | Limits, servo calibration, leader ranges, head files, the arms' reference |
 | `~/minerva/helm/runs/` | Helm's sessions and evidence |
-| `~/minerva/evidence/live-<time>/` | A live session: `samples.f32`, `events.jsonl`, `live-<bus>-last.json`, `episodes/` |
+| `~/minerva/evidence/live-<time>/` | A live session: `samples.f32`, `direct-latency.jsonl` (each cycle's record), `events.jsonl`, `live-<bus>-last.json`, `episodes/`. The two record files stop at 3 GiB together, about 100 minutes of both arms counting Idle (`recording_full` in `events.jsonl`); events go on. |
 | `~/minerva/helm/calibration/<run>/` | Camera calibration stills and solves |
 | `~/minerva/releases/`, `~/minerva/current` | Deployed releases |
 
