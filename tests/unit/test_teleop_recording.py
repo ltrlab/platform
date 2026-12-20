@@ -402,8 +402,8 @@ def test_the_session_record_stops_at_its_size_and_says_so_whichever_file_fills_i
     assert events[-1]['kind'] == 'closed'
 
 
-def test_the_session_record_is_sized_for_about_100_minutes_at_the_measured_rate():
-    assert teleop.RECORDING_BYTES / 518e3 / 60 > 95
+def test_the_session_record_holds_an_8_hour_run_at_the_measured_rate():
+    assert teleop.RECORDING_BYTES / 550e3 / 3600 > 8.5
 
 
 def test_recording_drains_final_cycle_samples_and_closed_event(tmp_path):

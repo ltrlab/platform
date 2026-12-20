@@ -217,11 +217,12 @@ def source_misses(period_s):
 
 CYCLE_BUDGET_S = 0.035  # A cycle not dispatched this long after it started faults the session; a slower one
 # than its period only starts the next late (the receiver's lease and collision verdict still bound it).
-# A live session records every receiver tick and every cycle's record up to this much, about 100 minutes; its events
-# go on being logged. Both arms measured 518 kB/s on 2026-12-20 (samples.f32 181 kB/s at 400 Hz, direct-latency.jsonl
-# 337 kB/s), so the 512 MiB first set here (for the samples alone, 91 kB/s then) filled in 17 minutes: that session's
-# right-arm trip, 6 minutes later, had no cycle records. Its rate is unchanged; it only goes on longer.
-RECORDING_BYTES = 3 * 1024 * 1024 * 1024
+# A live session records every receiver tick and every cycle's record up to this much, about 8.7 hours at 550 kB/s, so
+# a full day's run (8 hours, as at a show) keeps its record to the end; its events go on being logged after. Both arms
+# measured 518 and 544 kB/s on 2026-12-20 (samples.f32 181 kB/s at 400 Hz, direct-latency.jsonl the rest), so the
+# 512 MiB first set here (for the samples alone, 91 kB/s then) filled in 17 minutes: that session's right-arm trip, 6
+# minutes later, had no cycle records. The write rate is unchanged; it only goes on longer (the evidence disk is 1 TB).
+RECORDING_BYTES = 16 * 1024 * 1024 * 1024
 RECORDING_FLUSH_S = 1.0
 # A status-only view at least this often, even when nothing changed and no cycle has time for a full view: Idle's
 # three receiver exchanges leave none, and Helm must still tell a quiet loop from a lost one (the pedals lock at
