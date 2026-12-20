@@ -81,6 +81,38 @@ def test_stamps_stay_the_leaders_and_off_hands_the_targets_on_untouched():
     assert SteadyArms(0.01, LIMITS).apply(target, 5.0, following=True) is target
 
 
+def test_a_sample_given_again_gets_the_same_target_and_the_filter_waits_for_the_next():
+    # Live 2026-12-20 (live-20261220T212357Z), level light: one cycle had no new GELLO sample and reused the last; the
+    # filter stepped anyway, the target moved under the same sample number, and the lifecycle stopped the session.
+    steady, again = SteadyArms(0.01, LIMITS, 'light'), SteadyArms(0.01, LIMITS, 'light')
+    for n in range(1, 40):
+        steady.apply(rows(0.02 * n, n), 5.0 + 0.01 * n, following=True)
+        again.apply(rows(0.02 * n, n), 5.0 + 0.01 * n, following=True)
+    first = steady.apply(rows(0.8, 40), 5.4, following=True)
+    repeated = steady.apply(rows(0.8, 40), 5.41, following=True)
+    assert [r['position'] for r in repeated] == [r['position'] for r in first]
+    assert first[0]['position'] != 0.8  # Filtered, and still moving.
+    # The filter took no step for it: the next sample comes out as if the repeat had not been there.
+    after = steady.apply(rows(0.82, 41), 5.42, following=True)
+    again.apply(rows(0.8, 40), 5.4, following=True)
+    assert after[0]['position'] == again.apply(rows(0.82, 41), 5.42, following=True)[0]['position']
+    # Per joint: one leader's sample can repeat while the other's is new.
+    mixed = [dict(r, sequence=42 if r['name'] == ARM else 41) for r in rows(0.9, 42)]
+    out = {r['name']: r['position'] for r in steady.apply(mixed, 5.43, following=True)}
+    assert out[OTHER] == after[1]['position'] and out[ARM] != after[0]['position']
+
+
+def test_switched_off_a_sample_given_again_still_gets_the_filtered_target_it_had():
+    steady = SteadyArms(0.01, LIMITS, 'strong')
+    for n in range(1, 30):
+        last = steady.apply(rows(0.03 * n, n), 5.0 + 0.01 * n, following=True)
+    steady.set('off')
+    held = steady.apply(rows(0.03 * 29, 29), 5.3, following=False)
+    assert held[0]['position'] == last[0]['position'] != 0.03 * 29
+    target = rows(0.5, 30)
+    assert steady.apply(target, 5.31, following=False) is target  # A new sample: off hands it on untouched.
+
+
 def test_a_level_changes_only_while_the_arms_follow_nothing():
     steady = SteadyArms(0.01, LIMITS)
     steady.set('strong')

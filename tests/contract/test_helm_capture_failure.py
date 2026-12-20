@@ -470,6 +470,36 @@ def test_pedal_a_records_while_the_captures_readiness_flickers(rig):
     assert all(offered) and capture.commands == ['start_record', 'start_record', 'stop_record', 'start_record']
 
 
+def test_steady_arms_follows_on_through_leader_samples_given_again(rig):
+    """Live 2026-12-20 (live-20261220T212357Z), Steady arms light, three minutes into following: one cycle had no new
+    GELLO sample and reused the last, the filter moved its target under the same sample number, and the lifecycle
+    stopped the session ("mapped source changed without a new source sequence"). One in seven samples given again
+    here, the arms moving: it follows on."""
+    core = rig.core
+    rig.engage()
+    core.set_steady('light')
+    rig.until('HOLD', 'T')
+    rig.tick()
+    assert core.steady.level == 'light'
+    rig.engage()
+    poll, last = rig.leaders.poll, {}
+
+    def sometimes_again():
+        if last and rig.leaders.sequence % 7 == 3:
+            rig.leaders.sequence += 1  # The next new sample's number moves on; this one is the last again.
+            return last['samples']
+        last['samples'] = poll()
+        return last['samples']
+
+    rig.leaders.poll = sometimes_again
+    for n in range(300):
+        shake = 0.02 * math.sin(2 * math.pi * 3.7 * n * core.period_s)
+        for side in fixtures.CENTERS:
+            rig.leaders.offsets[side] = [fixtures.HANG + 0.015 + shake + 0.0005 * n] * 7
+        rig.tick()
+    assert core.fault is None and core.session.lifecycle.state == 'TELEOP'
+
+
 @pytest.mark.parametrize('level, kept', [('off', (0.9, 1.1)), ('light', (0.2, 0.5)), ('strong', (0.1, 0.3))])
 def test_steady_arms_takes_the_wobbles_shake_out_of_the_arms_commands(rig, level, kept):
     """The leaders shaken at the arms' wobble, through the whole session to the receiver's commands: the arms are told

@@ -50,7 +50,13 @@ after it. Hold, Return and Disable do not pass through it, nor do the grippers, 
 
 Low-passes that leave 56 to 67 % of it at 3.5 Hz delay the arms 77 to 94 ms. The level is kept for later sessions and starts once the arms
 follow nothing. Recordings hold the commands the arms were given, so the actions are the steadied ones: keep one level for a
-whole set of demonstrations. **Not yet tried on the robot.**
+whole set of demonstrations.
+
+Its first live use (Light, 2026-12-20, `live-20261220T212357Z`) stopped the session after 3 minutes of following. A cycle
+with no new GELLO sample reuses the last one, and the filter stepped on it anyway, so the target moved under the same sample
+number, which the lifecycle refuses ("mapped source changed without a new source sequence"). Since then a joint whose sample
+repeats gets the target it got before, and the filter waits for the next sample. Its effect on the wobble is not yet
+measured on the robot.
 
 ## What is left to the hardware
 
