@@ -407,6 +407,23 @@
                 Take over (O)
               </button>
             </div>
+            <div class="policy-start-actions" id="t-policy-task-row">
+              <input
+                id="t-policy-live-task"
+                class="task-input"
+                type="text"
+                maxlength="500"
+                placeholder="Task instruction (Hold first to switch tasks)"
+                aria-label="Running policy task instruction"
+              />
+              <button
+                id="t-policy-task-apply"
+                type="button"
+                title="Switch the running policy's language task instruction while holding or idle"
+              >
+                Set task
+              </button>
+            </div>
             <p id="t-policy-note" class="muted"></p>
             <p id="t-policy-error" class="bad" role="alert" hidden></p>
           </section>
@@ -626,6 +643,16 @@
               <div class="policy-start-actions">
                 <select id="t-policy-choice" aria-label="Policy"></select>
                 <button id="t-policy-refresh" type="button" title="Read the policies on Minerva again">Refresh</button>
+              </div>
+              <div class="policy-start-actions">
+                <input
+                  id="t-policy-task"
+                  class="task-input"
+                  type="text"
+                  maxlength="500"
+                  placeholder="Task instruction (uses the policy's default when blank)"
+                  aria-label="Policy task instruction"
+                />
               </div>
               <p id="t-policy-status" class="muted" role="status"></p>
             </section>

@@ -934,7 +934,7 @@ class TeleopCore:
             self.policy_worker = self.open_policy(
                 self.source_spec['policy'],
                 [joint['name'] for joint in derived['config']['joints']],
-                policy_context(derived, self.period_s),
+                policy_context(derived, self.period_s, task=self.source_spec.get('task')),
                 cameras=cameras,
             )
             self._closers.append(self.policy_worker.close)
@@ -1230,12 +1230,15 @@ class TeleopCore:
             from robot_platform.teleop.policy_source import PolicySource
 
             info = self.policy_worker.ready()
+            active_task = info.get('task') or self.source_spec.get('task') or None
+            self._policy_task = active_task or ''
             self._event(
                 'policy',
                 policy=self.source_spec['policy'],
                 name=info['name'],
                 action_dt=info['action_dt'],
                 cameras=info['camera_roles'],
+                task=active_task,
                 describe=info.get('describe'),
             )
             return PolicySource(
@@ -1245,6 +1248,7 @@ class TeleopCore:
                 # The simulated arms only: on the robot Engage aligns to the policy's own first action, as ever.
                 start=info.get('start_pose') if self.simulation is not None else None,
                 replan_s=info.get('replan_s'),
+                task=active_task,
             )
         from robot_platform.teleop.episode_source import EpisodeSource
 
@@ -1924,7 +1928,11 @@ class TeleopCore:
             raise ValueError('Reset is only available with the simulated receiver disabled or idle')
         if action == 'start_record' and (self.fault or state not in ('HOLD', 'TELEOP')):
             raise ValueError('Hold or engage both arms before recording')
-        task = getattr(self, 'recording_task', '') if action == 'start_record' else ''
+        task = (
+            (getattr(self, 'recording_task', '') or getattr(self, '_policy_task', ''))
+            if action == 'start_record'
+            else ''
+        )
         # Each start names the task its episode records; a capture is asked with no task when none is named.
         result = (
             self.task_capture.command(action, {'language_instruction': task})
@@ -1934,6 +1942,28 @@ class TeleopCore:
         if isinstance(result, dict) and 'id' in result:
             self.pedals.capture_command(action, result)
         return result
+
+    def set_policy_task(self, task):
+        """Switch a running policy session's language task instruction while the policy is not driving the arms."""
+        from robot_platform.teleop.policy_source import normalize_task
+
+        if self._source_kind != 'policy' or self.source is None or self.policy_worker is None:
+            raise ValueError('Start a policy session before setting a policy task')
+        recording = (self.task_capture.snapshot() if self.task_capture else {}).get('recording') or {}
+        if recording.get('active') or recording.get('state') in ('starting', 'recording', 'stopping', 'finishing'):
+            raise ValueError('Stop the recording before changing the policy task')
+        state = self.session.lifecycle.state if self.session else None
+        policy_driving = getattr(self, 'driver', None) != 'leaders'
+        if policy_driving and state in ('ENGAGING', 'TELEOP'):
+            raise ValueError('Hold (T) before switching the policy task')
+        cleaned = normalize_task(task)
+        if not cleaned:
+            raise ValueError('Enter a non-empty policy task instruction')
+        self.policy_worker.set_task(cleaned)
+        self.source.set_task(cleaned)
+        self._policy_task = cleaned
+        self._event('policy_task', task=cleaned, lifecycle=state)
+        return {'task': cleaned}
 
     def _no_capture_reason(self):
         """Why this session records nothing, as Helm decided when it started (TeleopSession._session_capture)."""
@@ -3444,6 +3474,15 @@ def run_loop(commands, views, core, *, silence_s=None):
                         reply(request, None, core.task_action(action))
                     except Exception as exc:
                         reply(request, str(exc) or type(exc).__name__)
+                elif message[0] == 'policy_task':
+                    view_changed = True
+                    _, request, new_task = message
+                    try:
+                        if closing:
+                            raise ValueError('The session is shutting down')
+                        reply(request, None, core.set_policy_task(new_task))
+                    except Exception as exc:
+                        reply(request, str(exc) or type(exc).__name__)
                 elif message[0] == 'head_pose':
                     core.head_pose(message[1], message[2])  # Latest only; no reply, no view change.
                 elif message[0] == 'hands':
@@ -3604,7 +3643,7 @@ def _process_main(commands, views, bundle):
     run_loop(commands, views, core)
 
 
-def policy_context(derived, period_s):
+def policy_context(derived, period_s, *, task=None):
     """What a policy's reset(context) learns of the receiver (evaluation.runner's TrialContext, minus the scene):
     its motor-to-model map, and each joint's usable range and reference pose, in its joint order."""
     report = {row['motor']: row for row in derived['report']}
@@ -3615,6 +3654,7 @@ def policy_context(derived, period_s):
         'lower': [report[n]['usable'][0] for n in names],
         'upper': [report[n]['usable'][1] for n in names],
         'home': [report[n]['home'] for n in names],
+        **({'task': task} if task else {}),
     }
 
 
@@ -4032,6 +4072,16 @@ class TeleopSession:
             raise ValueError('Unknown task action')
         return self._request('task', action)
 
+    def set_policy_task(self, task):
+        from robot_platform.teleop.policy_source import normalize_task
+
+        cleaned = normalize_task(task)
+        if not cleaned:
+            raise ValueError('Enter a non-empty policy task instruction')
+        if self._view.get('phase') != 'running':
+            raise ValueError('Start a policy session first')
+        return self._request('policy_task', cleaned)
+
     def set_target(self, target):
         if target not in self.TARGETS:
             raise ValueError(f'The loop runs on one of {", ".join(self.TARGETS)}')
@@ -4341,7 +4391,12 @@ class TeleopSession:
                 )
             )
             policy_view = (
-                dict(spec=source['policy'], policy=None, loading=True)
+                dict(
+                    spec=source['policy'],
+                    policy=None,
+                    loading=True,
+                    **({'task': source['task']} if 'task' in source else {}),
+                )
                 if source is not None and source['kind'] == 'policy'
                 else None
             )

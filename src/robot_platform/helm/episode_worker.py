@@ -431,9 +431,46 @@ def serve(roots, stdin, stdout, *, idle_exit_s=IDLE_EXIT_S):
         episodes.close()
 
 
+REMOTE_POLICY_KIND = 'minerva_remote_policy'
+
+
+def _check_remote_meta(meta):
+    """Self-contained check of a remote LAN policy's minerva_policy.json (no package imports: sent over SSH)."""
+    import math
+    from urllib.parse import urlparse
+
+    if meta.get('schema') != 1:
+        raise ValueError('Not a schema 1 remote policy')
+    endpoint = str(meta.get('endpoint') or '').strip()
+    parsed = urlparse(endpoint)
+    if (
+        parsed.scheme != 'tcp'
+        or not parsed.hostname
+        or parsed.port is None
+        or not (1 <= parsed.port <= 65535)
+        or parsed.path
+        or parsed.query
+        or parsed.username
+    ):
+        raise ValueError('Invalid remote policy endpoint; expected tcp://<host>:<port>')
+    policy_type = meta.get('policy_type')
+    if not isinstance(policy_type, str) or not policy_type.strip():
+        raise ValueError('A remote policy names its policy_type')
+    joints, roles = meta.get('joints'), meta.get('camera_roles')
+    fps = meta.get('fps')
+    if not isinstance(joints, list) or not joints or len(set(joints)) != len(joints):
+        raise ValueError('A remote policy names each joint once')
+    if not isinstance(roles, list) or len(set(roles)) != len(roles):
+        raise ValueError('A remote policy names its cameras once each')
+    if type(fps) not in (int, float) or not math.isfinite(fps) or fps <= 0:
+        raise ValueError('A remote policy says its chunk rate (fps)')
+    task = ' '.join(str(meta.get('task') or '').split())
+    return endpoint, policy_type.strip(), float(fps), task or None
+
+
 def list_policies(directory):
-    """The exported policies in `directory` (one per subdirectory with a minerva_policy.json), newest first: what
-    Helm offers for policy mode. A description that cannot be read is listed with its error."""
+    """The exported or remote policies in `directory` (one per subdirectory with a minerva_policy.json), newest first:
+    what Helm offers for policy mode. A description that cannot be read is listed with its error."""
     directory = Path(directory)
     if not directory.is_dir():
         return []
@@ -447,16 +484,34 @@ def list_policies(directory):
             if meta_path.stat().st_size > MAX_POLICY_META:
                 raise ValueError('its description is too large')
             meta = json.loads(meta_path.read_text(encoding='utf-8'))
-            model = path / 'policy.pt'
-            row.update(
-                {
-                    key: meta.get(key)
-                    for key in ('policy_type', 'fps', 'camera_roles', 'chunk_size', 'checkpoint_sha256')
-                },
-                joints=len(meta.get('joints') or []),
-                size_mb=round(model.stat().st_size / 1e6, 1) if model.is_file() else None,
-                error=None if model.is_file() else 'policy.pt is missing',
-            )
+            if meta.get('kind') == REMOTE_POLICY_KIND:
+                endpoint, policy_type, fps, task = _check_remote_meta(meta)
+                row.update(
+                    kind=REMOTE_POLICY_KIND,
+                    spec=f'remote:{path}',
+                    policy_type=policy_type,
+                    fps=fps,
+                    camera_roles=meta.get('camera_roles'),
+                    chunk_size=meta.get('chunk_size'),
+                    checkpoint_sha256=meta.get('checkpoint_sha256'),
+                    endpoint=endpoint,
+                    task=task,
+                    joints=len(meta.get('joints') or []),
+                    size_mb=None,
+                    error=None,
+                )
+            else:
+                model = path / 'policy.pt'
+                row.update(
+                    {
+                        key: meta.get(key)
+                        for key in ('policy_type', 'fps', 'camera_roles', 'chunk_size', 'checkpoint_sha256')
+                    },
+                    task=meta.get('task') or None,
+                    joints=len(meta.get('joints') or []),
+                    size_mb=round(model.stat().st_size / 1e6, 1) if model.is_file() else None,
+                    error=None if model.is_file() else 'policy.pt is missing',
+                )
         except (OSError, ValueError) as exc:
             row['error'] = str(exc)[:200] or type(exc).__name__
         rows.append(row)

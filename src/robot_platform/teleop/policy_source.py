@@ -29,15 +29,29 @@ ROLLING = ('TELEOP',)
 # On the arms a policy session runs a trained checkpoint, or hold_still to try the mode. The harness's other
 # reference policies check the simulation: one drives a gripper down through the table on purpose.
 LIVE_REFERENCE = ('hold_still',)
-CHECKPOINTS = ('checkpoint:', 'lerobot:')
+CHECKPOINTS = ('checkpoint:', 'lerobot:', 'remote:')
+MAX_TASK_LEN = 500
+
+
+def normalize_task(value):
+    """Normalize an optional task instruction string to one bounded line, or '' when omitted."""
+    if value is None:
+        return ''
+    if not isinstance(value, str):
+        raise ValueError('A policy task instruction must be text')
+    cleaned = ' '.join(value.split())
+    if len(cleaned) > MAX_TASK_LEN:
+        raise ValueError(f'A policy task instruction exceeds {MAX_TASK_LEN} characters')
+    return cleaned
 
 
 def validate_request(payload, *, live):
     """Helm's policy request: {'policy': a spec for evaluation.policies.load_policy, 'takeover': true when the
-    operator's leaders stay connected to take over from it (policy corrections, helm.teleop)}."""
+    operator's leaders stay connected to take over from it (policy corrections, helm.teleop), 'task': optional
+    language instruction for multi-task VLAs}."""
     if (
         not isinstance(payload, dict)
-        or set(payload) - {'kind', 'policy', 'takeover'}
+        or set(payload) - {'kind', 'policy', 'takeover', 'task'}
         or payload.get('kind', 'policy') != 'policy'
         or not isinstance(payload.get('policy'), str)
         or type(payload.get('takeover', False)) is not bool
@@ -46,16 +60,24 @@ def validate_request(payload, *, live):
     spec = payload['policy'].strip()
     if not spec or len(spec) > 1000:
         raise ValueError('A policy session names its policy')
+    task = normalize_task(payload.get('task'))
     if live and not (spec in LIVE_REFERENCE or spec.startswith(CHECKPOINTS)):
         raise ValueError(
-            'On the arms a policy session runs a trained checkpoint (checkpoint:<path> or '
-            "lerobot:<path>) or hold_still; the harness's other policies are for the simulation"
+            'On the arms a policy session runs a trained checkpoint (checkpoint:<path>, lerobot:<path> or '
+            "remote:<path>) or hold_still; the harness's other policies are for the simulation"
         )
-    return {'kind': 'policy', 'policy': spec, **({'takeover': True} if payload.get('takeover') else {})}
+    return {
+        'kind': 'policy',
+        'policy': spec,
+        **({'takeover': True} if payload.get('takeover') else {}),
+        **({'task': task} if task else {}),
+    }
 
 
 class PolicySource:
-    def __init__(self, names, *, action_dt, max_age_s=1.0, blend_s=0.2, policy=None, start=None, replan_s=None):
+    def __init__(
+        self, names, *, action_dt, max_age_s=1.0, blend_s=0.2, policy=None, start=None, replan_s=None, task=None
+    ):
         if not names:
             raise ValueError('A policy drives at least one joint')
         for value, label in ((action_dt, 'action_dt'), (max_age_s, 'max_age_s')):
@@ -68,6 +90,7 @@ class PolicySource:
             raise ValueError('replan_s is under max_age_s: an older chunk is not followed')
         self.replan_s = float(replan_s)
         self.names, self.policy = tuple(names), policy
+        self.task = normalize_task(task) or None
         self.start = self._start_pose(start)  # Offered once, until the first rollout.
         self.action_dt, self.max_age_s, self.blend_s = float(action_dt), float(max_age_s), float(blend_s)
         self.chunk = None  # The newest chunk: {'obs_time', 'rows', 'received_at', 'request'}.
@@ -221,10 +244,17 @@ class PolicySource:
             for name, value in zip(self.names, q)
         ]
 
+    def set_task(self, task):
+        """Change the active language task instruction and discard any stale rollout/preview chunks."""
+        self.task = normalize_task(task) or None
+        self.pause()
+        return self.task
+
     def snapshot(self, now=None):
         chunk = self.chunk
         return dict(
             policy=getattr(self.policy, 'name', None) if self.policy is not None else None,
+            **({'task': self.task} if self.task is not None else {}),
             requests=self.requests,
             chunks=self.chunks,
             stale_cycles=self.stale_cycles,

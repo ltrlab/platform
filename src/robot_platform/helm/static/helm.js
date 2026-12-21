@@ -3,7 +3,16 @@ import { LiveCameraView } from './camera_live.js';
 import { PedalControls, presentation, recordingLabel, recordingMode, StateOrder } from './pedals.js';
 import { steadyView } from './steady.js';
 import { LiveReplayCard, ReplayView, replayTelemetry, linkedEpisode } from './replay.js';
-import { driverText, HOLD_STILL, policyLabel, policyNote, policyOptions, policyStats, switchLabel } from './policy.js';
+import {
+  canSwitchPolicyTask,
+  driverText,
+  HOLD_STILL,
+  policyLabel,
+  policyNote,
+  policyOptions,
+  policyStats,
+  switchLabel,
+} from './policy.js';
 import { GRIP_SETTINGS, gripLive, gripSettingText, gripSliderValue, gripView } from './grip.js';
 import { upsView } from './ups.js';
 import { powerView } from './power.js';
@@ -3345,16 +3354,28 @@ async function refreshPolicies(explicit = false) {
   const select = $('t-policy-choice'),
     chosen = select.value;
   select.replaceChildren(
-    ...policyOptions(policyListing).map((option) =>
-      Object.assign(document.createElement('option'), {
+    ...policyOptions(policyListing).map((option) => {
+      const el = Object.assign(document.createElement('option'), {
         value: option.value,
         textContent: option.label,
         disabled: option.disabled,
         title: option.title || '',
-      }),
-    ),
+      });
+      if (option.task) el.dataset.task = option.task;
+      return el;
+    }),
   );
   if ([...select.options].some((option) => option.value === chosen && !option.disabled)) select.value = chosen;
+  syncPolicyTaskPlaceholder();
+}
+
+function syncPolicyTaskPlaceholder() {
+  const select = $('t-policy-choice'),
+    selected = select.selectedOptions?.[0],
+    defaultTask = selected?.dataset?.task || '';
+  $('t-policy-task').placeholder = defaultTask
+    ? `Default task: ${defaultTask}`
+    : "Task instruction (uses the policy's default when blank)";
 }
 
 function renderPolicy(t, policyMode, active) {
@@ -3363,7 +3384,11 @@ function renderPolicy(t, policyMode, active) {
   $('t-policy').hidden = !policyMode;
   if (!policyMode) return;
   const policy = t.policy,
-    label = switchLabel(t.state, policy);
+    label = switchLabel(t.state, policy),
+    rec = t.task?.recording || {},
+    recActive = rec.active === true || ['starting', 'recording', 'stopping', 'finishing'].includes(rec.state),
+    canSwitch =
+      canSwitchPolicyTask(t.state, policy, recActive) && t.phase === 'running' && !t.fault && !t.recording_fault;
   $('t-policy-title').textContent = policy.policy || policyLabel(policy.spec);
   $('t-policy-stats').textContent = policyStats(policy);
   // Policy corrections: who drives, and O as a button (pedal B does it while the arms follow).
@@ -3372,6 +3397,10 @@ function renderPolicy(t, policyMode, active) {
   $('t-policy-switch').hidden = !label;
   $('t-policy-switch').disabled = t.phase !== 'running' || !!t.fault || !!t.recording_fault;
   if (label) $('t-policy-switch').textContent = label;
+  const liveTask = $('t-policy-live-task');
+  liveTask.disabled = !canSwitch;
+  if (document.activeElement !== liveTask) liveTask.value = policy.task || '';
+  $('t-policy-task-apply').disabled = !canSwitch;
   $('t-policy-note').textContent = policyNote(t.state, policy);
   $('t-policy-error').hidden = !policy.error;
   $('t-policy-error').textContent = policy.error || '';
@@ -3382,7 +3411,8 @@ function startPolicy(spec) {
   if (!t || !spec || ['running', 'starting'].includes(t.phase)) return;
   pedalControls.setTest(false);
   const label = policyLabel(spec),
-    policy = { policy: spec, takeover: true }; // Policy corrections: leaders connected.
+    task = ($('t-policy-task').value || '').trim(),
+    policy = { policy: spec, takeover: true, ...(task ? { task } : {}) }; // Policy corrections: leaders connected.
   const choice = t.receiver_choice || { mode: 'virtual' };
   if (choice.mode !== 'live') {
     act('/api/helm/teleop/start', { policy }, `Starting the policy ${label}: no motors move.`);
@@ -3429,7 +3459,22 @@ function startPolicy(spec) {
 }
 $('t-policy-refresh').onclick = () => refreshPolicies(true);
 $('t-policy-switch').onclick = () => sendKey('O');
+$('t-policy-task-apply').onclick = () => {
+  const task = ($('t-policy-live-task').value || '').trim();
+  if (!task) {
+    say('Enter a non-empty task instruction first.', 'bad');
+    return;
+  }
+  act('/api/helm/teleop/policy_task', { task }, `Switched policy task to: ${task}`);
+};
+$('t-policy-live-task').addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' && !$('t-policy-task-apply').disabled) {
+    event.preventDefault();
+    $('t-policy-task-apply').click();
+  }
+});
 $('t-policy-choice').onchange = () => {
+  syncPolicyTaskPlaceholder();
   if (last) renderTeleop(last.teleop);
 }; // Start session needs a choice.
 for (const button of document.querySelectorAll('#t-mode button')) {

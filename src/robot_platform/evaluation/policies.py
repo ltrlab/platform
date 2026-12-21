@@ -378,16 +378,32 @@ REFERENCE = {
 
 def load_policy(spec):
     """A reference policy by name, 'checkpoint:<path>' (a MinervaPolicy .pt), 'lerobot:<dir>' (a LeRobot policy
-    exported by data.lerobot_policy: plain torch, no LeRobot), 'rl:<dir>' (what RL learned, told where the cube is:
-    rl.policy), or 'package.module:factory'."""
+    exported by data.lerobot_policy: plain torch, no LeRobot), 'remote:<dir>' (a LAN policy server described by
+    data.remote_policy), 'rl:<dir>' (what RL learned, told where the cube is: rl.policy), or
+    'package.module:factory'."""
     if spec in REFERENCE:
         return REFERENCE[spec]()
     if spec.startswith('checkpoint:'):
         return MinervaCheckpointPolicy(spec.partition(':')[2])
+    if spec.startswith('remote:'):
+        from robot_platform.data.remote_policy import RemotePolicy
+
+        return RemotePolicy(Path(spec.partition(':')[2]).expanduser())
     if spec.startswith('lerobot:'):
+        directory = Path(spec.partition(':')[2]).expanduser()
+        meta_file = directory / 'minerva_policy.json'
+        if meta_file.is_file():
+            try:
+                kind = json.loads(meta_file.read_text(encoding='utf-8')).get('kind')
+            except (OSError, ValueError):
+                kind = None
+            if kind == 'minerva_remote_policy':
+                from robot_platform.data.remote_policy import RemotePolicy
+
+                return RemotePolicy(directory)
         from robot_platform.data.lerobot_policy import ExportedPolicy
 
-        return ExportedPolicy(Path(spec.partition(':')[2]).expanduser())
+        return ExportedPolicy(directory)
     if spec.startswith('rl:'):
         from robot_platform.rl.policy import RlPolicy
 
@@ -395,6 +411,7 @@ def load_policy(spec):
     module, sep, attribute = spec.partition(':')
     if not sep:
         raise ValueError(
-            f"policy is one of {sorted(REFERENCE)}, 'checkpoint:<path>', 'lerobot:<dir>', 'rl:<dir>', or 'module:factory'"
+            f"policy is one of {sorted(REFERENCE)}, 'checkpoint:<path>', 'lerobot:<dir>', 'remote:<dir>', "
+            "'rl:<dir>', or 'module:factory'"
         )
     return getattr(importlib.import_module(module), attribute)()

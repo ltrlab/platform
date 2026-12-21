@@ -404,6 +404,7 @@ def create_app(
                 '/api/helm/teleop/tuning/restore',
                 '/api/helm/task',
                 '/api/helm/task/name',
+                '/api/helm/teleop/policy_task',
                 '/api/helm/teleop/grip_feedback',
                 '/api/helm/teleop/steady',
                 '/api/helm/teleop/replay',
@@ -1199,6 +1200,14 @@ def create_app(
         await off_loop(lambda: teleop.pedal(payload))
         return state_response()
 
+    async def teleop_policy_task(request):
+        payload = await body(request)
+        need_teleop()
+        if set(payload) != {'task'}:
+            raise ValueError('Expected task')
+        await off_loop(lambda: teleop.set_policy_task(payload['task']))
+        return state_response()
+
     async def teleop_grip_feedback(request):
         payload = await body(request)
         need_teleop()
@@ -1925,6 +1934,7 @@ def create_app(
     app.router.add_post('/api/helm/teleop/stop', teleop_stop)
     app.router.add_post('/api/helm/teleop/key', teleop_key)
     app.router.add_post('/api/helm/teleop/pedal', teleop_pedal)
+    app.router.add_post('/api/helm/teleop/policy_task', teleop_policy_task)
     app.router.add_post('/api/helm/teleop/grip_feedback', teleop_grip_feedback)
     app.router.add_post('/api/helm/teleop/steady', teleop_steady)
     app.router.add_post('/api/helm/teleop/replay', teleop_replay)

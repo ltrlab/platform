@@ -235,7 +235,7 @@ def test_a_live_policy_session_runs_only_a_trained_checkpoint_or_hold_still(tmp_
 
 class FakeTeleop:
     def __init__(self):
-        self.active, self.starts = False, []
+        self.active, self.starts, self.tasks = False, [], []
 
     def start(self, **options):
         self.starts.append(options)
@@ -243,6 +243,10 @@ class FakeTeleop:
 
     def stop(self):
         self.active = False
+
+    def set_policy_task(self, task):
+        self.tasks.append(task)
+        return {'task': task}
 
     def snapshot(self):
         return {'phase': 'running' if self.active else 'stopped'}
@@ -275,8 +279,45 @@ def test_the_route_starts_a_policy_session(tmp_path):
             )
             assert started.status == 200
             assert teleop.starts == [{'confirm': True, 'policy': {'policy': 'hold_still'}}]
+            switched = await client.post(
+                '/api/helm/teleop/policy_task',
+                headers=headers,
+                json={'task': 'Pick up the cube with the right hand.'},
+            )
+            assert switched.status == 200 and teleop.tasks == ['Pick up the cube with the right hand.']
 
     try:
         asyncio.run(run())
     finally:
         helm.close()
+
+
+def test_switching_a_running_policys_task_requires_hold_and_updates_recorded_rollout_task():
+    from robot_platform.helm.teleop import TeleopCore
+    from robot_platform.teleop.policy_source import PolicySource
+
+    worker_tasks, recorded = [], []
+    core = TeleopCore.__new__(TeleopCore)
+    core.source_spec = {'kind': 'policy', 'policy': 'remote:/tmp/smolvla', 'takeover': True, 'task': 'Task A'}
+    core.source = PolicySource(('left_arm_j1',), action_dt=1 / 15, task='Task A')
+    core.policy_worker = SimpleNamespace(set_task=worker_tasks.append)
+    core.session = SimpleNamespace(lifecycle=SimpleNamespace(state='TELEOP'))
+    core.driver = 'policy'
+    core.fault = core.recording_fault = core.live_arm = core._events = None
+    core.pedals = SimpleNamespace(capture_command=lambda *a: None)
+    core.task_instruction = ''
+    core._policy_task = 'Task A'
+    core.task_capture = SimpleNamespace(
+        labels=True,
+        snapshot=lambda: {'recording': {'active': False, 'state': 'idle'}},
+        command=lambda action, payload=None: recorded.append((action, payload)) or {'id': 1},
+    )
+    # Refused while the policy actively moves the arms in TELEOP.
+    with pytest.raises(ValueError, match='Hold'):
+        core.set_policy_task('Task B')
+    # Allowed once holding: updates worker, pauses source to compute a new preview, and tags subsequent recordings.
+    core.session.lifecycle.state = 'HOLD'
+    assert core.set_policy_task('  Task   B ') == {'task': 'Task B'}
+    assert worker_tasks == ['Task B'] and core.source.task == 'Task B'
+    core.task_action('start_record')
+    assert recorded == [('start_record', {'language_instruction': 'Task B'})]

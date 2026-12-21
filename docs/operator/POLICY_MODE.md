@@ -1,8 +1,8 @@
 # Policy mode
 
-A policy fine-tuned on Minerva's demonstrations (ACT first, then pi0/pi0.5) drives the arms from Helm. The operator keeps every
-control they have in teleop. It shares its source interface with [Replay on the arms](LIVE_REPLAY.md). Safety:
-[Safety](SAFETY.md).
+A policy fine-tuned on Minerva's demonstrations (local ACT TorchScript exports, or language-conditioned VLAs such as
+SmolVLA and Isaac GR00T served over LAN) drives the arms from Helm. The operator keeps every control they have in
+teleop. It shares its source interface with [Replay on the arms](LIVE_REPLAY.md). Safety: [Safety](SAFETY.md).
 
 **Status.** Built and tested offline (a scripted policy against the real Rust receiver, guarded and direct profiles) and
 rehearsed in `helm --sim` with `hold_still`. An ACT policy exported for the Jetson loads and runs there (about 37 ms a chunk at
@@ -13,13 +13,16 @@ export (`--joints left,right`, [training](../data/TRAINING.md)) can.
 
 ## Using it
 
-Teleop > **Mode: Policy**. Choose a policy in the **POLICY MODE** card (`hold_still`, and the policies exported to
-`~/minerva/policies/`; **Refresh** reads them again) and press Start. It starts a teleop session with the leaders connected and the
-live confirmation. **Enable (E)** shows the policy's first action as a preview, unmoving; **Engage (T)** aligns to it at the
-alignment speed; the policy then drives. A card shows the chunks, their age, inference time, stale cycles and errors. Task
-workflow, force feedback and Set zero are hidden or off. On the arms a policy session runs only a trained checkpoint
-(`checkpoint:`, `lerobot:`) or `hold_still`; the evaluator's other reference policies are simulation checks (`penetrating` drives
-a gripper through the table on purpose).
+Teleop > **Mode: Policy**. Choose a policy in the **POLICY MODE** card (`hold_still`, and the local or remote LAN
+policies in `~/minerva/policies/`; **Refresh** reads them again), optionally enter or override the language task
+instruction (defaults to the policy's `task` in `minerva_policy.json`), and press Start. It starts a teleop session
+with the leaders connected and the live confirmation. **Enable (E)** shows the policy's first action as a preview,
+unmoving; **Engage (T)** aligns to it at the alignment speed; the policy then drives. While holding (**Hold (T)**),
+idle or disabled (and while no episode is recording), edit the task instruction and press **Set task** to switch a
+multi-task VLA to another task and compute a fresh preview before engaging again. A card shows the chunks, their age,
+inference time, stale cycles and errors. Task workflow, force feedback and Set zero are hidden or off. On the arms a
+policy session runs only a trained checkpoint (`checkpoint:`, `lerobot:`, `remote:`) or `hold_still`; the evaluator's
+other reference policies are simulation checks (`penetrating` drives a gripper through the table on purpose).
 
 **Corrections.** Take over with pedal **B** (or **O**, or the card's **Take over (O)**): the arms hold where they are; line the
 leaders up with them and Resume (B or T) aligns the arms to the leaders at the alignment speed. B again hands back the same way:
@@ -69,10 +72,13 @@ robot the operator raises the arms with the leaders and hands over ([LIVE_POLICY
 - **Cameras:** the worker subscribes to the capture profile's loopback endpoints and decodes through the task capture's
   `CameraCache`, taking the newest coherent set within the recording's age and skew bounds, stored at the recorded size
   (320 x 240). Without a fresh set the observation fails and the arms hold.
-- **Export** (on the training server, with the pinned LeRobot): the network with LeRobot's normalization traced into one
-  TorchScript file plus `minerva_policy.json` (joints, fps, cameras, image shape). The trace differs from LeRobot by 0.15 mrad
-  (bound 1 mrad). The robot runs it with plain torch (no LeRobot on the robot, which would upgrade the numpy its own code
-  runs on). `ExportedPolicy` warms up three calls before it reports ready. See [Training](../data/TRAINING.md).
+- **Export and LAN serving:** ACT exports (on the training server, with the pinned LeRobot) trace LeRobot's
+  normalization and network into one TorchScript file plus `minerva_policy.json` (joints, fps, cameras, image shape),
+  differing from LeRobot by 0.15 mrad (bound 1 mrad) and running on the Jetson with plain torch. Larger VLAs (SmolVLA,
+  Isaac GR00T) run on a LAN GPU host through `python -m robot_platform.data.remote_policy serve`, with a
+  `minerva_policy.json` (`kind: "minerva_remote_policy"`) in `~/minerva/policies/<name>` pointing to
+  `tcp://<server-address>:<port>` (timeout 800 ms, below the 1 s chunk freshness bound). Both warm up before reporting
+  ready. See [Training](../data/TRAINING.md).
 - **Safety:** every target goes through the lifecycle (alignment speed, speed caps, settle), the receiver's limits, H and X, the
   pedals and the foot switch, as a leader target does. A policy session records with `policy` authority, never `human`.
 

@@ -3,31 +3,51 @@
 
 export const HOLD_STILL = 'hold_still';
 
-// The select's choices from /api/helm/policies: hold_still first, then each exported policy (newest first).
+// The select's choices from /api/helm/policies: hold_still first, then each exported or remote LAN policy (newest first).
 export function policyOptions(listing) {
   const options = [
-    { value: HOLD_STILL, label: 'hold_still · holds the reference pose (try policy mode)', disabled: false },
+    { value: HOLD_STILL, label: 'hold_still · holds the reference pose (try policy mode)', disabled: false, task: '' },
   ];
   for (const row of listing?.policies || []) {
+    const remote = row.kind === 'minerva_remote_policy' || String(row.spec || '').startsWith('remote:');
     const cameras = Array.isArray(row.camera_roles) ? `${row.camera_roles.length} cameras` : 'cameras unknown';
+    const value = row.spec || `${remote ? 'remote' : 'lerobot'}:${row.path}`;
+    const title = row.error || (row.endpoint ? `${row.endpoint}${row.task ? ` · ${row.task}` : ''}` : row.path);
     options.push({
-      value: `lerobot:${row.path}`,
+      value,
       disabled: !!row.error,
-      title: row.error || row.path,
+      title,
+      task: row.task || '',
       label:
         `${row.name} · ${row.policy_type || 'policy'} ${row.fps ? `${row.fps} fps` : ''} · ${cameras}` +
+        (remote ? ' · remote' : '') +
         (row.error ? ` · ${row.error}` : ''),
     });
   }
   return options;
 }
 
-// A spec's short name: hold_still, or the exported policy's directory.
+// A spec's short name: hold_still, or the policy's directory.
 export function policyLabel(spec) {
   if (!spec) return '—';
   if (spec === HOLD_STILL) return HOLD_STILL;
-  const path = spec.startsWith('lerobot:') ? spec.slice('lerobot:'.length) : spec;
+  let path = spec;
+  for (const prefix of ['lerobot:', 'remote:', 'checkpoint:']) {
+    if (path.startsWith(prefix)) {
+      path = path.slice(prefix.length);
+      break;
+    }
+  }
   return path.split(/[\\/]/).filter(Boolean).pop() || spec;
+}
+
+// Whether a running policy session may switch its language task instruction now (never while the policy moves the arms
+// or while an episode is recording).
+export function canSwitchPolicyTask(state, policy, recordingActive = false) {
+  if (!policy || policy.loading || recordingActive) return false;
+  if (policy.takeover && policy.driver === 'leaders')
+    return ['DISABLED', 'IDLE', 'HOLD', 'ENGAGING', 'TELEOP'].includes(state);
+  return ['DISABLED', 'IDLE', 'HOLD'].includes(state);
 }
 
 // The card's numbers: chunks answered, the newest one's age and the inference time.

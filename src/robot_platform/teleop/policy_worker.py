@@ -50,11 +50,14 @@ def serve(conn, policy, names, context=None, cameras=None):
     from robot_platform.control.scheduling import prefer_background
 
     prefer_background()
+    loaded_policy = None
+    camera = None
     try:
         if isinstance(policy, str):
             from robot_platform.evaluation.policies import load_policy
 
             policy = load_policy(policy)
+        loaded_policy = policy
         if hasattr(policy, 'reset'):
             policy.reset(_context(dict(context or {}, joint_names=tuple(names))))
         roles = tuple(getattr(policy, 'camera_roles', None) or ())
@@ -69,9 +72,17 @@ def serve(conn, policy, names, context=None, cameras=None):
         if not math.isfinite(action_dt) or action_dt <= 0:
             raise ValueError('The policy does not say how far apart its chunk rows are (action_dt)')
     except Exception as exc:  # noqa: BLE001 - the loop reports why the policy could not start.
+        if camera is not None:
+            camera.close()
+        if loaded_policy is not None and hasattr(loaded_policy, 'close'):
+            try:
+                loaded_policy.close()
+            except Exception:
+                pass
         conn.send({'error': f'{type(exc).__name__}: {exc}'})
         return
     name = getattr(policy, 'name', None) or type(policy).__name__
+    active_task = (context or {}).get('task') or getattr(policy, 'task', None)
     conn.send(
         {
             'hello': 1,
@@ -80,6 +91,7 @@ def serve(conn, policy, names, context=None, cameras=None):
             'camera_roles': list(roles),
             'start_pose': start,
             'replan_s': getattr(policy, 'replan_s', None),
+            'task': active_task,
             'describe': policy.describe() if hasattr(policy, 'describe') else None,
         }
     )
@@ -91,10 +103,19 @@ def serve(conn, policy, names, context=None, cameras=None):
                 return
             if message[0] == 'close':
                 return
+            if message[0] == 'task':
+                _, new_task = message
+                if hasattr(policy, 'set_task'):
+                    active_task = policy.set_task(new_task)
+                else:
+                    active_task = new_task
+                continue
             _, request, obs_time, state = message
             started = time.perf_counter()
             try:
                 observation = dict(state, t=obs_time, joint_names=tuple(names))
+                if active_task and 'task' not in observation:
+                    observation['task'] = active_task
                 if camera is not None:
                     observation['images'], observation['image_ages_s'] = camera.latest()
                 chunk = np.asarray(policy(observation), dtype=np.float64)
@@ -104,6 +125,11 @@ def serve(conn, policy, names, context=None, cameras=None):
     finally:
         if camera is not None:
             camera.close()
+        if hasattr(policy, 'close'):
+            try:
+                policy.close()
+            except Exception:
+                pass
 
 
 class CaptureCameras:
@@ -324,6 +350,10 @@ class PolicyWorker:
 
     def ask(self, request, obs_time, state):
         self._conn.send(('observe', request, obs_time, state))
+
+    def set_task(self, task):
+        """Update the worker's active language task instruction between rollouts."""
+        self._conn.send(('task', task))
 
     def poll(self):
         """The answers that have arrived, without waiting."""

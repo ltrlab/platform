@@ -153,6 +153,7 @@ CORE = [
     'tests/contract/test_policy_mode.py',
     'tests/contract/test_policy_takeover.py',
     'tests/unit/test_lerobot_policy.py',
+    'tests/unit/test_remote_policy.py',
     'tests/unit/test_training_pc.py',
     'tests/unit/test_training_pipeline.py',
     'tests/unit/test_training_report_server.py',

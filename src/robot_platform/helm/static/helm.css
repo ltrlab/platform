@@ -3723,3 +3723,7 @@ body:is(
   font-size: 1.4rem;
   letter-spacing: 0.08em;
 }
+.task-input {
+  flex: 1 1 240px;
+  min-width: 180px;
+}

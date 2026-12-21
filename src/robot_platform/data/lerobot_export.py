@@ -47,6 +47,7 @@ from pathlib import Path
 import sys
 
 TASK = 'Pick up the cube with the left hand, hand it to the right hand, and put it in the box.'
+MAX_TASK_LEN = 500
 FORMATS = (8, 9)
 # Format 9's extra observations: (LeRobot feature, episode dataset, validity mask, width, names or None for the joints).
 EXTRAS = (
@@ -75,6 +76,67 @@ def _text(value):
     if isinstance(value, bytes):
         return value.decode(errors='replace')
     return value.item() if hasattr(value, 'item') else value
+
+
+def clean_task(value):
+    """Normalize a language task instruction to one bounded line of text, or '' when empty."""
+    if value is None:
+        return ''
+    if not isinstance(value, str):
+        raise ExportError('task instruction must be text')
+    cleaned = ' '.join(value.split())
+    if len(cleaned) > MAX_TASK_LEN:
+        raise ExportError(f'task instruction exceeds {MAX_TASK_LEN} characters')
+    return cleaned
+
+
+def joint_modality_group(name):
+    """Semantic modality group of one robot joint name, for Isaac GR00T's modality.json."""
+    for prefix, group in (
+        ('left_arm', 'left_arm'),
+        ('left_gripper', 'left_gripper'),
+        ('right_arm', 'right_arm'),
+        ('right_gripper', 'right_gripper'),
+        ('head_', 'head'),
+        ('neck_', 'head'),
+        ('lift', 'lift'),
+        ('torso_', 'lift'),
+        ('waist_', 'waist'),
+        ('base_', 'base'),
+        ('wheel_', 'base'),
+    ):
+        if name == prefix or name.startswith(prefix):
+            return group
+    return name
+
+
+def modality_slices(joints):
+    """Contiguous (group, start, end) slices partitioning `joints` for modality.json and GR00T client/server mapping."""
+    joints = tuple(joints)
+    if not joints:
+        raise ExportError('modality requires at least one joint')
+    runs = []
+    for index, joint in enumerate(joints):
+        group = joint_modality_group(joint)
+        if runs and runs[-1][0] == group:
+            runs[-1] = (group, runs[-1][1], index + 1)
+        else:
+            runs.append((group, index, index + 1))
+    groups = [group for group, _start, _end in runs]
+    if len(set(groups)) != len(groups):
+        return tuple((joint, index, index + 1) for index, joint in enumerate(joints))
+    return tuple(runs)
+
+
+def modality(joints, roles):
+    """Isaac GR00T `meta/modality.json` mapping flat LeRobot v2.1 state/action arrays, camera videos and task text."""
+    slices = modality_slices(joints)
+    return {
+        'state': {group: {'start': start, 'end': end} for group, start, end in slices},
+        'action': {group: {'start': start, 'end': end, 'absolute': True} for group, start, end in slices},
+        'video': {role: {'original_key': f'observation.images.{role}'} for role in roles},
+        'annotation': {'human.action.task_description': {'original_key': 'task_index'}},
+    }
 
 
 def resolve_joints(spec, robot='minerva'):
@@ -457,19 +519,48 @@ def encode_video(images, path, fps):
             output.mux(packet)
 
 
-def episode_task(planned, task):
+def episode_task(planned, task=TASK, *, override_task=False, require_recorded_task=False):
     """The task a planned episode's frames are labelled with: the one recorded with it (the operator's words in Helm,
     or the generator's), else `task`, for a recording that named none."""
-    return planned.get('language_instruction') or task
+    name = planned['path'].name if 'path' in planned else 'episode'
+    recorded = clean_task(planned.get('language_instruction', ''))
+    default = clean_task(task)
+    if override_task and require_recorded_task:
+        raise ExportError('--override-task and --require-recorded-task cannot be used together')
+    if override_task:
+        if not default:
+            raise ExportError('--override-task requires a non-empty --task')
+        return default
+    if require_recorded_task and not recorded:
+        raise ExportError(f'{name}: recorded no language_instruction')
+    chosen = recorded or default
+    if not chosen:
+        raise ExportError(f'{name}: recorded no language_instruction and --task is empty')
+    return chosen
 
 
-def write(plans, out, repo_id, fps, task, *, create=None, held_out=()):
-    """Write the planned episodes as one LeRobot dataset under `out`, with the provenance sidecar: a LeRobot episode
-    for each stretch (a teleop episode has one; a policy session's has one per stretch the policy or a correction
-    drove), its provenance saying which recorded rows it came from and who drove them. Each is labelled with its own
-    recorded task (episode_task); `task` labels those recorded without one."""
+def write(
+    plans,
+    out,
+    repo_id,
+    fps,
+    task=TASK,
+    *,
+    create=None,
+    held_out=(),
+    override_task=False,
+    require_recorded_task=False,
+):
+    """Write the planned episodes as one LeRobot dataset under `out`, with the provenance and modality sidecars: a
+    LeRobot episode for each stretch (a teleop episode has one; a policy session's has one per stretch the policy or a
+    correction drove), its provenance saying which recorded rows it came from and who drove them. Each is labelled with
+    its own recorded task (episode_task); `task` labels those recorded without one."""
     if not plans:
         raise ExportError('nothing to export: no episode is kept for training')
+    resolved_tasks = [
+        episode_task(planned, task, override_task=override_task, require_recorded_task=require_recorded_task)
+        for planned in plans
+    ]
     if create is None:
         create = in_memory().create
     out = Path(out)
@@ -483,11 +574,11 @@ def write(plans, out, repo_id, fps, task, *, create=None, held_out=()):
         use_videos=True,
     )
     provenance = []
-    for number, planned in enumerate(plans, start=1):
+    for number, (planned, ep_task) in enumerate(zip(plans, resolved_tasks), start=1):
         digest = _sha256(planned['path'])
         for stretch in planned['stretches']:
             rows = stretch['rows']
-            for frame in frames(planned, episode_task(planned, task), rows):
+            for frame in frames(planned, ep_task, rows):
                 dataset.add_frame(frame)
             dataset.save_episode()
             provenance.append(
@@ -499,7 +590,7 @@ def write(plans, out, repo_id, fps, task, *, create=None, held_out=()):
                     collected_at=planned['collected_at'],
                     data_source=planned['data_source'],
                     review=planned['review'],
-                    task=episode_task(planned, task),
+                    task=ep_task,
                     source_span=[int(stretch['first']), int(stretch['last'])],
                     source_rows=int(stretch['last'] - stretch['first'] + 1),
                     frames=len(rows),
@@ -511,12 +602,16 @@ def write(plans, out, repo_id, fps, task, *, create=None, held_out=()):
         print(f'wrote demonstration {number} of {len(plans)}', flush=True)
     meta = out / 'meta'
     meta.mkdir(parents=True, exist_ok=True)
+    (meta / 'modality.json').write_text(
+        json.dumps(modality(first['joints'], first['roles']), indent=2) + '\n',
+        encoding='utf-8',
+    )
     (meta / 'minerva_provenance.json').write_text(
         json.dumps(
             dict(
                 fps=fps,
                 task=task,  # For the recordings that named no task of their own.
-                tasks=sorted({episode_task(planned, task) for planned in plans}),
+                tasks=sorted(set(resolved_tasks)),
                 format=f'minerva task capture {first["version"]} -> LeRobot v2.1',
                 state='qpos',
                 action='actions',
@@ -560,6 +655,16 @@ def main(argv=None):
         '--task',
         default=TASK,
         help='the task for recordings that named none (each recording that named one is labelled with its own)',
+    )
+    parser.add_argument(
+        '--override-task',
+        action='store_true',
+        help='write --task for every episode, replacing each recording language_instruction',
+    )
+    parser.add_argument(
+        '--require-recorded-task',
+        action='store_true',
+        help='refuse any episode that recorded an empty language_instruction',
     )
     parser.add_argument(
         '--joints',
@@ -620,9 +725,18 @@ def main(argv=None):
                 f'({len(rows) / args.fps:.1f} s, {len(rows) - len(set(rows.tolist()))} repeated{trimmed})'
             )
     tasks = {}
-    for planned in plans:
-        named = episode_task(planned, args.task)
-        tasks[named] = tasks.get(named, 0) + 1
+    try:
+        for planned in plans:
+            named = episode_task(
+                planned,
+                args.task,
+                override_task=args.override_task,
+                require_recorded_task=args.require_recorded_task,
+            )
+            tasks[named] = tasks.get(named, 0) + 1
+    except ExportError as exc:
+        print(exc, file=sys.stderr)
+        return 1
     for named, count in sorted(tasks.items()):
         own = '' if any(planned.get('language_instruction') == named for planned in plans) else ' (--task)'
         print(f'task{own}: "{named}", {count} recording{"" if count == 1 else "s"}')
@@ -635,7 +749,16 @@ def main(argv=None):
     if Path(args.out).exists():
         parser.error(f'{args.out} exists: LeRobot creates the dataset directory itself')
     try:
-        write(plans, args.out, args.repo_id, args.fps, args.task, held_out=held_out)
+        write(
+            plans,
+            args.out,
+            args.repo_id,
+            args.fps,
+            args.task,
+            held_out=held_out,
+            override_task=args.override_task,
+            require_recorded_task=args.require_recorded_task,
+        )
     except ExportError as exc:
         print(exc, file=sys.stderr)
         return 1
