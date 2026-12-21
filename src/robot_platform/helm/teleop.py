@@ -232,6 +232,12 @@ RECORDING_FLUSH_S = 1.0
 # three receiver exchanges leave none, and Helm must still tell a quiet loop from a lost one (the pedals lock at
 # 750 ms). Status is computed every cycle anyway; sending it costs no control time.
 STATUS_HEARTBEAT_S = 0.25
+# A full view's cost goes out of the loop's budget once a cycle has room for the dearest one this long (run_loop's
+# publish_in_budget). Kept for good, one slow view (a page fault, a busy moment) left no cycle room enough again: in a
+# replay soak on 2026-12-21 no full view went for 5 minutes and Helm's joints and 3D view stood still. Forgotten after
+# this long, a view that is dear every time costs one late cycle start in that time, about its overrun.
+VIEW_COST_MEMORY_S = 30.0
+VIEW_COST_S = 0.003  # What a full view is assumed to cost before one has been timed.
 # The 3D views' pose (Helm's guide: the arms and the neck) alone, this often, in any cycle with POSE_COST_S left: a
 # full view, the only one that carried it, took ~3 ms of the arms' 10 ms cycle and, beside a live head's thread,
 # found room 30 times in 12 minutes of TELEOP (2026-10-31): Helm's 3D view and the headset's model stood still.
@@ -3166,7 +3172,7 @@ def run_loop(commands, views, core, *, silence_s=None):
     outbox = {'view': None, 'pose': None, 'replies': [], 'closing': False}
     cached_view = None
     published_status = None
-    view_cost_s = 0.003
+    view_costs = deque()  # (when, cost) of the full views timed in the last VIEW_COST_MEMORY_S.
     next_view_at = None
     sent_at = None  # When the last view of either kind was queued.
     pose_at = None  # When the 3D views' pose last went, with a full view or alone.
@@ -3242,15 +3248,20 @@ def run_loop(commands, views, core, *, silence_s=None):
         published_status = status_key(status)
         queue_view(view, None)
 
+    def view_cost(now):
+        while view_costs and view_costs[0][0] < now - VIEW_COST_MEMORY_S:
+            view_costs.popleft()
+        return max((cost for _, cost in view_costs), default=VIEW_COST_S)
+
     def publish_in_budget(deadline, changed):
-        nonlocal next_view_at, view_cost_s
+        nonlocal next_view_at
         now = clock()
-        if (changed or now >= next_view_at) and deadline - now >= view_cost_s + 0.0005:
+        if (changed or now >= next_view_at) and deadline - now >= view_cost(now) + 0.0005:
             publish()
             completed = clock()
-            # An unforeseen spike remains in full-loop deadline accounting and
-            # raises future admission cost. No command/recorder work is skipped.
-            view_cost_s = max(view_cost_s, completed - now)
+            # An unforeseen spike remains in full-loop deadline accounting and raises the admission cost for
+            # VIEW_COST_MEMORY_S, never for good. No command/recorder work is skipped.
+            view_costs.append((completed, max(VIEW_COST_S, completed - now)))
             next_view_at = completed + 0.1
 
     def reply(request, error, result=None):
