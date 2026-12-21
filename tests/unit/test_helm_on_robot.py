@@ -375,6 +375,41 @@ def test_operator_files_start_from_the_release_and_a_release_change_wins_without
     assert found['minerva-production-01-arms-reference.json'] == (PROFILE.parent / reference).resolve()
 
 
+def test_a_release_that_changes_only_line_endings_leaves_the_operators_saves(tmp_path):
+    # 2026-12-21: a release built from an LF checkout, after ones from a CRLF checkout, took the place of the joint
+    # limits saved on Minerva. Text is compared whatever its line endings, and an older record of either form matches.
+    import hashlib
+    import json
+
+    from robot_platform.helm.operator_files import REGISTRY, prepare
+
+    release, mine = tmp_path / 'release', tmp_path / 'operator'
+    release.mkdir()
+    files = {name: release / name for name in ('limits.json', 'servo.json')}
+    files['limits.json'].write_bytes(b'{\r\n "limits": 1\r\n}\r\n')
+    files['servo.json'].write_bytes(b'{\r\n "servo": 1\r\n}\r\n')
+    assert prepare(files, mine) == []
+    (mine / 'limits.json').write_bytes(b'{\n "limits": "re-swept on Minerva"\n}\n')  # The operator's save.
+    # An earlier Helm recorded the CRLF bytes' digest; the next release is the same text in LF.
+    registry = {name: {'release_sha256': hashlib.sha256(path.read_bytes()).hexdigest()} for name, path in files.items()}
+    (mine / REGISTRY).write_text(json.dumps(registry))
+    for path in files.values():
+        path.write_bytes(path.read_bytes().replace(b'\r\n', b'\n'))
+    assert prepare(files, mine) == []
+    assert (mine / 'limits.json').read_bytes() == b'{\n "limits": "re-swept on Minerva"\n}\n'
+    assert not (mine / 'replaced').exists()
+    assert (mine / 'servo.json').read_bytes() == b'{\r\n "servo": 1\r\n}\r\n'  # Never saved over: left as it is.
+    recorded = json.loads((mine / REGISTRY).read_text())
+    assert recorded['limits.json']['release_sha256'] == hashlib.sha256(files['limits.json'].read_bytes()).hexdigest()
+    # And back to CRLF: still the same copy. A real change still replaces, keeping the save aside.
+    files['limits.json'].write_bytes(files['limits.json'].read_bytes().replace(b'\n', b'\r\n'))
+    assert prepare(files, mine) == []
+    files['limits.json'].write_bytes(b'{\n "limits": 2\n}\n')
+    notices = prepare(files, mine, clock=lambda: 0.0)
+    assert [notice['kind'] for notice in notices] == ['replaced']
+    assert Path(notices[0]['kept']).read_bytes() == b'{\n "limits": "re-swept on Minerva"\n}\n'
+
+
 def test_helm_reads_and_saves_the_operator_files_in_their_folder(tmp_path):
     from robot_platform.control.servo_calibration import servo_path
     from robot_platform.helm.leaders import LeaderWorkspace
