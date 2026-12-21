@@ -116,7 +116,10 @@ a motor's identity differs or CAN cleanup was not confirmed.
 The loop must send a command every 10 ms. A stall of tens of milliseconds expires the command and the receiver stops the arm;
 Helm holds it there and T follows again. Known causes in the record: the kernel's disk write-back running on the control
 CPUs while an episode is written (2026-12-18; `ops.cpu_partition install` keeps it off them, see
-[CPU split](../architecture/JETSON_CPU_SPLIT.md#kernel-work-off-the-control-cpus)), a camera dropping off USB (a hotplug
+[CPU split](../architecture/JETSON_CPU_SPLIT.md#kernel-work-off-the-control-cpus)), the USB host's deferred work waiting
+on CPU 0 so that no drive's reply arrives for 30 ms on either bus (2026-12-21: the receiver reports `feedback_stale` for
+a left joint after `command_expired`; the same install runs it real-time, see
+[the USB host's deferred work](../architecture/JETSON_CPU_SPLIT.md#the-usb-hosts-deferred-work)), a camera dropping off USB (a hotplug
 burst on every CPU), a login or logout on the Jetson during teleop (Helm's own helpers avoid it; so must any work over SSH,
 including copying files off it), heavy work on the control CPUs (4-5), deep CPU idle states (c7, switched off by the
 CPU-partition unit), a loose camera cable. Check `journalctl -k` for `usb ... disconnect`, the camera services, and that

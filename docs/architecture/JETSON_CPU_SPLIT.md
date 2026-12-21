@@ -164,6 +164,23 @@ a CPU to the background CPUs, and runs the NVMe interrupt threads at SCHED_FIFO 
 I/O started on a control CPU anyway waits for them rather than stopping them. Install checks both took; `status` reports
 them under `kernel`; `remove` stops the unit, which puts both back.
 
+### The USB host's deferred work
+
+On 2026-12-21, in a replay soak, the receiver tripped twice in three minutes because no drive's reply had reached it for
+30-31 ms, on both buses at once, although it sent to every drive on every 2.5 ms tick: first a held pause (the loop's
+call waited 32 ms for its reply), then `command_expired` and `feedback_stale`, which cut the arms' torque. Both CAN
+adapters and all the cameras sit behind one USB controller (`xhci-hcd:usb1`) whose interrupt lands on CPU 0, and the kernel
+(5.15, `PREEMPT`) finishes their transfers in softirq work there: about 260 million high-priority USB completions on CPU
+0 since boot and a few million on the other CPUs. When that work falls behind, `ksoftirqd/0` does it, at normal
+priority, below the NVMe interrupt threads (SCHED_FIFO 25) and beside the cameras, Helm and a replay's episode reads.
+Since boot it had run 127 s and waited 532 s to run.
+
+The kernel-work unit therefore also runs the background CPUs' `ksoftirqd` threads SCHED_FIFO 26
+(`KERNEL_SOFTIRQ_PRIORITY`): above the NVMe threads and every normal process on CPUs 0-2, below the loop (30) and the
+receiver (40), which keep CPUs 4-5. The head's CPU and the control CPUs keep theirs as the kernel runs them. Install
+checks it took and `status` reports them under `kernel.softirq_threads`; `restore` puts them back to normal priority.
+Installing again over an earlier split updates the unit (one sudo run, no session running).
+
 ## Install, check, undo
 
 ```bash

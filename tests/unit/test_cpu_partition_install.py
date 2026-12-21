@@ -2,7 +2,9 @@
 loop reads appears, and the file goes first when the split is removed. The split keeps CPU 3 for the head's
 receiver; the real-time limit an earlier install gave the robot user's service manager goes, with no restart. The
 kernel's own work (unbound workqueues, kernel threads) keeps to the background CPUs and the NVMe interrupt threads
-run below the loop, from a unit of root's that applies it at every boot and puts it back when removed."""
+run below the loop, from a unit of root's that applies it at every boot and puts it back when removed. The background
+CPUs' ksoftirqd threads, which finish the USB host's transfers (the arms' CAN replies), run real-time between the NVMe
+threads and the loop (2026-12-21)."""
 
 import json
 import os
@@ -17,6 +19,7 @@ from robot_platform.ops import cpu_partition as installer
 from robot_platform.ops.cpu_partition import (
     DROP_IN,
     KERNEL_IRQ_PRIORITY,
+    KERNEL_SOFTIRQ_PRIORITY,
     KERNEL_UNIT,
     SERVICES,
     STALE_DROP_IN,
@@ -32,14 +35,16 @@ from robot_platform.ops.cpu_partition import (
 )
 
 NVME_INTERRUPTS = {205: 'irq/237-nvme0q5', 206: 'irq/238-nvme0q6'}  # Those for CPUs 4 and 5's queues.
+SOFTIRQ_THREADS = {14 + 5 * cpu: f'ksoftirqd/{cpu}' for cpu in range(6)}  # As the Jetson numbers them.
+BACKGROUND_SOFTIRQ = [f'ksoftirqd/{cpu}' for cpu in (0, 1, 2)]
 
 
 def interrupt_thread(root, pid, name, priority):
-    """A kernel interrupt thread's /proc entry: comm, and stat with rt_priority as field 40."""
+    """A kernel thread's /proc entry: comm, and stat with rt_priority as field 40 and its policy as 41."""
     entry = root / 'proc' / str(pid)
     entry.mkdir(parents=True, exist_ok=True)
     (entry / 'comm').write_text(name + '\n', encoding='utf-8')
-    fields = ['S', '2'] + ['0'] * 35 + [str(priority), '1'] + ['0'] * 11  # Fields 3 onwards.
+    fields = ['S', '2'] + ['0'] * 35 + [str(priority), '1' if priority else '0'] + ['0'] * 11  # Fields 3 onwards.
     (entry / 'stat').write_text(f'{pid} ({name}) ' + ' '.join(fields) + '\n', encoding='utf-8')
 
 
@@ -89,10 +94,16 @@ class System:
         if not self.kernel:
             return  # A kernel that keeps its placement.
         script = (self.root / 'usr/local/sbin/minerva-kernel-work').read_text(encoding='utf-8')
-        mask, priority = re.search(action + r'\) mask=(\w+); cpus=[\d,]+; priority=(\d+) ;;', script).groups()
+        mask, priority, softirq = re.search(
+            action + r'\) mask=(\w+); cpus=[\d,]+; priority=(\d+); softirq="([^"]+)" ;;', script
+        ).groups()
         (self.root / 'sys/devices/virtual/workqueue/cpumask').write_text(mask + '\n', encoding='utf-8')
         for pid, name in NVME_INTERRUPTS.items():
             interrupt_thread(self.root, pid, name, int(priority))
+        named = re.search(r'\n    (ksoftirqd/[^)]+)\) chrt \$softirq', script).group(1).split('|')
+        for pid, name in SOFTIRQ_THREADS.items():
+            if name in named:  # chrt -f -p N or -o -p 0, as the script's line for `action` says.
+                interrupt_thread(self.root, pid, name, int(softirq.split()[-1]))
 
 
 def boot(root):
@@ -103,6 +114,8 @@ def boot(root):
     (root / 'sys/devices/virtual/workqueue/cpumask').write_text('3f\n', encoding='utf-8')
     for pid, name in NVME_INTERRUPTS.items():
         interrupt_thread(root, pid, name, 50)
+    for pid, name in SOFTIRQ_THREADS.items():
+        interrupt_thread(root, pid, name, 0)
 
 
 @pytest.fixture
@@ -147,6 +160,7 @@ def test_install_confines_the_cameras_then_writes_the_partition(jetson):
             'unit': True,
             'workqueue_cpus': [0, 1, 2],
             'nvme_interrupts': {name: KERNEL_IRQ_PRIORITY for name in NVME_INTERRUPTS.values()},
+            'softirq_threads': {name: KERNEL_SOFTIRQ_PRIORITY for name in BACKGROUND_SOFTIRQ},
         },
         'sessions': {},
         'cameras': {unit: {'drop_in': True, 'pid': jetson.system.pids[unit], 'cpus': [0, 1, 2]} for unit in SERVICES},
@@ -167,9 +181,11 @@ def test_a_kernel_that_keeps_its_placement_is_reported_and_the_split_stays(tmp_p
 
 def test_the_kernel_script_keeps_its_work_off_the_control_and_head_cpus_and_below_the_loop():
     script = kernel_script((0, 1, 2), {0, 1, 2, 3, 4, 5})
-    assert 'apply) mask=07; cpus=0,1,2; priority=25 ;;' in script
-    assert 'restore) mask=3f; cpus=0,1,2,3,4,5; priority=50 ;;' in script
-    assert KERNEL_IRQ_PRIORITY < LOOP_PRIORITY < RECEIVER_PRIORITY
+    assert 'apply) mask=07; cpus=0,1,2; priority=25; softirq="-f -p 26" ;;' in script
+    assert 'restore) mask=3f; cpus=0,1,2,3,4,5; priority=50; softirq="-o -p 0" ;;' in script
+    # Only the background CPUs' ksoftirqd: the head's CPU and the control CPUs keep theirs as the kernel runs them.
+    assert '    ksoftirqd/0|ksoftirqd/1|ksoftirqd/2) chrt $softirq "$pid" >/dev/null || exit 1 ;;' in script
+    assert KERNEL_IRQ_PRIORITY < KERNEL_SOFTIRQ_PRIORITY < LOOP_PRIORITY < RECEIVER_PRIORITY
     assert 'echo "$mask" > /sys/devices/virtual/workqueue/cpumask' in script and 'irq/*-nvme*' in script
     assert 'minerva/' not in script  # Root never runs the robot user's files.
     assert cpu_mask({0, 1, 2}) == '07' and mask_cpus('00000000,0000003f\n') == {0, 1, 2, 3, 4, 5}
@@ -254,6 +270,7 @@ def test_remove_unpins_the_loop_before_the_cameras_return_everywhere(jetson):
         'unit': False,
         'workqueue_cpus': [0, 1, 2, 3, 4, 5],
         'nvme_interrupts': {name: 50 for name in NVME_INTERRUPTS.values()},
+        'softirq_threads': {name: 0 for name in BACKGROUND_SOFTIRQ},  # Back to normal priority.
     }
 
 
@@ -280,3 +297,19 @@ def test_only_root_changes_the_units(monkeypatch, capsys):
 def test_cpu_lists_read_as_the_kernel_writes_them():
     assert cpu_list('0-3,5\n') == {0, 1, 2, 3, 5} and cpu_list('4') == {4}
     assert drop_in((0, 1)).endswith('CPUAffinity=\nCPUAffinity=0 1\n')
+
+
+def test_a_ksoftirqd_left_at_normal_priority_is_reported(tmp_path):
+    # A script that set the NVMe threads but not the USB host's deferred work: install says which thread kept its own.
+    boot(tmp_path)
+    system = System(tmp_path)
+    host = Host(tmp_path, systemctl=system)
+    original = system.run_kernel_script
+
+    def without_softirq(action):
+        original(action)
+        interrupt_thread(tmp_path, 24, 'ksoftirqd/2', 0)
+
+    system.run_kernel_script = without_softirq
+    with pytest.raises(RuntimeError, match=r'ksoftirqd/2 kept their priority'):
+        install(host)
