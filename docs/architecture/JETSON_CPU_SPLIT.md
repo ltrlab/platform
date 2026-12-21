@@ -217,6 +217,20 @@ python3 -B -m robot_platform.ops.realtime status     # no sudo; during a session
 
 A session's `scheduling.json` evidence (and the receiver's `thread_placement`) then shows `SCHED_FIFO` threads.
 
+### Receivers locked in memory
+
+In soak 7 (2026-12-21, the left arm replaying recorded episodes for 4 h) the arms' receiver took one major page
+fault: a page of its own, dropped from RAM while the session's logs filled the page cache, read back from the SD card.
+In that minute Helm saw drive feedback 25.4 ms old, against the receiver's 30 ms feedback timeout, and the receiver's
+log for the 4 h holds one tick of 7.57 ms work, its one missed deadline (0.62 ms at most over the 2 h of soak 6). The
+stall watcher also caught the kernel reclaiming memory directly about 20 times in that soak, with about 6 GB still
+available. The arms' and the head's receivers now lock their pages in RAM at
+their start (`mlockall`, control_core `memory_lock`), before they open their buses, but only where the robot user's
+locked-memory limit is unlimited: under a finite limit, locking later mappings too would make their own allocations
+fail, so they run as before. `ops.realtime install` sets that limit (`memlock unlimited`) beside `rtprio`, and
+`status` shows both for a running session. Each receiver's summary line ends with `memory_lock` ("locked", or why
+not), and the session's `scheduling.json` has `receiver_memory_locked_kb` (`memory_locked_kb` beside the head's).
+
 Work started over SSH during a session still logs in and out, and a logout can stall the receiver (above, and a still's
 logout on 2026-10-31): anything driving or watching the robot keeps one connection open for the whole session and
 closes it only once the session has stopped.

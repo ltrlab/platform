@@ -282,6 +282,8 @@ class LiveReceiver:
         self.links_up = []  # The buses this brought up, to take down again.
         # Its threads' SCHED_FIFO once it is up (control.scheduling.prefer_realtime): the hints that took, or [].
         self.realtime = []
+        # How much of it is locked in RAM once it is up (control.scheduling.memory_locked_kb), or None.
+        self.memory_locked_kb = None
 
     @property
     def last(self):
@@ -298,10 +300,12 @@ class LiveReceiver:
             raise
         # Real-time once it is up, so every thread it started is taken (a stall of its 2.5 ms ticks past its 10 ms
         # bound stops the arms: control.scheduling). Without the robot user's limit nothing changes.
-        from robot_platform.control.scheduling import RECEIVER_PRIORITY, prefer_realtime
+        from robot_platform.control.scheduling import RECEIVER_PRIORITY, memory_locked_kb, prefer_realtime
 
         pid = getattr(self.process, 'pid', None)
         self.realtime = prefer_realtime(RECEIVER_PRIORITY, pid) if pid else []
+        # It locks its memory itself at its start, where the robot user's limit allows (ops.realtime).
+        self.memory_locked_kb = memory_locked_kb(pid) if pid else None
         return self
 
     def exchange(self, request):

@@ -740,6 +740,7 @@ class TeleopCore:
         ).start()
         if isinstance(getattr(self, 'scheduling', None), dict):
             self.scheduling['receiver_realtime'] = receiver.realtime
+            self.scheduling['receiver_memory_locked_kb'] = receiver.memory_locked_kb
         return receiver
 
     def _open_leaders(self, profile):

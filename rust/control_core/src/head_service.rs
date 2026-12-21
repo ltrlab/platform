@@ -200,6 +200,8 @@ pub fn run(
             shutdown_signal as *const () as libc::sighandler_t,
         );
     }
+    // Before the port and buffers it maps, so those are locked too (memory_lock).
+    crate::memory_lock::lock_memory();
     match config.mode {
         HeadMode::VirtualBus => {
             let servos = config
@@ -422,7 +424,8 @@ fn serve<P: SerialPort>(
         "parked": parked, "disable_operation_succeeded": disabled, "mode": config.mode,
         "hardware_failure": hardware.failure(), "hardware_dropped": hardware.dropped(),
         "temperatures": hardware.temperatures(), "supplies": hardware.supplies(),
-        "read_retries": hardware.read_retries, "last_retried": hardware.last_retried})
+        "read_retries": hardware.read_retries, "last_retried": hardware.last_retried,
+        "memory_lock": crate::memory_lock::status()})
     );
     Ok(())
 }

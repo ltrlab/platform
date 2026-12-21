@@ -80,7 +80,11 @@ def loop(root, pid=77, limit=None):
     entry.mkdir(parents=True)
     (entry / 'cmdline').write_bytes(b'python3\0-u\0-m\0robot_platform.helm.edge\0')
     if limit is not None:
-        (entry / 'limits').write_text(f'Max realtime priority     {limit}       {limit}\n', encoding='utf-8')
+        (entry / 'limits').write_text(
+            f'Max realtime priority     {limit}       {limit}\n'
+            'Max locked memory         unlimited            unlimited            bytes\n',
+            encoding='utf-8',
+        )
 
 
 def test_install_writes_the_limit_a_new_sessions_login_takes(tmp_path):
@@ -88,10 +92,11 @@ def test_install_writes_the_limit_a_new_sessions_login_takes(tmp_path):
     host = Host(tmp_path, systemctl=lambda *args: pytest.fail(f'nothing restarts: systemctl {args}'))
     report = realtime.install(host, user='ltr')
     limits = tmp_path / 'etc/security/limits.d/50-minerva-realtime.conf'
-    assert limits.read_text(encoding='utf-8').endswith('ltr - rtprio 50\n')
-    assert report['limits_file'] == 'ltr - rtprio 50' and report['session_pid'] is None
-    loop(tmp_path, limit=50)  # A session started afterwards: its loop holds the limit.
+    assert limits.read_text(encoding='utf-8').endswith('ltr - rtprio 50\nltr - memlock unlimited\n')
+    assert report['limits_file'] == ['ltr - rtprio 50', 'ltr - memlock unlimited'] and report['session_pid'] is None
+    loop(tmp_path, limit=50)  # A session started afterwards: its loop holds the limits.
     assert realtime.status(host)['session_realtime_limit'] == 50
+    assert realtime.status(host)['session_memlock_limit'] == 'unlimited'
     (tmp_path / 'proc/77').rename(tmp_path / 'proc/gone')
     assert realtime.remove(host)['limits_file'] is None and not limits.exists()
 
@@ -107,5 +112,31 @@ def test_status_runs_without_root(tmp_path):
     (tmp_path / 'proc').mkdir()
     report = realtime.status(Host(tmp_path))
     assert report['limits_file'] is None and report['session_realtime_limit'] is None
+    assert report['session_memlock_limit'] is None
     if getattr(os, 'geteuid', lambda: -1)() != 0:
         assert realtime.main(['install']) == 2  # Changing the limits needs sudo.
+
+
+def test_a_session_before_install_holds_the_default_locked_memory_limit(tmp_path):
+    entry = tmp_path / 'proc' / '78'
+    entry.mkdir(parents=True)
+    (entry / 'cmdline').write_bytes(b'python3\0-u\0-m\0robot_platform.helm.edge\0')
+    (entry / 'limits').write_text(
+        'Max realtime priority     50                   50\n'
+        'Max locked memory         8388608              8388608              bytes\n',
+        encoding='utf-8',
+    )
+    report = realtime.status(Host(tmp_path))
+    # Under a finite limit the receivers do not lock (control_core memory_lock): status shows it.
+    assert report['session_realtime_limit'] == 50 and report['session_memlock_limit'] == 8388608
+
+
+def test_memory_locked_kb_reads_vmlck(tmp_path, monkeypatch):
+    monkeypatch.setattr(scheduling, 'PROC', tmp_path)
+    (tmp_path / '4242').mkdir()
+    (tmp_path / '4242' / 'status').write_text('Name:\tguarded_control\nVmLck:\t   21504 kB\nVmRSS:\t 21800 kB\n')
+    assert scheduling.memory_locked_kb(4242) == 21504
+    (tmp_path / '4243').mkdir()
+    (tmp_path / '4243' / 'status').write_text('Name:\tguarded_control\nVmLck:\t       0 kB\n')
+    assert scheduling.memory_locked_kb(4243) == 0
+    assert scheduling.memory_locked_kb(9999) is None  # Gone, or not Linux.

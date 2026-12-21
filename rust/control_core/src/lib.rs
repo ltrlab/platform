@@ -11,6 +11,8 @@ pub mod hardware;
 pub mod head_config;
 #[cfg(all(target_os = "linux", feature = "linux-service"))]
 pub mod head_service;
+#[cfg(all(target_os = "linux", feature = "linux-service"))]
+pub mod memory_lock;
 pub mod protocol;
 pub mod recorder;
 pub mod reference;

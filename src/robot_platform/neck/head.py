@@ -20,7 +20,7 @@ from pathlib import Path
 import subprocess
 
 from robot_platform.control.live_receiver import LiveReceiver, _die_with_parent
-from robot_platform.control.scheduling import prefer_head, thread_placement
+from robot_platform.control.scheduling import memory_locked_kb, prefer_head, thread_placement
 
 from .feetech import RESOLUTION
 
@@ -336,7 +336,12 @@ class HeadReceiver(LiveReceiver):
         threads = thread_placement(self.process.pid)
         (self.directory / 'scheduling.json').write_text(
             json.dumps(
-                {'hints': self.scheduling, 'threads': {str(thread): where for thread, where in threads.items()}},
+                {
+                    'hints': self.scheduling,
+                    'threads': {str(thread): where for thread, where in threads.items()},
+                    # Locked in RAM where the robot user's limit allows (ops.realtime; control_core memory_lock).
+                    'memory_locked_kb': memory_locked_kb(self.process.pid),
+                },
                 indent=1,
             )
             + '\n',

@@ -148,6 +148,18 @@ def prefer_head(pid):
     return ['head_cpus'] if pin_threads(head, pid) else []
 
 
+def memory_locked_kb(pid):
+    """How much of process `pid` is locked in RAM (VmLck in /proc/PID/status), in kB: a receiver that locked its
+    memory (control_core memory_lock) shows about its whole size, one that could not shows 0. None where unreadable."""
+    try:
+        for line in (PROC / str(pid) / 'status').read_text().splitlines():
+            if line.startswith('VmLck:'):
+                return int(line.split()[1])
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
 def realtime_limit(pid=None):
     """The highest SCHED_FIFO priority process `pid` (this one by default) may take: its RLIMIT_RTPRIO; 0 off Linux
     or where it cannot be read."""
