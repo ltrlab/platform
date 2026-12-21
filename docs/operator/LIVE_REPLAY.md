@@ -26,7 +26,11 @@ While the arms play the episode shown, the controls under the cameras are the ar
   process, off the loop's CPUs; the arms go on as they are meanwhile, then hold and align to its first frame.
 - **Loop**: *Once*, *Loop this episode* (at the end the arms hold, align back to the first frame and play again), or *Loop
   this session's episodes* (each complete episode of that session in the order recorded, round again). The box counts the
-  rounds.
+  rounds. A list's episodes (up to 64) are read ahead in one process of their own: started on a list, the session reads
+  them before it powers the arms (a second or two of "loading the playlist"); chosen while the arms play, they are read
+  then, once. At each episode's end the next comes from memory, with nothing started or read while the arms move: in the
+  replay soaks of 2026-12-21 every stall of the arms' receiver came within 0.25 s of an episode's end, while the next
+  one's reading process ran.
 - **Return (X)**, **Disable (H)** and **Stop session** are in the box; the Teleop keys, the pedals and the foot switch work
   as ever. Any key of yours ends the one press's own steps.
 

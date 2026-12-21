@@ -60,7 +60,10 @@ REPLAY_SETTLE_S = 0.5  # After a replay's last frame, the arms follow it this lo
 # Replay's one press (Play on Minerva) steps Idle, Enable and Engage itself, each once the state before it has held this
 # long, as an operator's own presses would; an operator key, a fault or a held fault ends it.
 REPLAY_STEP_S = 0.4
-REPLAY_READ_S = 30.0  # Reading the next episode in its own process: given up after this.
+REPLAY_READ_S = 30.0
+# A playlist's episodes read before the arms move (TeleopCore._replay_preload), each about 0.3 MB for 14 joints at the
+# receiver's rate: at each episode's end the next comes from memory. Further ones are read as they come up.
+PRELOAD_MAX = 64  # Reading the next episode in its own process: given up after this.
 HELD = ('stopping', 'stopped')  # Receiver states in which it brakes or holds the arm itself.
 LOWERING_ATTEMPTS = 3  # Re-arms after the receiver stops the arm, before it is left held where it stopped.
 # A re-arm the receiver refuses for these waits (it holds the arm meanwhile): a drive not answering, a joint over
@@ -499,6 +502,10 @@ class TeleopCore:
                     error=None,
                     since=None,
                     state=None,
+                    cache={},  # {episode: (times, positions)} read ahead (_replay_preload).
+                    preloading=False,
+                    preloaded=None,  # The preload's result, handed to the loop (_replay_take_read).
+                    awaiting=None,  # The next episode, wanted at an episode's end while the preload still ran.
                 )
             else:
                 from robot_platform.teleop.policy_source import validate_request
@@ -1242,6 +1249,10 @@ class TeleopCore:
 
         spec = self.source_spec
         source = EpisodeSource.load(self._episode_path(), names, speed=spec['speed'], episode=spec['episode'])
+        r = getattr(self, '_replay', None)
+        if r is not None and r['loop'] == 'list' and len(r['playlist']) > 1:
+            # The rest of the playlist before the arms are powered: autoplay waits for it (`loading`).
+            self._replay_preload(r['playlist'], names, first=(spec['episode'], source), hold=True)
         self._event(
             'replay',
             episode=spec['episode'],
@@ -1298,6 +1309,8 @@ class TeleopCore:
             self._replay_read(change['episode'], play=True)
         else:
             r['loop'], r['playlist'] = change['loop'], change['playlist']
+            if r['loop'] == 'list':
+                self._replay_preload(r['playlist'], list(source.names))
         self._event('replay_change', **change)
         return self._replay_view()
 
@@ -1359,9 +1372,70 @@ class TeleopCore:
             following = (names.index(current) + 1) if current in names else 0
             if following >= len(names):
                 following, r['loops'] = 0, r['loops'] + 1
-            self._replay_read(names[following], play=True)
+            name = names[following]
+            if name in r['cache']:
+                r['read'] = (name, self._cached_source(name), None, True)  # From memory: nothing is read now.
+            elif r['preloading']:
+                r['awaiting'] = r['loading'] = name  # The preload brings it; the arms hold at this end meanwhile.
+            else:
+                self._replay_read(name, play=True)
             return True
         return False
+
+    def _cached_source(self, name):
+        from robot_platform.teleop.episode_source import EpisodeSource
+
+        times, positions = self._replay['cache'][name]
+        return EpisodeSource(self.source.names, times, positions, episode=name)
+
+    def _replay_preload(self, playlist, joints, *, first=None, hold=False):
+        """Read a playlist's episodes (up to PRELOAD_MAX) for this receiver's joints in one process of their own, off
+        the loop's CPUs, into the replay's cache: at each episode's end the next then comes from memory, with nothing
+        started or read while the arms move. In the replay soaks of 2026-12-21 every stall of the arms' receiver came
+        within 0.25 s of an episode's end, while the next one's reading process ran. With `hold` (the session's start)
+        autoplay waits for it, so it runs before the arms are powered. `first`: (name, source) already read."""
+        import subprocess
+        import sys
+        import threading
+
+        r = self._replay
+        if first is not None:
+            r['cache'][first[0]] = (first[1].times, first[1].positions)
+        wanted = [n for n in dict.fromkeys(playlist) if n not in r['cache']][: max(0, PRELOAD_MAX - len(r['cache']))]
+        if not wanted or r['preloading']:
+            return
+        r['preloading'], r['preloaded'] = True, None
+        if hold:
+            r['loading'] = 'the playlist'
+        code = (
+            'import os, sys; sys.path[:0] = [p for p in sys.argv[1].split("\\n") if p]\n'
+            'try:\n    os.nice(10)\nexcept (OSError, AttributeError):\n    pass\n'
+            'from robot_platform.teleop.episode_source import main; raise SystemExit(main(sys.argv[2:]))'
+        )
+
+        def read():
+            from robot_platform.control.scheduling import prefer_background_thread
+            from robot_platform.teleop.episode_source import decode_many
+
+            prefer_background_thread()
+            found = {}
+            try:
+                paths = [str(self._episode_path(name)) for name in wanted]
+                done = subprocess.run(
+                    [sys.executable, '-c', code, '\n'.join(sys.path), '--many', ','.join(joints), *paths],
+                    capture_output=True,
+                    timeout=REPLAY_READ_S + len(wanted),
+                )
+                if done.returncode:
+                    raise ValueError((done.stderr.decode(errors='replace').strip().splitlines() or ['unreadable'])[-1])
+                for name, result in zip(wanted, decode_many(done.stdout)):
+                    if not isinstance(result, str):
+                        found[name] = result
+            except Exception as exc:  # The episodes are read one by one as they come up instead.
+                r['preload_error'] = str(exc)
+            r['preloaded'] = found
+
+        threading.Thread(target=read, name='replay-preload', daemon=True).start()
 
     def _replay_read(self, name, *, play):
         """Read episode `name` for this receiver's joints in its own process, off the loop's CPUs: reading a file never
@@ -1415,7 +1489,21 @@ class TeleopCore:
     def _replay_take_read(self, previous):
         """The source this cycle: a next episode read meanwhile takes over, paused at its first frame, and the arms
         hold, then engage to it; one that could not be read leaves the last in place, saying why."""
-        r, read = self._replay, self._replay.get('read')
+        r = self._replay
+        preloaded = r.get('preloaded')
+        if preloaded is not None:  # The preload's episodes, merged on the loop's own thread.
+            r['cache'].update(preloaded)
+            r['preloading'], r['preloaded'] = False, None
+            if r['loading'] == 'the playlist':
+                r['loading'] = None
+            waiting, r['awaiting'] = r['awaiting'], None
+            if waiting is not None:
+                r['loading'] = None
+                if waiting in r['cache']:
+                    r['read'] = (waiting, self._cached_source(waiting), None, True)
+                else:
+                    self._replay_read(waiting, play=True)
+        read = r.get('read')
         if read is None:
             return self.source
         r['read'], r['loading'] = None, None

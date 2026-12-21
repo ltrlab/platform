@@ -324,6 +324,42 @@ def test_a_loop_plays_the_episode_again_and_a_list_moves_on_to_the_next(transpor
     assert core.source.episode == transport.other and core.fault is None
 
 
+def test_a_list_reads_its_episodes_ahead_and_takes_each_from_memory(transport, monkeypatch):
+    # 2026-12-21: every stall of the arms' receiver in the replay soaks came within 0.25 s of an episode's end, while
+    # the next one's reading process ran. A list's episodes are read ahead in one process; at each end the next comes
+    # from memory and nothing is started or read.
+    core, clock = transport.core, transport.clock
+    run(core, clock, until=lambda c: state(c) == 'TELEOP', limit=2000)
+    core.replay_control({'action': 'loop', 'loop': 'list', 'playlist': [transport.episode, transport.other]})
+    deadline = time.monotonic() + 30.0
+    while not {transport.episode, transport.other} <= set(core._replay['cache']) and time.monotonic() < deadline:
+        run(core, clock, seconds=0.05)
+    assert {transport.episode, transport.other} <= set(core._replay['cache']), core._replay
+    reads = []
+    monkeypatch.setattr(core, '_replay_read', lambda name, play: reads.append(name))
+    run(core, clock, until=lambda c: c.source_spec['episode'] == transport.other, limit=4000)
+    run(core, clock, until=lambda c: c.source_spec['episode'] == transport.episode, limit=4000)
+    run(core, clock, until=lambda c: state(c) == 'TELEOP' and c.source.t > 0.2, limit=2000)
+    assert reads == [] and core._replay['loops'] == 1 and core.fault is None
+    assert near(core, core.source.position_at(core.source.t), transport.names, 0.03)
+
+
+def test_a_session_started_on_a_list_reads_it_before_the_arms_are_powered(transport):
+    core, clock = transport.core, transport.clock
+    core.source_spec = dict(core.source_spec, episode=transport.episode, loop='list')
+    core._replay.update(loop='list', playlist=[transport.episode, transport.other])
+    core.source = core._open_source(transport.names)  # As build opens it.
+    assert core.status_view()['replay']['loading'] == 'the playlist'
+    seen = []
+    deadline = time.monotonic() + 30.0
+    while core._replay['loading'] is not None and time.monotonic() < deadline:
+        seen.append(state(core))  # While the playlist is still being read.
+        run(core, clock, seconds=0.01)
+    assert seen and set(seen) == {'DISABLED'} and transport.other in core._replay['cache']  # Nothing powered.
+    run(core, clock, until=lambda c: state(c) == 'TELEOP', limit=2000)
+    assert core.source.episode == transport.episode
+
+
 def test_an_operator_key_takes_over_from_the_one_press_and_return_still_lowers(transport):
     core, clock = transport.core, transport.clock
     run(core, clock, until=lambda c: state(c) == 'IDLE', limit=2000)

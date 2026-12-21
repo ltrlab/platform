@@ -222,3 +222,20 @@ def test_an_episode_goes_back_to_the_loop_as_raw_numbers_not_text(tmp_path, caps
     assert np.array_equal(times, expected_times) and np.array_equal(positions, expected_positions)
     with pytest.raises(ValueError, match='cut short'):
         episode_source.decode(data[:-8])
+
+
+def test_a_playlist_is_read_in_one_process_each_episode_or_its_error_in_order(tmp_path, capsysbinary):
+    from robot_platform.teleop import episode_source
+
+    directory = tmp_path / 'live-20261221T000000Z' / 'episodes'
+    record(directory, 5)
+    record(directory, 7)
+    paths = sorted(directory.glob('*.hdf5'))
+    names = ['left_arm_j1', 'right_gripper']
+    files = [str(paths[0]), str(tmp_path / 'missing.hdf5'), str(paths[1])]
+    assert episode_source.main(['--many', ','.join(names), *files]) == 0
+    first, missing, second = episode_source.decode_many(capsysbinary.readouterr().out)
+    assert isinstance(missing, str) and missing
+    for (times, positions), path in ((first, paths[0]), (second, paths[1])):
+        expected_times, expected_positions = EpisodeSource.read(path, names)
+        assert np.array_equal(times, expected_times) and np.array_equal(positions, expected_positions)

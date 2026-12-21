@@ -243,9 +243,60 @@ def decode(data):
     return times, positions
 
 
+def encode_many(results):
+    """Several episodes' (times, positions), or an error's text in place of one, as bytes: a JSON line with each one's
+    shape or error, then each one's `encode` body in turn."""
+    import numpy as np
+
+    shapes, bodies = [], []
+    for result in results:
+        if isinstance(result, str):
+            shapes.append({'error': result})
+            continue
+        times = np.ascontiguousarray(result[0], dtype='<f8')
+        positions = np.ascontiguousarray(result[1], dtype='<f8')
+        shapes.append({'frames': len(times), 'joints': positions.shape[1] if positions.ndim == 2 else 0})
+        bodies.append(times.tobytes() + positions.tobytes())
+    return json.dumps({'episodes': shapes}).encode() + b'\n' + b''.join(bodies)
+
+
+def decode_many(data):
+    """`encode_many`'s bytes -> a list of (times, positions) or error texts, in order."""
+    import numpy as np
+
+    head, _, body = bytes(data).partition(b'\n')
+    out, offset = [], 0
+    for shape in json.loads(head)['episodes']:
+        if 'error' in shape:
+            out.append(str(shape['error']))
+            continue
+        frames, joints = int(shape['frames']), int(shape['joints'])
+        size = 8 * frames * (1 + joints)
+        if frames < 0 or joints < 0 or offset + size > len(body):
+            raise ValueError('The episodes came back cut short')
+        times = np.frombuffer(body, dtype='<f8', count=frames, offset=offset)
+        positions = np.frombuffer(body, dtype='<f8', count=frames * joints, offset=offset + 8 * frames)
+        out.append((times, positions.reshape(frames, joints)))
+        offset += size
+    return out
+
+
 def main(argv=None):
-    """`<file> <joint,...>`: the episode's times and those joints' commands on stdout (`encode`); an error on stderr."""
-    path, names = (argv if argv is not None else sys.argv[1:])[:2]
+    """`<file> <joint,...>`: the episode's times and those joints' commands on stdout (`encode`); an error on stderr.
+    `--many <joint,...> <file>...`: each file's the same way (`encode_many`), an unreadable one as its error."""
+    argv = list(argv if argv is not None else sys.argv[1:])
+    if argv[:1] == ['--many']:
+        names = argv[1].split(',')
+        results = []
+        for path in argv[2:]:
+            try:
+                results.append(EpisodeSource.read(path, names))
+            except Exception as exc:
+                results.append(str(exc) or type(exc).__name__)
+        sys.stdout.buffer.write(encode_many(results))
+        sys.stdout.buffer.flush()
+        return 0
+    path, names = argv[:2]
     try:
         times, positions = EpisodeSource.read(path, names.split(','))
     except Exception as exc:
