@@ -12,7 +12,9 @@ What the arms do, by lifecycle state:
   hang when a session opens, which a policy taught with them raised has never seen. On the arms it never does: there
   the operator raises them with the leaders and hands over (docs/operator/LIVE_POLICY_RUN.md).
 - TELEOP: the rollout. The source asks for a new chunk whenever none is pending and follows the newest in real
-  time, crossfading from the one it replaces over `blend_s` so a disagreement between chunks is never a step.
+  time, crossfading from the one it replaces over `blend_s` so a disagreement between chunks is never a step. The
+  first one crossfades from the row the arms aligned to: it answers a newer observation than the preview did, and on
+  the arms the two differed by 0.17 rad on a joint, in one 10 ms cycle (2026-12-21).
   A policy may ask to be followed for a while first (`replan_s`, under `max_age_s`): one that learned to wait a moment
   and then move, asked again before the moment is over, answers "wait a moment" for ever.
 - A chunk is followed only while it is fresh: within `max_age_s` of its observation (past its last row it holds
@@ -202,6 +204,8 @@ class PolicySource:
             return True
         if self._fresh(self.chunk, now):
             self.previous = self.chunk
+        elif self.chunk is None and self.aligned is not None:
+            self.previous = {'obs_time': float(now), 'rows': self.aligned[None, :], 'received_at': float(now)}
         self.chunk = received
         return True
 

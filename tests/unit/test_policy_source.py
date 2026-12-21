@@ -44,14 +44,16 @@ def test_a_late_chunk_starts_at_the_row_for_now_and_the_next_crossfades_in():
     policy.target('TELEOP', 1.0)
     policy.asked(2, 1.0, 'rollout')  # Observed at 1.0 s...
     assert policy.receive(2, ramp(1.0), 1.25)  # ...answered 0.25 s later.
-    assert positions(policy.target('TELEOP', 1.25)) == [1.25, -1.25]  # Row 2.5: the rows already past are skipped.
-    assert positions(policy.target('TELEOP', 1.3)) == [1.3, -1.3]
-    policy.asked(3, 1.3, 'rollout')
-    policy.receive(3, ramp(2.0), 1.4)  # It disagrees: 2.0 + 0.1 * 1 at 1.4 s against 1.4 from the first.
-    assert positions(policy.target('TELEOP', 1.4)) == [1.4, -1.4]  # Arrival: still all the old chunk,
-    assert positions(policy.target('TELEOP', 1.5)) == pytest.approx([1.85, -1.85])  # then half way at 0.1 s,
-    assert positions(policy.target('TELEOP', 1.6)) == pytest.approx([2.3, -2.3])  # then only the new one.
-    sequences = [policy.target('TELEOP', 1.6 + i / 100)[0]['sequence'] for i in range(5)]
+    # The first crossfades from the row the arms aligned to, never a step onto it (0.17 rad on the arms, 2026-12-21).
+    assert positions(policy.target('TELEOP', 1.25)) == pytest.approx([0.0, 0.0])
+    assert positions(policy.target('TELEOP', 1.35)) == pytest.approx([0.675, -0.675])
+    assert positions(policy.target('TELEOP', 1.45)) == [1.45, -1.45]  # Row 4.5: the rows already past are skipped.
+    policy.asked(3, 1.5, 'rollout')
+    policy.receive(3, ramp(2.0), 1.6)  # It disagrees: 2.0 + 0.1 * 1 at 1.6 s against 1.6 from the first.
+    assert positions(policy.target('TELEOP', 1.6)) == [1.6, -1.6]  # Arrival: still all the old chunk,
+    assert positions(policy.target('TELEOP', 1.7)) == pytest.approx([1.95, -1.95])  # then half way at 0.1 s,
+    assert positions(policy.target('TELEOP', 1.8)) == pytest.approx([2.3, -2.3])  # then only the new one.
+    sequences = [policy.target('TELEOP', 1.8 + i / 100)[0]['sequence'] for i in range(5)]
     assert sequences == sorted(set(sequences))  # A new sample every cycle: never counted as a miss.
 
 

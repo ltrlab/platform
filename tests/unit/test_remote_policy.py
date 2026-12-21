@@ -114,6 +114,8 @@ def test_write_config_validation_and_helm_policy_listing(tmp_path):
         ({'policy_type': ''}, 'policy_type'),
         ({'image_encoding': 'png'}, 'image_encoding'),
         ({'timeout_ms': 0}, 'timeout_ms'),
+        ({'replan_s': 1.0}, 'replan_s'),  # Helm follows no answer that old.
+        ({'replan_s': '0.7'}, 'replan_s'),
         ({'joints': ['a', 'a']}, 'each joint once'),
     ):
         with pytest.raises(ValueError, match=match):
@@ -307,3 +309,18 @@ def test_write_config_reads_dataset_info_json(tmp_path):
     written = json.loads((out / 'minerva_policy.json').read_text(encoding='utf-8'))
     assert written['camera_roles'] == ['left_wrist', 'head']
     assert written['image_shape_chw'] == [3, 240, 320]
+
+
+def test_a_remote_policy_is_followed_for_a_while_before_it_is_asked_again(tmp_path):
+    """Without it Helm asks again as soon as an answer arrives, as it did the first ACT on the arms (2026-12-21)."""
+    options = dict(endpoint='tcp://127.0.0.1:5580', policy_type='act', task='Pick up the bird.')
+    assert write_config(tmp_path / 'new', **options)['replan_s'] == 0.7
+    assert write_config(tmp_path / 'own', **options, replan_s=0.4)['replan_s'] == 0.4
+    for name, follow in (('new', 0.7), ('own', 0.4)):
+        policy = RemotePolicy(tmp_path / name, warmup=0, transport=object())
+        assert policy.replan_s == follow and policy.describe()['replan_s'] == follow
+    path = tmp_path / 'new' / 'minerva_policy.json'  # As the policies already on the robot: written without it.
+    meta = json.loads(path.read_text(encoding='utf-8'))
+    del meta['replan_s']
+    path.write_text(json.dumps(meta), encoding='utf-8')
+    assert RemotePolicy(tmp_path / 'new', warmup=0, transport=object()).replan_s == 0.7

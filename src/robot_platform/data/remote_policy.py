@@ -46,6 +46,11 @@ ENCODINGS = ('jpeg', 'raw')
 DEFAULT_CAMERAS = ('left_wrist', 'right_wrist', 'head')
 DEFAULT_IMAGE_CHW = (3, 240, 320)
 DEFAULT_TIMEOUT_MS = 800  # Below PolicySource.max_age_s (1.0 s), so a stalled network holds safely.
+# How long an answer is followed before the next is asked for, as the training PC's own packages say
+# (training.steps.REPLAN_S). Asked again at once, a policy that learned to wait a moment waits for ever, and each new
+# answer replaces the last before its 0.2 s crossfade is over.
+DEFAULT_REPLAN_S = 0.7
+REPLAN_LIMIT_S = 1.0  # Helm follows no chunk older than this (teleop.policy_source, max_age_s).
 
 
 def validate_endpoint(endpoint):
@@ -102,6 +107,9 @@ def validate_meta(meta):
     timeout_ms = meta.get('timeout_ms', DEFAULT_TIMEOUT_MS)
     if type(timeout_ms) not in (int, float) or not math.isfinite(timeout_ms) or not 0 < timeout_ms <= 10000:
         raise ValueError('timeout_ms must be in (0, 10000]')
+    replan = meta.get('replan_s', DEFAULT_REPLAN_S)
+    if type(replan) not in (int, float) or not 0 <= replan < REPLAN_LIMIT_S:
+        raise ValueError(f'replan_s must be at least 0 and under {REPLAN_LIMIT_S:g} s')
     try:
         task = clean_task(meta.get('task', ''))
     except ExportError as exc:
@@ -114,6 +122,7 @@ def validate_meta(meta):
         image_encoding=encoding,
         jpeg_quality=quality,
         timeout_ms=int(round(timeout_ms)),
+        replan_s=float(replan),
         task=task,
     )
     return normalized
@@ -308,6 +317,7 @@ class RemotePolicy:
         self.joints = tuple(self.meta['joints'])
         self.camera_roles = tuple(self.meta['camera_roles'])
         self.action_dt = 1.0 / float(self.meta['fps'])
+        self.replan_s = self.meta['replan_s']
         self.image_shape = tuple(self.meta['image_shape_chw'][1:]) + (3,)
         self.image_encoding = self.meta['image_encoding']
         self.jpeg_quality = self.meta['jpeg_quality']
@@ -419,6 +429,7 @@ class RemotePolicy:
             'image_shape_chw': list(self.meta['image_shape_chw']),
             'image_encoding': self.image_encoding,
             'timeout_ms': self.meta['timeout_ms'],
+            'replan_s': self.replan_s,
             'task': self.task,
         }
 
@@ -779,6 +790,7 @@ def write_config(
     image_encoding='jpeg',
     jpeg_quality=90,
     timeout_ms=DEFAULT_TIMEOUT_MS,
+    replan_s=DEFAULT_REPLAN_S,
     task=TASK,
 ):
     """Write a validated `minerva_policy.json` directory ready to copy to `~/minerva/policies/<name>`."""
@@ -815,6 +827,7 @@ def write_config(
             'image_encoding': image_encoding,
             'jpeg_quality': int(jpeg_quality),
             'timeout_ms': int(timeout_ms),
+            'replan_s': replan_s,
             'task': task,
         }
     )
@@ -875,6 +888,9 @@ def main(argv=None):
     writing.add_argument('--image-encoding', choices=ENCODINGS, default='jpeg')
     writing.add_argument('--jpeg-quality', type=int, default=90)
     writing.add_argument('--timeout-ms', type=int, default=DEFAULT_TIMEOUT_MS)
+    writing.add_argument(
+        '--replan-s', type=float, default=DEFAULT_REPLAN_S, help='Seconds each answer is followed before the next'
+    )
     writing.add_argument('--task', default=TASK, help='Default language task instruction')
 
     pinging = commands.add_parser('ping', help='Run round-trip inference checks against a remote policy directory')
@@ -910,6 +926,7 @@ def main(argv=None):
             image_encoding=args.image_encoding,
             jpeg_quality=args.jpeg_quality,
             timeout_ms=args.timeout_ms,
+            replan_s=args.replan_s,
             task=args.task,
         )
         print(
