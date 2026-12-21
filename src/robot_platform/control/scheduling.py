@@ -34,7 +34,9 @@ being lowered, made it stop them where they were (2026-12-14). prefer_realtime
 runs the arms' receiver (RECEIVER_PRIORITY) and the loop's own thread
 (LOOP_PRIORITY) SCHED_FIFO where the robot user may (ops.realtime installs the
 limit through PAM, which the systemd-user session honours); without the limit
-nothing changes.
+nothing changes. ops.realtime also lets the receivers and the loop keep their
+pages in RAM: the receivers lock their own (control_core memory_lock), the loop
+calls lock_memory.
 """
 
 import json
@@ -53,6 +55,7 @@ PROC = Path('/proc')
 RECEIVER_PRIORITY, LOOP_PRIORITY = 40, 30
 # The head's 40 ms cycles (helm.head_teleop.HeadLoop), on the background CPUs beside the cameras: below the arms'.
 HEAD_LOOP_PRIORITY = 20
+MCL_CURRENT, MCL_FUTURE, MCL_ONFAULT = 1, 2, 4  # mlockall's flags on x86-64 and AArch64 Linux.
 
 
 def _split(path):
@@ -146,6 +149,29 @@ def prefer_head(pid):
     if head is None:
         return ['background_cpus'] if pin_threads(partition[1], pid) else []
     return ['head_cpus'] if pin_threads(head, pid) else []
+
+
+def lock_memory():
+    """Keep this process's pages in RAM once it has used them (mlockall): ['memory_locked'], or [] off Linux or where
+    the robot user may not lock without a limit (ops.realtime).
+
+    A page is locked when it is first used (MCL_ONFAULT), not every mapping at once: the libraries' buffers and the
+    threads' stacks map far more than the loop uses. Under a finite limit a later allocation would fail once the
+    limit was reached, so nothing is locked then. Children do not inherit it.
+    """
+    if not sys.platform.startswith('linux'):
+        return []
+    try:
+        import ctypes
+        import resource
+
+        if resource.getrlimit(resource.RLIMIT_MEMLOCK)[0] != resource.RLIM_INFINITY:
+            return []
+        if ctypes.CDLL(None, use_errno=True).mlockall(MCL_CURRENT | MCL_FUTURE | MCL_ONFAULT) != 0:
+            return []
+    except (OSError, AttributeError, ImportError, ValueError):
+        return []
+    return ['memory_locked']
 
 
 def memory_locked_kb(pid):

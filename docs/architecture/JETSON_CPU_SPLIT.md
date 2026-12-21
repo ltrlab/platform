@@ -217,7 +217,7 @@ python3 -B -m robot_platform.ops.realtime status     # no sudo; during a session
 
 A session's `scheduling.json` evidence (and the receiver's `thread_placement`) then shows `SCHED_FIFO` threads.
 
-### Receivers locked in memory
+### Memory: receivers and loop locked, session logs kept out of the cache
 
 In soak 7 (2026-12-21, the left arm replaying recorded episodes for 4 h) the arms' receiver took one major page
 fault: a page of its own, dropped from RAM while the session's logs filled the page cache, read back from the SD card.
@@ -229,7 +229,18 @@ their start (`mlockall`, control_core `memory_lock`), before they open their bus
 locked-memory limit is unlimited: under a finite limit, locking later mappings too would make their own allocations
 fail, so they run as before. `ops.realtime install` sets that limit (`memlock unlimited`) beside `rtprio`, and
 `status` shows both for a running session. Each receiver's summary line ends with `memory_lock` ("locked", or why
-not), and the session's `scheduling.json` has `receiver_memory_locked_kb` (`memory_locked_kb` beside the head's).
+not), the session's state has `teleop.scheduling.receiver_memory_locked_kb`, and the head's `scheduling.json` has
+`memory_locked_kb`.
+
+The teleop loop locks its pages under the same limit (`control.scheduling.lock_memory`), each when it is first used
+(`MCL_ONFAULT`) rather than every mapping at once: its libraries' buffers and its threads' stacks map far more than it
+uses. The loop's hints (`teleop.scheduling.loop`) then include `memory_locked`.
+
+The session's own logs were what filled the page cache: `direct-latency.jsonl` and `samples.f32` grow by about 1.9 GB
+an hour with both arms. Their writer thread (`helm.recording`) now has the kernel write each file out and drop it from
+the cache every 8 MB (`POSIX_FADV_DONTNEED`). The call starts the write and drops what is already on the disk, without
+waiting for the write to finish: about 10 ms on Minerva's NVMe, on the writer thread, never the loop's. Written ten
+times as fast as a session writes, 26 MB of 202 MB stayed cached instead of 200 (2026-12-21).
 
 Work started over SSH during a session still logs in and out, and a logout can stall the receiver (above, and a still's
 logout on 2026-10-31): anything driving or watching the robot keeps one connection open for the whole session and

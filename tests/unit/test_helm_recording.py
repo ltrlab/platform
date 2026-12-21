@@ -5,6 +5,7 @@ import time
 
 import pytest
 
+from robot_platform.helm import recording
 from robot_platform.helm.recording import RecordingError, RecordingWriter
 
 
@@ -240,3 +241,43 @@ def test_large_chunk_rejected_before_copy_and_bad_input_does_not_poison_writer(t
         stream.write(bytearray(b'12345'))
     with pytest.raises(RecordingError, match='chunk needs 5 bytes'):
         writer.close(timeout=2.0)
+
+
+def test_the_worker_drops_a_growing_file_from_the_page_cache_as_it_writes(tmp_path, monkeypatch):
+    advised = []
+
+    def advise(fd, offset, length, advice):
+        advised.append((fd, offset, length, advice, threading.get_ident()))
+
+    monkeypatch.setattr(recording, 'CACHE_DROP_BYTES', 1000)
+    monkeypatch.setattr(recording.os, 'posix_fadvise', advise, raising=False)
+    monkeypatch.setattr(recording.os, 'POSIX_FADV_DONTNEED', 4, raising=False)
+    writer = RecordingWriter(tmp_path)
+    samples, events = writer.stream('samples.f32', binary=True), writer.stream('events.jsonl')
+    for _ in range(5):
+        samples.write(b'x' * 600)
+    events.write('{}\n')  # Far below the bound: left alone.
+    writer.close()
+    # Every second write passes 1,000 bytes: whole files, from their start to their end, on the worker.
+    assert len(advised) == 2 and {call[1:4] for call in advised} == {(0, 0, 4)}
+    assert {call[0] for call in advised} == {advised[0][0]} and advised[0][4] != threading.get_ident()
+    assert (tmp_path / 'samples.f32').read_bytes() == b'x' * 3000
+
+
+def test_a_page_cache_hint_never_fails_a_recording(tmp_path, monkeypatch):
+    def refuse(*args):
+        raise OSError('not on this file system')
+
+    monkeypatch.setattr(recording, 'CACHE_DROP_BYTES', 1)
+    monkeypatch.setattr(recording.os, 'posix_fadvise', refuse, raising=False)
+    monkeypatch.setattr(recording.os, 'POSIX_FADV_DONTNEED', 4, raising=False)
+    writer = RecordingWriter(tmp_path)
+    stream = writer.stream('direct-latency.jsonl')
+    stream.write('{}\n')
+    writer.check()
+    writer.close()
+    monkeypatch.delattr(recording.os, 'posix_fadvise')  # Not Linux: there is no hint to give.
+    writer = RecordingWriter(tmp_path)
+    writer.stream('direct-latency.jsonl').write('{}\n')
+    writer.close()
+    assert (tmp_path / 'direct-latency.jsonl').read_text(encoding='utf-8') == '{}\n{}\n'
