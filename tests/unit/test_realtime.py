@@ -2,7 +2,10 @@
 its one-time install on the robot (ops.realtime): at normal priority the receiver stalled 13.4 ms between two of its
 2.5 ms ticks and stopped the arms twice in one session (2026-12-14)."""
 
+import ctypes
 import os
+import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -140,3 +143,22 @@ def test_memory_locked_kb_reads_vmlck(tmp_path, monkeypatch):
     (tmp_path / '4243' / 'status').write_text('Name:\tguarded_control\nVmLck:\t       0 kB\n')
     assert scheduling.memory_locked_kb(4243) == 0
     assert scheduling.memory_locked_kb(9999) is None  # Gone, or not Linux.
+
+
+def test_the_loop_locks_its_memory_only_without_a_limit(monkeypatch):
+    calls, limit, answer = [], [-1], [0]
+    library = SimpleNamespace(mlockall=lambda flags: calls.append(flags) or answer[0])
+    fake = SimpleNamespace(RLIMIT_MEMLOCK=8, RLIM_INFINITY=-1, getrlimit=lambda which: (limit[0], limit[0]))
+    monkeypatch.setitem(sys.modules, 'resource', fake)
+    monkeypatch.setattr(ctypes, 'CDLL', lambda name, **options: library)
+    monkeypatch.setattr(scheduling.sys, 'platform', 'linux')
+    assert scheduling.lock_memory() == ['memory_locked']
+    assert calls == [1 | 2 | 4]  # Now and later, each page when it is first used: never every mapping at once.
+    answer[0] = -1  # The kernel refused.
+    assert scheduling.lock_memory() == []
+    calls.clear()
+    limit[0] = 997093376  # Minerva's before ops.realtime: a later allocation could fail against it.
+    assert scheduling.lock_memory() == [] and calls == []
+    monkeypatch.setattr(scheduling.sys, 'platform', 'win32')
+    limit[0] = -1
+    assert scheduling.lock_memory() == [] and calls == []
