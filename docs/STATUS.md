@@ -5,8 +5,9 @@ records behind this page are in [`history/`](history/) and [`devices/`](devices/
 
 ## Minerva
 
-The robot runs this page's code, installed on 2026-12-21. What is below "In the release, not tried on the robot" has
-never run on the arms. [What v1 must do](robots/minerva/V1_ACCEPTANCE.md) lists what delivery needs against
+On 2026-12-21 the robot runs this page's code up to `74896e5`, with work on top of it that is not merged yet. The
+change after it (`d4248b0`: session logs kept out of the page cache, the loop's pages kept in RAM) is not installed
+yet. What is below "In the release, not tried on the robot" has no record of working on the arms. [What v1 must do](robots/minerva/V1_ACCEPTANCE.md) lists what delivery needs against
 this page.
 
 ### Proven on the robot
@@ -39,7 +40,8 @@ this page.
 
 ### Offline or in simulation only
 
-- Policy mode. An exported 14-axis ACT policy loads and answers on the Jetson; none has driven the arms.
+- Policy mode. An exported 14-axis ACT policy loads and answers on the Jetson; no run of one on the arms is recorded
+  here yet.
 - [Real to sim](simulation/REAL2SIM.md): workcell values from the bench and a fingertip touch-off, a phone scan placed
   on the table's tags and drawn behind the simulator's robot, real demonstrations replayed in the simulator, and the
   simulator's ranking checked against the robot's. One real iPhone scan of Minerva's new room, without tags (no table
@@ -64,8 +66,9 @@ These pass the offline gate and are in the running release, with no record of th
     at 70 °C.
   - The head's tilt servo passes its 65 °C limit after about 15 minutes at the aim that shows the table.
 - **The receivers' memory.** On 2026-12-21 a page of the arms' receiver was read back from the SD card mid-run, and
-  drive feedback was 25.4 ms old against the 30 ms timeout. The receivers and the loop now keep their pages in RAM and
-  session logs stay out of the page cache ([CPU split](architecture/JETSON_CPU_SPLIT.md)). No long run has tested it.
+  drive feedback was 25.4 ms old against the 30 ms timeout. The receivers now keep their pages in RAM, checked in a
+  4-minute session that day; the loop's pages and the session logs follow with `d4248b0`
+  ([CPU split](architecture/JETSON_CPU_SPLIT.md)). No long run has tested any of it.
 - **Format 9's first live check is not finished.** The recorded files pass; losing the head mid-episode, and exporting a
   real episode and checking it on the training server, are not on record.
 - **The wrist cameras drop off USB.** Four drops on 2026-11-08 across both wrists, before and after a reboot and after
@@ -76,14 +79,14 @@ These pass the offline gate and are in the running release, with no record of th
   policy with other joints. It fails closed. The exporter cuts a format 9 episode to the arms by name
   (`--joints left,right`) and policy mode takes such a policy's joints by name, but neither has run on real format 9
   data. Driving the head from a policy is future work ([training](data/TRAINING.md)).
-- **No policy does the handoff reliably yet, and none has run on the robot.** One command on the training PC records,
+- **No policy does the handoff reliably yet, and no run of one on the robot is recorded here.** One command on the training PC records,
   trains, packages and scores a policy in simulation, and The Kitchen's Policies page shows how it is going
   ([scripts/training_pc](../scripts/training_pc/README.md)). The first one (2026-12-11, 100 simulated demonstrations)
   won none of 10 tries as Helm then ran it, and 4 of the same 10 following each answer for 1 s in place of 0.2. The
   second (300 demonstrations) won 7 of 20 on new tables; 10 of its losses touched the table on the way down. A third, on
   the one fixed table, was stopped at about 45,000 of 80,000 steps (2026-12-12): simulated policies wait for real
   demonstrations from Minerva. [RL from the demonstrations](data/RL.md) is paused: no gain yet. The path from
-  the robot's recordings to a policy on the robot is written and tested offline, and has never met the robot
+  the robot's recordings to a policy on the robot is written and tested offline, with no run on the robot recorded here
   ([LIVE_POLICY_RUN.md](operator/LIVE_POLICY_RUN.md)). It is next: one fixed table, about 100 demonstrations, then
   rounds of corrections, the order others have shown works.
 - **No collision checking in the production teleop profile, and no hardware emergency stop that covers every actuator.**

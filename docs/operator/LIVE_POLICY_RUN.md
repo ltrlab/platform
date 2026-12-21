@@ -4,7 +4,7 @@ How to record demonstrations on Minerva, teach a policy from them on the trainin
 simulated half, which needs no robot, is in [scripts/training_pc](../../scripts/training_pc/README.md).
 
 **Status.** Recording works on the robot: 104 complete format 9 episodes from 2026-12-14 to 12-20. No run of the steps
-after it on real episodes is on record, and no policy has driven the arms ([Status](../STATUS.md)).
+after it on real episodes is on record, nor a policy driving the arms ([Status](../STATUS.md)).
 
 Read [Safety](SAFETY.md) first. Every step marked **Robot** needs a person at the robot with the foot switch in reach.
 Commands run on the training PC, from the repository root. `real-1` is any name.
