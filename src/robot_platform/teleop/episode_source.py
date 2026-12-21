@@ -12,9 +12,11 @@ frame holds; `finished_at` lets the loop disengage once the arms have had a mome
 first frame. Everything the arms then do is the lifecycle's and the receiver's: alignment and joint speed limits, the
 collision mode, Hold, Return and Disable.
 
-Run as a module (`python -m robot_platform.teleop.episode_source <file> <joint,...>`) it prints an episode's times and
-commands as JSON: Helm's loop reads the next episode of a running replay that way, in another process, so that reading
-the file never holds up a control cycle.
+Run as a module (`python -m robot_platform.teleop.episode_source <file> <joint,...>`) it writes an episode's times and
+commands to stdout (`encode`): Helm's loop reads the next episode of a running replay that way, in another process, so
+that reading the file never holds up a control cycle. They go as raw float64, not text: the loop's process parsed a
+replay's JSON in one call that held its interpreter, and the loop's own cycles waited on it (a 344 kB parse held a
+real-time thread 10 ms on the Jetson, 2026-12-21; a command lives 20 ms and the loop's cycle is 10 ms).
 """
 
 import json
@@ -215,15 +217,42 @@ def validate_control(payload):
     return {'action': action}
 
 
+def encode(times, positions):
+    """An episode's (times, positions) as bytes: a JSON line with their shape, then both as little-endian float64."""
+    import numpy as np
+
+    times = np.ascontiguousarray(times, dtype='<f8')
+    positions = np.ascontiguousarray(positions, dtype='<f8')
+    if times.ndim != 1 or positions.ndim != 2 or len(positions) != len(times):
+        raise ValueError('An episode has one time per row of positions')
+    head = json.dumps({'frames': len(times), 'joints': positions.shape[1]}).encode() + b'\n'
+    return head + times.tobytes() + positions.tobytes()
+
+
+def decode(data):
+    """`encode`'s bytes -> (times, positions), as numpy arrays over those bytes: no parse of every value."""
+    import numpy as np
+
+    head, _, body = bytes(data).partition(b'\n')
+    shape = json.loads(head)
+    frames, joints = int(shape['frames']), int(shape['joints'])
+    if frames < 0 or joints < 0 or len(body) != 8 * frames * (1 + joints):
+        raise ValueError('The episode came back cut short')
+    times = np.frombuffer(body, dtype='<f8', count=frames)
+    positions = np.frombuffer(body, dtype='<f8', offset=8 * frames).reshape(frames, joints)
+    return times, positions
+
+
 def main(argv=None):
-    """`<file> <joint,...>`: the episode's times and those joints' commands, as JSON on stdout; an error on stderr."""
+    """`<file> <joint,...>`: the episode's times and those joints' commands on stdout (`encode`); an error on stderr."""
     path, names = (argv if argv is not None else sys.argv[1:])[:2]
     try:
         times, positions = EpisodeSource.read(path, names.split(','))
     except Exception as exc:
         print(str(exc) or type(exc).__name__, file=sys.stderr)
         return 1
-    json.dump({'times': times.tolist(), 'positions': positions.tolist()}, sys.stdout)
+    sys.stdout.buffer.write(encode(times, positions))
+    sys.stdout.buffer.flush()
     return 0
 
 

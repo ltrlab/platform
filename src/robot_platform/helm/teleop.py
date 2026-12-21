@@ -1359,12 +1359,14 @@ class TeleopCore:
 
     def _replay_read(self, name, *, play):
         """Read episode `name` for this receiver's joints in its own process, off the loop's CPUs: reading a file never
-        holds up a control cycle. The loop takes it once read (_replay_take_read)."""
+        holds up a control cycle. It comes back as raw float64 (episode_source.encode) and this thread builds the
+        source, so nothing here holds the interpreter for long: a JSON parse of it once held the loop's cycles about
+        10 ms (2026-12-21). The loop takes it once read (_replay_take_read)."""
         import subprocess
         import sys
         import threading
 
-        from robot_platform.teleop.episode_source import check_episode
+        from robot_platform.teleop.episode_source import EpisodeSource, check_episode, decode
 
         r, names = self._replay, list(self.source.names)
         check_episode(name)
@@ -1387,38 +1389,37 @@ class TeleopCore:
                     [sys.executable, '-c', code, '\n'.join(sys.path), str(path), ','.join(names)],
                     capture_output=True,
                     timeout=REPLAY_READ_S,
-                    text=True,
                 )
                 if done.returncode:
-                    raise ValueError(done.stderr.strip().splitlines()[-1] if done.stderr.strip() else 'unreadable')
-                data = json.loads(done.stdout)
-                r['read'] = (name, data['times'], data['positions'], play)
+                    error = done.stderr.decode(errors='replace').strip()
+                    raise ValueError(error.splitlines()[-1] if error else 'unreadable')
+                times, positions = decode(done.stdout)
             except Exception as exc:
                 r['read'] = (name, None, f'{name} could not be read: {exc}', play)
+                return
+            try:  # Built here, off the loop: the loop only swaps it in, at its own speed then.
+                source = EpisodeSource(names, times, positions, episode=name)
+            except ValueError as exc:
+                r['read'] = (name, None, f'{name} cannot be replayed: {exc}', play)
+                return
+            r['read'] = (name, source, None, play)
 
         threading.Thread(target=read, name='replay-read', daemon=True).start()
 
     def _replay_take_read(self, previous):
         """The source this cycle: a next episode read meanwhile takes over, paused at its first frame, and the arms
         hold, then engage to it; one that could not be read leaves the last in place, saying why."""
-        from robot_platform.teleop.episode_source import EpisodeSource
-
         r, read = self._replay, self._replay.get('read')
         if read is None:
             return self.source
         r['read'], r['loading'] = None, None
-        name, times, positions, play = read
-        if times is None:
-            r['error'], r['autoplay'], r['engage'] = positions, False, False
-            self.message = f'{self._receiver_name} · {previous} · Replay: {positions}'
-            self._event('replay_read_failed', episode=name, error=positions)
+        name, source, error, play = read
+        if source is None:
+            r['error'], r['autoplay'], r['engage'] = error, False, False
+            self.message = f'{self._receiver_name} · {previous} · Replay: {error}'
+            self._event('replay_read_failed', episode=name, error=error)
             return self.source
-        try:
-            source = EpisodeSource(self.source.names, times, positions, speed=self.source.speed, episode=name)
-        except ValueError as exc:
-            r['error'] = f'{name} cannot be replayed: {exc}'
-            self.message = f'{self._receiver_name} · {previous} · Replay: {r["error"]}'
-            return self.source
+        source.set_speed(self.source.speed)  # The speed now: it may have changed while the episode was read.
         source.paused = not play
         self.source, self.source_spec['episode'] = source, name
         self._event('replay', episode=name, speed=source.speed, duration_s=source.duration, frames=len(source.times))

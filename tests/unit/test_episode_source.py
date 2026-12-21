@@ -1,5 +1,6 @@
 """An episode's recorded commands as the loop's target: the playback clock, interpolation, the end and rewinding."""
 
+import json
 from pathlib import Path
 
 import h5py
@@ -201,3 +202,23 @@ def test_a_recorded_episode_drives_the_receivers_joints_in_their_order(tmp_path)
         EpisodeSource.load(partial, NAMES)
     with h5py.File(path, 'r') as f:  # The recorded commands, not the measured positions.
         assert np.allclose(f['observations/qcmd'][0], [j + 0.001 for j in range(16)])
+
+
+def test_an_episode_goes_back_to_the_loop_as_raw_numbers_not_text(tmp_path, capsysbinary):
+    # A JSON parse of a replay's next episode held the loop's interpreter (2026-12-21): the loop's process now gets
+    # float64 bytes, read back over them with no parse of each value.
+    from robot_platform.teleop import episode_source
+
+    directory = tmp_path / 'live-20261221T000000Z' / 'episodes'
+    record(directory, 6)
+    path = next(directory.glob('*.hdf5'))
+    names = ['left_arm_j1', 'right_gripper']
+    assert episode_source.main([str(path), ','.join(names)]) == 0
+    data = capsysbinary.readouterr().out
+    head = data.split(b'\n', 1)[0]
+    assert json.loads(head) == {'frames': 6, 'joints': 2} and len(data) == len(head) + 1 + 8 * 6 * 3
+    times, positions = episode_source.decode(data)
+    expected_times, expected_positions = EpisodeSource.read(path, names)
+    assert np.array_equal(times, expected_times) and np.array_equal(positions, expected_positions)
+    with pytest.raises(ValueError, match='cut short'):
+        episode_source.decode(data[:-8])
