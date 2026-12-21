@@ -125,7 +125,8 @@ mount. The arms are not moved by this; recording the head adds no work to the ar
 
 ## First live check of format 9
 
-Format 9 has passed offline tests only. Before relying on it, record once on the robot and check the following.
+The 18 episodes recorded on 2026-12-20 pass step 5's checks of the file, apart from how plausible the neck's effort is,
+which nobody has looked at. Steps 6 and 7 are not on record. The whole check:
 
 1. Start a session with both arms and the head live. The head's teleop publishes the pose feed that capture needs.
 2. In Helm's task panel, wait for the three cameras and the head to be fresh. The phase reads "ready for recording".
