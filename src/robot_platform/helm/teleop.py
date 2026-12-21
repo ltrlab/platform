@@ -1241,6 +1241,7 @@ class TeleopCore:
                 task=active_task,
                 describe=info.get('describe'),
             )
+            usable = {row['motor']: tuple(row['usable']) for row in self.derived['report']}
             return PolicySource(
                 names,
                 action_dt=info['action_dt'],
@@ -1249,6 +1250,8 @@ class TeleopCore:
                 start=info.get('start_pose') if self.simulation is not None else None,
                 replan_s=info.get('replan_s'),
                 task=active_task,
+                # The leaders' own ranges (_mapper): a policy's small overshoot is held at the end of one.
+                ranges=[usable[name] for name in names],
             )
         from robot_platform.teleop.episode_source import EpisodeSource
 

@@ -166,3 +166,31 @@ def test_a_policy_is_followed_for_as_long_as_it_asks_before_it_is_asked_again():
     for wrong in (-0.1, 1.0, float('nan'), '0.5'):
         with pytest.raises(ValueError, match='replan_s'):
             source(replan_s=wrong)
+
+
+def test_a_target_just_past_a_joints_end_is_held_there_and_one_far_past_it_is_left_for_the_lifecycle_to_refuse():
+    policy = source(ranges=[(0.0, 5.0), (-1.0, 1.0)])
+    policy.asked(1, 0.0, 'preview')
+    policy.receive(1, [[-0.4, 0.5]], 0.0)
+    assert positions(policy.target('HOLD', 0.1)) == [0.0, 0.5]  # Engage aligns to the end, too.
+    assert policy.snapshot()['at_end'] == ['a']
+    for request, (answer, target, held) in enumerate(
+        [
+            ([-0.0953, 1.15], [0.0, 1.0], ['a', 'b']),  # Either end, within a tenth of each range.
+            ([0.2, -1.0], [0.2, -1.0], []),  # Inside, and at an end exactly: as answered.
+            ([-0.6, 1.3], [-0.6, 1.3], []),  # Further out than prediction error: the lifecycle refuses it.
+        ],
+        start=2,
+    ):
+        policy.asked(request, request, 'rollout')
+        policy.receive(request, [answer], request)
+        policy.previous = None  # No crossfade: this chunk alone.
+        assert positions(policy.target('TELEOP', request)) == target
+        assert policy.snapshot()['at_end'] == held
+    unbounded = source()
+    unbounded.asked(1, 0.0, 'preview')
+    unbounded.receive(1, [[-0.4, 9.0]], 0.0)
+    assert positions(unbounded.target('HOLD', 0.1)) == [-0.4, 9.0] and unbounded.snapshot()['at_end'] == []
+    for bad in ([(0.0, 5.0)], [(0.0, 5.0), (1.0, 1.0)], [(0.0, 5.0), (-1.0, float('nan'))]):
+        with pytest.raises(ValueError, match='range for each'):
+            source(ranges=bad)

@@ -18,6 +18,11 @@ What the arms do, by lifecycle state:
 - A chunk is followed only while it is fresh: within `max_age_s` of its observation (past its last row it holds
   that row). Without one the source gives no target, and the lifecycle treats that as it treats lost leaders.
 - Anything else (disabled, idle, aligning, holding after a pause) asks for nothing new.
+- A target a little past a joint's usable range is held at its end, as a leader pushed past its own end is
+  (absolute_mapping.follow). Demonstrations rest there (a closed gripper, a wrist at its stop), so a policy's small
+  errors land just outside, where the lifecycle refuses the target and stops: the first ACT policy on the arms was
+  stopped after 0.6 s for closing the left gripper 0.075 rad too far (2026-12-21). A target further out than
+  PAST_END of the range is no small error: it goes on unchanged, for the lifecycle to refuse.
 
 The loop sees an ordinary target: every move still goes through the lifecycle (alignment, speed limits) and the
 receiver's limits; the operator's Hold, Return, Disable and the foot switch stay in charge.
@@ -31,6 +36,7 @@ ROLLING = ('TELEOP',)
 LIVE_REFERENCE = ('hold_still',)
 CHECKPOINTS = ('checkpoint:', 'lerobot:', 'remote:')
 MAX_TASK_LEN = 500
+PAST_END = 0.1  # Of a joint's usable range: how far past its end a policy's target is still held at the end.
 
 
 def normalize_task(value):
@@ -76,7 +82,17 @@ def validate_request(payload, *, live):
 
 class PolicySource:
     def __init__(
-        self, names, *, action_dt, max_age_s=1.0, blend_s=0.2, policy=None, start=None, replan_s=None, task=None
+        self,
+        names,
+        *,
+        action_dt,
+        max_age_s=1.0,
+        blend_s=0.2,
+        policy=None,
+        start=None,
+        replan_s=None,
+        task=None,
+        ranges=None,
     ):
         if not names:
             raise ValueError('A policy drives at least one joint')
@@ -92,6 +108,8 @@ class PolicySource:
         self.names, self.policy = tuple(names), policy
         self.task = normalize_task(task) or None
         self.start = self._start_pose(start)  # Offered once, until the first rollout.
+        self.ranges = self._usable_ranges(ranges)  # (low, high) arrays, in the joints' order, or None: as answered.
+        self.at_end = ()  # The joints this cycle's target held at the end of their range.
         self.action_dt, self.max_age_s, self.blend_s = float(action_dt), float(max_age_s), float(blend_s)
         self.chunk = None  # The newest chunk: {'obs_time', 'rows', 'received_at', 'request'}.
         self.previous = None  # The chunk it replaced, faded out over blend_s from the new one's arrival.
@@ -113,6 +131,32 @@ class PolicySource:
         if pose.shape != (len(self.names),) or not np.all(np.isfinite(pose)):
             raise ValueError(f'A policy starts from a position for each of its {len(self.names)} joints')
         return pose
+
+    def _usable_ranges(self, ranges):
+        import numpy as np
+
+        if ranges is None:
+            return None
+        pairs = np.asarray(ranges, dtype=np.float64)
+        if (
+            pairs.shape != (len(self.names), 2)
+            or not np.all(np.isfinite(pairs))
+            or not np.all(pairs[:, 0] < pairs[:, 1])
+        ):
+            raise ValueError(f'A policy needs a (low, high) range for each of its {len(self.names)} joints')
+        return pairs[:, 0], pairs[:, 1]
+
+    def _within_range(self, q):
+        import numpy as np
+
+        self.at_end = ()
+        if self.ranges is None:
+            return q
+        low, high = self.ranges
+        held = np.clip(q, low, high)
+        near = (held != q) & (np.abs(held - q) <= PAST_END * (high - low))
+        self.at_end = tuple(name for name, past in zip(self.names, near) if past)
+        return np.where(near, held, q)
 
     # -- the worker's side ------------------------------------------------------------------
 
@@ -239,6 +283,7 @@ class PolicySource:
             self.pause()
             return None
         self.sequence += 1
+        q = self._within_range(q)
         return [
             dict(name=name, position=float(value), sampled_at=now, sequence=self.sequence)
             for name, value in zip(self.names, q)
@@ -263,4 +308,5 @@ class PolicySource:
             inference_ms=self.inference_ms,
             chunk_age_s=None if chunk is None or now is None else round(now - chunk['obs_time'], 3),
             error=self.last_error,
+            at_end=list(self.at_end),
         )

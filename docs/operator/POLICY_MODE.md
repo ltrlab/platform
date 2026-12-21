@@ -80,7 +80,10 @@ robot the operator raises the arms with the leaders and hands over ([LIVE_POLICY
   `tcp://<server-address>:<port>` (timeout 800 ms, below the 1 s chunk freshness bound). Both warm up before reporting
   ready. See [Training](../data/TRAINING.md).
 - **Safety:** every target goes through the lifecycle (alignment speed, speed caps, settle), the receiver's limits, H and X, the
-  pedals and the foot switch, as a leader target does. A policy session records with `policy` authority, never `human`.
+  pedals and the foot switch, as a leader target does. A target just past a joint's usable range is held at the end of
+  it, as a leader pushed past its own end is: demonstrations rest there, so a policy's small errors land outside. One
+  more than a tenth of the range past the end still stops following, and the arms hold. The state's
+  `teleop.policy.at_end` names the joints held. A policy session records with `policy` authority, never `human`.
 
 ## Next
 
