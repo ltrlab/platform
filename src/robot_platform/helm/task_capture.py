@@ -25,6 +25,10 @@ EPISODE_CLOSE_S = 5.0  # A failed episode's partial file closes within this, as 
 START_WAIT_S = 1.0  # A start waits this long for samples that line up, then is refused with the reason.
 
 
+class HeadStale(ValueError):
+    """No head pose sample within the head's age bound (head.max_age_s) of an observation's cutoff."""
+
+
 class AdmissionExpired(ValueError):
     """A receiver sample older than the capture's age bound (max_receiver_age_s) where a frame would be admitted."""
 
@@ -175,7 +179,7 @@ class HeadCache:
                 if cutoff - sample['sampled_at'] > self.config['max_age_s']:
                     break
                 return sample
-        raise ValueError('head: no fresh head pose sample at the observation cutoff (is a live head running?)')
+        raise HeadStale('head: no fresh head pose sample at the observation cutoff (is a live head running?)')
 
     def status(self, now):
         row = self.samples[-1] if self.samples else None
@@ -793,7 +797,22 @@ class LiveTaskCapture:
                                 raise
                         else:
                             frames = cache.select(sample['source_time'])
-                            head_sample = head.select(sample['source_time'])
+                            try:
+                                head_sample = head.select(sample['source_time'])
+                            except HeadStale:
+                                # The head's newest row is older than its age bound at this sample: its feed paused,
+                                # or this process did and has not read the rows that came meanwhile (live
+                                # 2026-12-22, 38 s into an episode, the head's receiver running and unfaulted: the
+                                # episode failed on that one frame). Nothing is written and no row is taken past its
+                                # bound; later polls pair a newer sample with a fresh row, as a frame waiting for a
+                                # camera does, until a period after the frame was due. A head that stays silent
+                                # still ends the episode, then at the latest.
+                                if retry_until is None:
+                                    retry_until = (next_frame or now) + period
+                                if now >= retry_until:
+                                    raise
+                                retries += 1
+                                head_sample = None
                             sources = (
                                 sample['source_time'],
                                 *(frames[n]['publisher_time'] for n in self.camera_roles),
@@ -802,7 +821,9 @@ class LiveTaskCapture:
                             # Until one comes, look again on the next poll (10 ms at most, sooner when a camera
                             # publishes), not a whole period later: the slowest camera (the head, ~15 fps) then paces
                             # a steady rate instead of gaps of one and two periods (demo 1, 2026-10-21).
-                            if last_sources is None or all(a > b for a, b in zip(sources, last_sources)):
+                            if head_sample is not None and (
+                                last_sources is None or all(a > b for a, b in zip(sources, last_sources))
+                            ):
                                 try:
                                     self._append_frame(writer, sample, frames, head_sample, retries=retries)
                                 except AdmissionExpired:

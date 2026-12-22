@@ -757,6 +757,29 @@ def test_a_receiver_that_stalls_after_a_frame_expired_in_preparation_still_fails
     assert 'Receiver sample expired' in writers[0].error
 
 
+def test_a_head_pose_feed_that_pauses_briefly_is_waited_for_and_one_that_stays_silent_fails_the_episode(socket_capture):
+    # Live 2026-12-22 (live-20261222T220440Z): 38 s into an episode one frame found the head's newest row older than
+    # its 0.1 s bound and the episode failed, the head's receiver running and unfaulted. A frame now waits for a fresh
+    # row until a period after it was due; no row is ever taken past the bound.
+    capture, writers, pump = socket_capture
+    pump(lambda: capture.snapshot()['capture_ready'])
+    capture.command('start_record')
+    pump(lambda: writers and len(writers[0].frames) >= 3)
+    # The feed pauses for a little longer than its age bound, then resumes: the episode goes on.
+    start = pump.clock[0]
+    pump(lambda: pump.clock[0] >= start + capture.config['head']['max_age_s'] + 0.03, missing=('head_pose',))
+    count = len(writers[0].frames)
+    pump(lambda: len(writers[0].frames) >= count + 3)
+    assert writers[0].error is None and not failed_episode(capture)
+    for frame in writers[0].frames:
+        assert 0 <= frame['source_time'] - frame['head']['time'] <= capture.config['head']['max_age_s']
+    assert max(frame['task_state']['admission_retries'] for frame in writers[0].frames) >= 1
+    # A head that stays silent still ends the episode.
+    pump(lambda: failed_episode(capture), missing=('head_pose',))
+    assert 'no fresh head pose sample' in writers[0].error and not writers[0].complete
+    assert not capture.snapshot()['failed']
+
+
 def test_socket_worker_aborts_stalled_receiver_without_completed_episode(socket_capture):
     capture, writers, pump = socket_capture
     pump(lambda: capture.snapshot()['capture_ready'])
