@@ -15,6 +15,7 @@ Teleop, the servo sweep and Minerva Check exclude each other.
 import asyncio
 import contextvars
 import json
+import math
 from pathlib import Path
 import secrets
 import socket
@@ -1105,19 +1106,31 @@ def create_app(
         not_checking()
         if tune.active:
             raise ValueError('A sweep or a return is already running')
+        return await return_one(arm)
+
+    async def read_arm(arm):
+        """`arm`'s return offer (helm.arm_return) from fresh readings. Helm connects the stopped reader itself where
+        it is down (as Connect does: it reads the arm, motors off) and waits for its first reading."""
+        from . import arm_return as returns
+
         loop = asyncio.get_running_loop()
         if not link.running:
-            live_view.set_enabled(True)  # As Connect does: the stopped reader reads the arm, motors off.
+            live_view.set_enabled(True)
             link.connect()
-        deadline = loop.time() + 15.0
+        deadline = loop.time() + returns.READ_WAIT_S
         while True:
             try:
-                offer = arm_return.show(arm)
-                break
-            except ValueError as exc:
-                if 'Connect to the motors first' not in str(exc) or loop.time() > deadline:
+                return arm_return.show(arm)
+            except returns.NotRead:
+                if loop.time() > deadline:
                     raise
                 await asyncio.sleep(0.3)
+
+    async def return_one(arm, started=None):
+        """Read `arm`, return it to its reference from that reading and wait until it is there and disabled.
+        `started(offer)` is told once it moves."""
+        loop = asyncio.get_running_loop()
+        offer = await read_arm(arm)
         moving = [joint for joint in offer['joints'] if joint['moves']]
         off = {joint['label']: round(joint['offset'], 3) for joint in moving}
         if not moving:
@@ -1128,6 +1141,8 @@ def create_app(
         power_ok()
         await take_motors()
         arm_return.start(offer)
+        if started is not None:
+            started(offer)
         deadline = loop.time() + offer['seconds'] + 60.0
         await asyncio.sleep(1.0)
         while tune.active and loop.time() < deadline:
@@ -1141,6 +1156,61 @@ def create_app(
             'message': view.get('message'),
             'fault': view.get('fault'),
         }
+
+    return_all_task = []  # The running Return to zero, so it is not collected while it runs.
+
+    async def run_return_all():
+        """Return to zero: the left arm, then the right, each read and returned (return_one); then both read again."""
+        run = arm_return.run
+        try:
+            for arm in ('left', 'right'):
+                run.update(arm=arm, message=f'Reading the {arm} arm.')
+
+                def moving(offer, arm=arm):
+                    run['message'] = f'Returning the {arm} arm: about {math.ceil(offer["seconds"])} s.'
+
+                result = await return_one(arm, moving)
+                if result.get('note'):
+                    run['arms'][arm] = 'already at zero'
+                elif result['returned']:
+                    run['arms'][arm] = 'returned'
+                else:
+                    raise ValueError(
+                        f'The {arm} arm did not finish returning: {result.get("fault") or result.get("message")}'
+                    )
+            # Read both again: an arm stopped on its way (Stop, the foot switch) is said to be where it is.
+            for arm in ('left', 'right'):
+                run.update(arm=arm, message=f'Checking the {arm} arm.')
+                offer = await read_arm(arm)
+                off = [joint['label'] for joint in offer['joints'] if joint['moves']]
+                if off:
+                    raise ValueError(
+                        f'The {arm} arm is still off its zero pose ({", ".join(off)}): press Return to zero again'
+                    )
+            run.update(phase='done', arm=None, message='Both arms are at their zero pose, disabled.')
+        except Exception as exc:
+            run.update(phase='failed', message=str(exc))
+        finally:
+            arm_return.offer = None
+            return_all_task.clear()
+
+    async def arms_return_all(request):
+        """Return to zero (helm.arm_return): one confirmed press returns both arms to their reference, the left and
+        then the right, and disables them. Helm connects to read them itself. Its progress is state.arm_return.run."""
+        payload = await body(request)
+        need_tune()
+        if payload != {'confirm': True}:
+            raise ValueError('Expected confirm: true')
+        if teleop is not None and teleop.active:
+            raise ValueError('Stop the session first: the arms return with no session running')
+        not_checking()
+        if return_all_task:
+            raise ValueError('The arms are already returning')
+        zero_settled()
+        power_ok()
+        arm_return.run = {'phase': 'running', 'arm': None, 'message': 'Connecting to read the arms.', 'arms': {}}
+        return_all_task.append(asyncio.create_task(run_return_all()))
+        return state_response()
 
     async def agent_grant(request):
         """Let the agent start live sessions and enable the motors itself, or stop letting it ({'enabled': bool}).
@@ -1792,29 +1862,6 @@ def create_app(
         tune.start(confirm=payload.get('confirm') is True)
         return state_response()
 
-    async def arms_return(request):
-        """Return to reference (helm.arm_return): an arm from where it rests to its reference. Without confirm: the
-        offer, from the stopped link's readings (the 3D view shows them). With confirm: the arm must still read as
-        offered; the link disconnects and the return starts from that pose."""
-        payload = await body(request)
-        need_tune()
-        if not set(payload) <= {'arm', 'confirm'} or payload.get('arm') not in ('left', 'right'):
-            raise ValueError('Expected arm (left or right), and optionally confirm')
-        if teleop is not None and teleop.active:
-            raise ValueError('Stop the teleop session before returning an arm')
-        not_checking()
-        if tune.active:
-            raise ValueError('Stop the sweep before returning an arm')
-        if payload.get('confirm') is not True:
-            arm_return.show(payload['arm'])
-            return state_response()
-        offer = arm_return.confirm(payload['arm'])
-        zero_settled()
-        power_ok()
-        await take_motors()  # The live receiver needs the CAN links; the reader must be down.
-        arm_return.start(offer)
-        return state_response()
-
     async def tune_key(request):
         payload = await body(request)
         need_tune()
@@ -1966,7 +2013,7 @@ def create_app(
     app.router.add_post('/api/helm/maps/capture', map_capture)
     app.router.add_post('/api/helm/tune/configure', tune_configure)
     app.router.add_post('/api/helm/tune/start', tune_start)
-    app.router.add_post('/api/helm/arms/return', arms_return)
+    app.router.add_post('/api/helm/arms/return-all', arms_return_all)
     app.router.add_post('/api/helm/tune/key', tune_key)
     app.router.add_post('/api/helm/tune/stop', tune_stop)
     app.router.add_post('/api/helm/tune/save', tune_save)

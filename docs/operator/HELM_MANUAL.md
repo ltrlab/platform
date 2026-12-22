@@ -383,11 +383,13 @@ reference and disables it. After three trips while lowering the arm is left held
 **Finish (X)** returns the joint under test to its reference, then disables. **Disable (H)** removes torque at once (Helm asks
 first).
 
-**Return to reference** (Teleop, under Start session: Left arm, Right arm; `helm/arm_return.py`) brings an arm that rests off
-its reference (moved while limp; a live start refuses an arm more than 0.1 rad from it) back, slowly and together along one
-straight joint-space line: Connect, so the 3D view shows the arm as its drives read it; press it, compare the model with the
-real arm and confirm; Helm refuses stale readings or ones outside the swept range, and the arm is disabled at the reference.
-It runs on the sweep's loop, so not beside a sweep or a session. With the agent's grant the agent may ask for it too
+**Return to zero** (Teleop, under Start session; `helm/arm_return.py`) brings both arms back to their zero pose when
+they rest off it (moved while limp; a live start refuses an arm more than 0.1 rad from it). One button, one confirmation:
+Helm connects and reads the arms itself, returns the left arm and then the right, each slowly and together along one
+straight joint-space line, disables them, and reads both again before it says they are at zero. An arm already there does
+not move. Helm refuses stale readings or ones outside the swept range and says which joint; the line beside the button
+shows which arm is in hand and how it ended. It runs on the sweep's loop, so not beside a sweep or a session. The head
+returns to its own reference when a session ends. With the agent's grant the agent may return an arm too
 (`return_arm`: [an AI agent at the controls](AGENT_MCP.md)).
 
 **What it chooses**, per joint, with reasons on its card: the stiffest stiffness that holds quietly (torque ripple at rest at

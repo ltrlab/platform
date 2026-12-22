@@ -2680,8 +2680,15 @@ function renderTeleop(t) {
   renderPolicy(t, policyMode, running || starting);
   renderHeadsetArms(t, headsetDrives);
   renderAgent(t, agentDrives);
-  // Return to reference: on the robot, between sessions (helm/arm_return.py; the sweep's loop runs it).
-  $('t-return').hidden = !last?.arm_return || running || starting || !!last?.tune?.phase?.match(/running|starting/);
+  // Return to zero: on the robot, between sessions (helm/arm_return.py; the sweep's loop runs it). One button for
+  // both arms; while it runs the button is off and the line beside it says which arm is in hand.
+  const returning = last?.arm_return?.run;
+  const returnRunning = returning?.phase === 'running';
+  $('t-return').hidden =
+    !last?.arm_return || running || starting || (!returnRunning && !!last?.tune?.phase?.match(/running|starting/));
+  $('t-return-all').disabled = returnRunning;
+  $('t-return-status').textContent = returning?.message || '';
+  $('t-return-status').dataset.tone = returning?.phase === 'failed' ? 'bad' : returning?.phase === 'done' ? 'good' : '';
   renderTeleopMode(t, mode);
   const where = t.target === 'jetson' ? "ON MINERVA'S JETSON" : 'ON THIS PC';
   const eyebrow = $('t-eyebrow');
@@ -2880,43 +2887,23 @@ function renderAgent(t, shown) {
   $('t-agent-grant').checked = view.grant.checked;
   $('t-agent-grant-note').textContent = view.grant.note;
 }
-// Return to reference (helm/arm_return.py): an arm from where it rests back to its reference, slowly, then disabled.
-// The offer comes from the stopped reader's readings, which the 3D view draws: the operator compares them with the arm.
-for (const button of document.querySelectorAll('#t-return button')) {
-  button.onclick = () => {
-    const arm = button.dataset.returnArm;
-    act('/api/helm/arms/return', { arm }, () => {
-      const offer = last?.arm_return?.offer;
-      const moving = (offer?.joints || []).filter((joint) => joint.moves);
-      if (!moving.length) return `The ${arm} arm is already at its reference.`;
-      const other = arm === 'left' ? 'right' : 'left';
-      const offsets = moving.map(
-        (joint) => `${joint.label} ${joint.offset >= 0 ? '+' : ''}${joint.offset.toFixed(2)} rad`,
-      );
-      askConfirm(
-        'return',
-        arm,
-        `Return the ${arm} arm to its reference?`,
-        [
-          'The 3D view shows the arm as its drives read it now. Compare it with the real arm: they must match.',
-          `Off its reference: ${offsets.join(', ')}.`,
-          `The whole arm returns together along one line, the joint farthest out at ${offer.speed} rad/s: about ` +
-            `${Math.ceil(offer.seconds)} s. Then the arm is disabled, hanging.`,
-          "The foot switch (e-stop) is in your hand throughout, and the arm's path is clear.",
-          `The ${other} arm stays disabled. Helm disconnects from the motors to start.`,
-        ],
-        `Return the ${arm} arm`,
-        () =>
-          act(
-            '/api/helm/arms/return',
-            { arm, confirm: true },
-            `Returning the ${arm} arm: checking it is still where you confirmed it.`,
-          ),
-      );
-      return 'Compare the 3D view with the arm, then confirm.';
-    });
-  };
-}
+// Return to zero (helm/arm_return.py): both arms from where they rest back to their zero pose, slowly, the left and
+// then the right, then disabled. One button and one confirmation: Helm connects and reads the arms itself.
+$('t-return-all').onclick = () => {
+  askConfirm(
+    'return',
+    'both',
+    'Return both arms to zero?',
+    [
+      'Helm reads both arms, then returns the left arm and then the right to their zero pose, slowly, and disables them.',
+      'Each arm moves as a whole along one line. An arm already at zero does not move.',
+      'Nothing moves from a reading that is stale or outside its swept range: Helm stops and says which joint.',
+      "The foot switch (e-stop) is in your hand throughout, and both arms' paths down are clear.",
+    ],
+    'Return to zero',
+    () => act('/api/helm/arms/return-all', { confirm: true }, 'Returning both arms to zero: reading them first.'),
+  );
+};
 
 // The operator's grant (helm/agent.py AgentGrant): the agent starts Live both-arm sessions and enables the motors
 // itself. Switching it on asks for the live confirmation once; switching it off takes it back at once.

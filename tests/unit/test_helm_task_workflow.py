@@ -60,7 +60,7 @@ def test_simulation_api_cannot_connect_check_zero_tune_or_select_live(helm, tmp_
                 ('/grippers/zero', {'motor': 'left_gripper', 'confirm': True}),
                 ('/tune/configure', {'arm': 'left'}),
                 ('/tune/start', {'confirm': True}),
-                ('/arms/return', {'arm': 'right', 'confirm': True}),
+                ('/arms/return-all', {'confirm': True}),
                 ('/limits/save', {}),
                 ('/teleop/target', {'target': 'jetson'}),
                 ('/teleop/receiver', {'mode': 'live', 'arm': 'both'}),

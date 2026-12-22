@@ -3694,6 +3694,12 @@ body:is(
 .arm-return[hidden] {
   display: none;
 }
+#t-return-status[data-tone='bad'] {
+  color: var(--bad, #b42318);
+}
+#t-return-status[data-tone='good'] {
+  color: var(--good, #1a7f37);
+}
 
 /* Settings → Paired devices (helm.js renderPairing). */
 .pairing-devices {

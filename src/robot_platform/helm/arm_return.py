@@ -7,14 +7,24 @@ on the sweep's loop in its 'return' mode (TuneSession.start_return): the live re
 profile's collision checks, the whole arm along one line with the joint farthest out at its characterize speed, then
 disabled where it hangs.
 
-Two steps, as before it moved here: the offer (ArmReturn.show), from the stopped reader's fresh readings, which the
-operator compares with the real arm (the 3D view draws them); then the confirm (ArmReturn.confirm), which reads the arm
-again and refuses if it moved since it was shown.
+The operator's Return to zero (helm.server's /api/helm/arms/return-all) is one button and one confirmation for both
+arms: Helm connects the stopped reader itself, reads each arm, returns the left and then the right, and reads both
+again to say they arrived (the user, 2026-12-22: no separate Connect, no per-arm offer to compare first). What a
+return still refuses is what cannot be moved from safely: a reading that is not fresh, or one outside its swept range.
+Underneath it is the same offer (ArmReturn.show) and confirm (ArmReturn.confirm), one straight after the other: the
+confirm reads the arm again and refuses if it moved in between. `ArmReturn.run` is that button's progress.
 """
 
 from copy import deepcopy
 
 ARMS = ('left', 'right')
+READ_WAIT_S = 15.0  # How long a return waits for the reader it connected to give a fresh reading of the arm.
+
+
+class NotRead(ValueError):
+    """The arm's drives have no fresh reading yet: the reader is down or has only just connected."""
+
+
 RETURN_MOVED_RAD = 0.02  # A confirmed return starts only if no joint moved more than this since it was shown.
 READING_AGE_S = 2.0
 
@@ -31,10 +41,7 @@ def return_offer(helm, profile, arm):
     # 0.75 s live-edit limit, which refused a return between two fresh frames (2026-09-30). The confirm, the live
     # start's stopped scan and the receiver's start gate each check the pose again.
     if not helm.fresh(limit=READING_AGE_S):
-        raise ValueError(
-            'Connect to the motors first (Connect, top right): the 3D view then shows the arm '
-            'as its drives read it, to compare with the real arm'
-        )
+        raise NotRead(f"The {arm} arm's drives gave no reading in the last {READING_AGE_S:g} s")
     limits = (helm.saved_limits or {}).get('joints') or {}
     motors = [motor for motor in helm.reference['motors'] if motor['name'].startswith(f'{arm}_')]
     if any(motor['name'] not in limits for motor in motors):
@@ -85,6 +92,9 @@ class ArmReturn:
     def __init__(self, helm, tune):
         self.helm, self.tune = helm, tune
         self.offer = None  # The return last shown, until confirmed or replaced.
+        # Return to zero's progress, None until it is first pressed: {'phase': 'running', 'done' or 'failed', 'arm':
+        # the one in hand, 'message', 'arms': {arm: 'returned' or 'already at zero'}}.
+        self.run = None
 
     def show(self, arm):
         self.offer = return_offer(self.helm, self.tune.profile, arm)
@@ -109,4 +119,4 @@ class ArmReturn:
         self.tune.start_return(offer['arm'], {row['motor']: row['position'] for row in offer['joints']})
 
     def snapshot(self):
-        return {'offer': deepcopy(self.offer)}
+        return {'offer': deepcopy(self.offer), 'run': deepcopy(self.run)}

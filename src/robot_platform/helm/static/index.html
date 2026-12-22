@@ -343,13 +343,14 @@
                 </div>
                 <button id="teleop-session" class="primary">Start session</button>
               </div>
-              <div class="arm-return" id="t-return" role="group" aria-label="Return to reference" hidden>
-                <span
-                  title="Bring an arm from where it rests back to its reference, slowly, then disable it: a live start refuses an arm more than 0.1 rad from it. Connect first: the 3D view shows the arm as its drives read it."
-                  >Return to reference</span
+              <div class="arm-return" id="t-return" role="group" aria-label="Return to zero" hidden>
+                <button
+                  id="t-return-all"
+                  title="Bring both arms from where they rest back to their zero pose, slowly, the left and then the right, and disable them. Helm reads the arms itself first. A live start refuses an arm more than 0.1 rad from its zero pose."
                 >
-                <button data-return-arm="left">Left arm</button>
-                <button data-return-arm="right">Right arm</button>
+                  Return to zero
+                </button>
+                <span id="t-return-status" role="status"></span>
               </div>
               <ol class="phase-stages" aria-label="Lifecycle stages">
                 <li data-phase-stage="off">Off</li>
