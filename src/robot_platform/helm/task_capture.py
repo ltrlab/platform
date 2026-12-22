@@ -790,10 +790,15 @@ class LiveTaskCapture:
                         try:
                             self._ready(sample, now, require_commands=True)
                         except AdmissionExpired:
-                            # Just after a frame expired in its preparation (below), the receiver's newer sample can
-                            # be a poll away, the same pause having held up its delivery: it is waited for until the
-                            # retry ends. A stalled receiver still ends the episode, then at the latest.
-                            if retry_until is None or now >= retry_until:
+                            # The newest receiver sample is past its age bound where a frame is due: just after a
+                            # frame expired in its preparation (below), or with this process paused across the tick
+                            # (live 2026-12-22, live-20261222T221024Z: 4 min into a session, six episodes kept, the
+                            # arms' loop on time with no deadline missed), the newer sample can be a poll away. It
+                            # is waited for until a period after the frame was due; no sample is ever admitted past
+                            # the bound. A stalled receiver still ends the episode, then at the latest.
+                            if retry_until is None:
+                                retry_until = (next_frame or now) + period
+                            if now >= retry_until:
                                 raise
                         else:
                             frames = cache.select(sample['source_time'])
