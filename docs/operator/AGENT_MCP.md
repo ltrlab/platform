@@ -38,7 +38,7 @@ pictures): for scripts, and for checking the endpoint by hand.
 | When | Tools |
 | --- | --- |
 | Always | `status` (the session, each arm's joints, limits, gripper and hand position, the move, the head, the recording) and `camera` (a picture from `head`, `left_wrist` or `right_wrist`) |
-| In an agent session, once enabled | `engage` (from Hold only), `move_arms` (joint angles or deltas, gripper openings, or the named poses `ready` and `reference`), `move_hand` (the tool point by up to 15 cm in the base frame), `grip`, `stop_move`, `look` (pan and tilt), `hold`, `return_to_reference` (X), `record` (start or stop) |
+| In an agent session, once enabled | `engage` (from Hold only), `move_arms` (joint angles or deltas, gripper openings, or the named poses `ready` and `reference`), `move_hand` (the tool point by up to 15 cm in the base frame), `follow_path` (joint waypoints as one move, without stopping at them), `grip`, `stop_move`, `look` (pan and tilt), `hold`, `return_to_reference` (X), `record` (start or stop; with stop, the attempt's outcome) |
 | In simulation; on the robot with the operator's grant | `start_session` (in simulation after setting up the task scene; on the robot Live on both arms) and `power_on` (Idle, then Enable) |
 | On the robot with the operator's grant, no session running | `return_arm`: Return to reference (`helm/arm_return.py`) for an arm a start refused as off its reference: it connects to read the arm, refuses stale readings or ones outside the swept range, returns it slowly and leaves it disabled, hanging |
 | Any time | `stop_session`: the arms are lowered first, as for any device |
@@ -78,6 +78,11 @@ Before a move reaches the loop, Helm checks it (`AgentPlanner.check`):
   their swept limits keep them off it;
 - `move_hand`: the joints that put the tool point there are solved from where the arm is (the headset's solver,
   `teleop/arm_ik.py`), and refused if the hand would land more than 3 mm short.
+- `follow_path`: one or both arms through a list of joint waypoints as one move. The arms do not stop at the
+  waypoints: straight joint lines between them, and one speed profile over the whole path that rises over 0.8 s,
+  cruises with the slowest joint at its agent speed, and falls over 0.8 s. A joint turns at most 0.3 rad between
+  waypoints (a path is given finely), a path has at most 600 waypoints and takes at most 90 s. It is checked along
+  its whole length as a move is, and the clearance is held against where the path starts.
 
 The loop then checks the range and the speed again (`AgentSource.command`), and everything goes through the lifecycle
 and the receiver as any target does.
@@ -92,6 +97,11 @@ An agent session records like any Live both arms session: Record from the agent 
 frame's `authority` is `agent` (docs/data/EPISODE_FORMAT.md). The LeRobot export refuses an episode an agent drove:
 it is never a human demonstration. Such episodes are for trying things, checking the pipeline and the cameras, and
 measuring how the arms follow their commands.
+
+`record` with `stop` takes how the agent says the attempt went: `outcome` (`success` or `failure`) and a `note`. It is
+written as one line of `agent-episodes.jsonl` in the session's evidence folder, beside `episodes/`: the episode's file
+name, the outcome, the note, the frame count and the task. The outcome is the agent's own judgement (from the cameras,
+say), not a measurement.
 
 ## What this has been checked on
 

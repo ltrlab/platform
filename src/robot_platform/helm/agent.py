@@ -66,6 +66,9 @@ SETTLE_S, SETTLED_RAD = (
 CAMERA_WAIT_S = 6.0
 CAMERA_LINGER_S = 60.0  # A camera subscription is kept this long after its last use, so the next is quick.
 ARMS = ('left', 'right')
+OUTCOMES = ('success', 'failure')  # How the agent says an attempt it recorded went (record stop).
+NOTE_LENGTH = 500
+OUTCOME_LOG = 'agent-episodes.jsonl'  # In the session's evidence folder, beside episodes/: one line an episode.
 FRAME = (
     "Minerva's base frame, metres: +x toward her left, -y ahead (the way she faces), +z up; the hands' rotation is "
     'roll, pitch, yaw about x, y, z (radians).'
@@ -293,26 +296,49 @@ class AgentPlanner:
                 f'Too far at once: {", ".join(f"{n} {t:.2f} rad" for n, t in far.items())}; one move turns a joint '
                 f'at most {MAX_STEP_RAD:g} rad'
             )
-        arm_turns = [turn for name, turn in turns.items() if name not in grippers]
-        steps = max(1, math.ceil(max(arm_turns, default=0.0) / PATH_STEP_RAD))
+        return self._clear(start, [goal])
+
+    def check_path(self, start, points):
+        """Refuse a path from `start` through `points` ([{motor: rad}], each naming the same motors) with a point out
+        of range or a stretch that brings keep-out shapes together. The clearance is held against where the path
+        starts, as a move's is, along every stretch of it. Returns what was checked."""
+        for index, point in enumerate(points):
+            for name, value in point.items():
+                low, high = self.rows[name]['usable']
+                if not low <= value <= high:
+                    raise AgentError(
+                        f'{name} would leave its usable range at point {index} ({value:.3f} rad, range {low:.3f} to '
+                        f'{high:.3f})'
+                    )
+        return self._clear(start, points)
+
+    def _clear(self, start, points):
+        """The keep-out check along the straight joint lines from `start` through `points`, every PATH_STEP_RAD."""
+        grippers = {motor for motor, _, _ in self.grippers.values()}
         before = self._near(start)
         touching = sorted(f'{a} / {b}' for (a, b), d in before.items() if d <= 0.0)
-        closest = None
-        for k in range(1, steps + 1):
-            share = k / steps
-            pose = dict(start)
-            pose.update({name: start[name] + (goal[name] - start[name]) * share for name in goal})
-            for shapes, distance in self._near(pose).items():
-                allowed = before[shapes] - DEEPER_M if shapes in before else CLEARANCE_M
-                if distance < allowed:
-                    raise AgentError(
-                        f'The path brings {shapes[0]} and {shapes[1]} within {distance * 1000:.0f} mm '
-                        f'({share:.0%} of the way): choose another way'
-                    )
-                closest = distance if closest is None else min(closest, distance)
+        closest, samples, last = None, 0, dict(start)
+        for index, point in enumerate(points):
+            turn = max((abs(point[name] - last[name]) for name in point if name not in grippers), default=0.0)
+            steps = max(1, math.ceil(turn / PATH_STEP_RAD))
+            for k in range(1, steps + 1):
+                share = k / steps
+                pose = dict(last)
+                pose.update({name: last[name] + (point[name] - last[name]) * share for name in point})
+                for shapes, distance in self._near(pose).items():
+                    allowed = before[shapes] - DEEPER_M if shapes in before else CLEARANCE_M
+                    if distance < allowed:
+                        where = f'{share:.0%} of the way' + (f' to point {index}' if len(points) > 1 else '')
+                        raise AgentError(
+                            f'The path brings {shapes[0]} and {shapes[1]} within {distance * 1000:.0f} mm '
+                            f'({where}): choose another way'
+                        )
+                    closest = distance if closest is None else min(closest, distance)
+            samples += steps
+            last = {**last, **point}
         # Shapes already touching where the move starts cannot be told to come closer (a keep-out distance stops at 0).
         return {
-            'samples': steps,
+            'samples': samples,
             'closest_m': None if closest is None else round(closest, 4),
             'touching_at_start': touching[:6],
         }
@@ -443,6 +469,24 @@ TOOLS = [
         ),
     },
     {
+        'name': 'follow_path',
+        'description': (
+            'Move one or both arms through a list of joint waypoints (CAD angles) as one move: the arms do not stop at '
+            'the waypoints, and start and stop once (straight joint lines between waypoints, one smooth profile over '
+            'the whole path, every joint under the agent speed). Give the path finely: a joint turns at most 0.3 rad '
+            'between waypoints. With both arms, the two lists have the same length. Checked along its whole length '
+            'as move_arms checks a move (the table and objects are not in this check: look first).'
+        ),
+        'inputSchema': _schema(
+            {
+                'left': {'type': 'array', 'items': _JOINTS, 'minItems': 1},
+                'right': {'type': 'array', 'items': _JOINTS, 'minItems': 1},
+                'duration_s': _DURATION,
+                'wait': _WAIT,
+            }
+        ),
+    },
+    {
         'name': 'grip',
         'description': "Set one gripper's opening: 0 closed, 1 open.",
         'inputSchema': _schema(
@@ -482,9 +526,17 @@ TOOLS = [
         'name': 'record',
         'description': (
             "Start or stop recording an episode (the robot's cameras and joints; every frame labelled agent). Start "
-            'while the arms hold or follow.'
+            'while the arms hold or follow. With stop, say how the attempt went: outcome success or failure, and a '
+            "note; it is written beside the episodes in the session's agent-episodes.jsonl."
         ),
-        'inputSchema': _schema({'action': {'type': 'string', 'enum': ['start', 'stop']}}, ['action']),
+        'inputSchema': _schema(
+            {
+                'action': {'type': 'string', 'enum': ['start', 'stop']},
+                'outcome': {'type': 'string', 'enum': list(OUTCOMES)},
+                'note': {'type': 'string', 'maxLength': NOTE_LENGTH},
+            },
+            ['action'],
+        ),
     },
     {
         'name': 'stop_session',
@@ -943,9 +995,13 @@ class AgentDesk:
         await self._off(lambda: self.teleop.key('X'))
         return {'asked': 'return', 'note': 'The arms lower slowly to the reference; the operator enables them again'}
 
-    async def tool_record(self, action):
+    async def tool_record(self, action, outcome=None, note=None):
         if action not in ('start', 'stop'):
             raise AgentError('record takes start or stop')
+        if outcome is not None and (action != 'stop' or outcome not in OUTCOMES):
+            raise AgentError('outcome is success or failure, given with stop')
+        if note is not None and (action != 'stop' or not isinstance(note, str) or len(note) > NOTE_LENGTH):
+            raise AgentError(f'note is text of at most {NOTE_LENGTH} characters, given with stop')
         self._agent_view()
         hook = (self.hooks or {}).get('record')
         if hook is None:
@@ -968,7 +1024,10 @@ class AgentDesk:
                 f'Recording did not {action}: '
                 + (last.get('error') or recording.get('error') or 'the capture did not start within 10 s')
             )
-        return {'recording': recording}
+        result = {'recording': recording}
+        if action == 'stop' and (outcome is not None or note is not None):
+            result['outcome'] = await self._off(lambda: _log_outcome(recording, outcome, note))
+        return result
 
     async def tool_stop_session(self):
         await self._off(self._need_teleop().stop)
@@ -1062,6 +1121,47 @@ class AgentDesk:
             raise AgentError('Nothing to move: give left, right, left_gripper or right_gripper')
         return await self._move(planner, target, goal, duration_s, wait, named=pose is not None)
 
+    async def tool_follow_path(self, left=None, right=None, duration_s=None, wait=True):
+        from robot_platform.teleop.agent_source import MAX_PATH_DURATION_S, MAX_PATH_POINTS, shortest_path_duration
+
+        agent = self._agent_view()
+        planner = await self._setup_planner()
+        start = self._following(agent)
+        given = {arm: path for arm, path in (('left', left), ('right', right)) if path is not None}
+        if not given:
+            raise AgentError('Nothing to follow: give left or right')
+        if type(wait) is not bool:
+            raise AgentError('wait is true or false')
+        for arm, path in given.items():
+            if arm not in planner.arms:
+                raise AgentError(f'This session has no {arm} arm')
+            if not isinstance(path, list) or not 1 <= len(path) <= MAX_PATH_POINTS:
+                raise AgentError(f'{arm} is a list of 1 to {MAX_PATH_POINTS} waypoints')
+            for joints in path:
+                if not isinstance(joints, list) or len(joints) != 6 or not all(_finite(q) for q in joints):
+                    raise AgentError(f'Each {arm} waypoint is six finite joint angles')
+        if len({len(path) for path in given.values()}) != 1:
+            raise AgentError('left and right have the same number of waypoints')
+        points = []
+        for index in range(len(next(iter(given.values())))):
+            point = {}
+            for arm, path in given.items():
+                point.update(planner.motors(arm, path[index]))
+            points.append(point)
+        fastest = shortest_path_duration(start, points, planner.speeds)
+        if duration_s is None:
+            duration = fastest
+        elif not _finite(duration_s) or duration_s < fastest - 1e-9:
+            raise AgentError(f'This path takes at least {fastest:.2f} s at the agent speed')
+        else:
+            duration = float(duration_s)
+        if duration > MAX_PATH_DURATION_S:
+            raise AgentError(f'A path takes at most {MAX_PATH_DURATION_S:g} s: follow it in parts')
+        checked = await self._plan(lambda: planner.check_path(start, points))
+        answer = await self._ask({'op': 'path', 'points': points, 'duration_s': duration})
+        result = {'move': answer['move'], 'points': len(points), 'duration_s': round(duration, 3), 'checked': checked}
+        return await self._finish(planner, answer, points[-1], duration, wait, result)
+
     async def tool_grip(self, arm, opening, duration_s=None, wait=True):
         if arm not in ARMS:
             raise AgentError('arm is left or right')
@@ -1109,6 +1209,11 @@ class AgentDesk:
         checked = await self._plan(lambda: planner.check(start, goal, named=named))
         answer = await self._ask({'op': 'move', 'goal': goal, 'duration_s': duration})
         result = {'move': answer['move'], 'duration_s': round(duration, 3), 'checked': checked}
+        return await self._finish(planner, answer, goal, duration, wait, result)
+
+    async def _finish(self, planner, answer, goal, duration, wait, result):
+        """Wait for move `answer` to reach `goal` and settle there (unless `wait` is False); `result` with how it
+        ended."""
         if not wait:
             return result
         deadline = self.clock() + duration + WAIT_MARGIN_S
@@ -1170,6 +1275,31 @@ def _recording(view):
     if task.get('last_command') is not None:
         out['last_command'] = {k: task['last_command'].get(k) for k in ('action', 'state', 'error')}
     return out
+
+
+def _log_outcome(recording, outcome, note):
+    """Write how the agent says the episode just recorded went, as one line of OUTCOME_LOG in the session's evidence
+    folder (the parent of the episode's episodes/ folder). Returns the line, or why it was not written."""
+    path = recording.get('path')
+    if not path:
+        return {'written': False, 'reason': 'the recording names no episode file'}
+    episode = Path(path)
+    line = {
+        'at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+        'episode': episode.name,
+        'driver': 'agent',
+        'outcome': outcome,
+        'note': note,
+        'frames': recording.get('frames'),
+        'complete': recording.get('complete'),
+        'task': recording.get('task'),
+    }
+    try:
+        with open(episode.parent.parent / OUTCOME_LOG, 'a', encoding='utf-8') as log:
+            log.write(json.dumps(line, sort_keys=True) + '\n')
+    except OSError as error:
+        return {'written': False, 'reason': str(error)}
+    return {'written': True, 'log': str(episode.parent.parent / OUTCOME_LOG), **line}
 
 
 def _yield_cpu():

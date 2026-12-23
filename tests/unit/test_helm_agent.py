@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from robot_platform.helm import agent as agent_module
 from robot_platform.helm.agent import AgentDesk, TOOLS, issue_token
 from robot_platform.helm.agent_bridge import Bridge, serve
 
@@ -482,3 +483,61 @@ def test_a_faulted_session_still_answers_status_with_its_fault_and_what_comes_ne
     view = json.loads(status[0]['text'])
     assert not failed and view['session']['held_fault'] == fault and view['agent_session'] is False
     assert 'stop_session' in view['next'] and teleop.sent == []
+
+
+def test_a_stopped_recording_takes_the_agents_outcome_into_the_sessions_log(tmp_path):
+    episode = tmp_path / 'live-x' / 'episodes' / 'task_episode_1.hdf5'
+    episode.parent.mkdir(parents=True)
+    view = {
+        'phase': 'running',
+        'state': 'TELEOP',
+        'agent': {'following': True},
+        'recording_task': 'place the bird in the bin',
+        'task': {
+            'recording': {
+                'active': False,
+                'state': 'complete',
+                'episode': 1,
+                'frames': 120,
+                'complete': True,
+                'path': str(episode),
+                'task': 'place the bird in the bin',
+            },
+            'last_command': {'id': 4, 'action': 'stop_record', 'state': 'complete', 'error': None},
+        },
+    }
+    teleop = FakeTeleop(view)
+
+    async def record(action):
+        pass
+
+    desk = AgentDesk(tmp_path / 'token')
+    desk.bind(teleop=teleop, hooks={'record': record}, simulation=True)
+
+    async def run():
+        return (
+            await desk.call('record', {'action': 'stop', 'outcome': 'failure', 'note': 'the bird slipped'}),
+            await desk.call('record', {'action': 'stop', 'outcome': 'success'}),
+            await desk.call('record', {'action': 'start', 'outcome': 'success'}),
+            await desk.call('record', {'action': 'stop', 'outcome': 'maybe'}),
+            await desk.call('record', {'action': 'stop'}),
+        )
+
+    failure, success, at_start, unknown, plain = asyncio.run(run())
+    assert not failure[1] and json.loads(failure[0][0]['text'])['outcome']['written'] is True
+    assert at_start[1] and unknown[1] and 'success or failure' in unknown[0][0]['text']
+    assert not plain[1] and 'outcome' not in json.loads(plain[0][0]['text'])
+    lines = [json.loads(line) for line in (tmp_path / 'live-x' / agent_module.OUTCOME_LOG).read_text().splitlines()]
+    assert [(line['outcome'], line['note'], line['episode'], line['driver']) for line in lines] == [
+        ('failure', 'the bird slipped', 'task_episode_1.hdf5', 'agent'),
+        ('success', None, 'task_episode_1.hdf5', 'agent'),
+    ]
+
+
+def test_a_path_is_refused_before_anything_is_asked_when_no_agent_session_runs(desk):
+    async def run():
+        return await desk.call('follow_path', {'left': [[0.0] * 6]})
+
+    content, failed = asyncio.run(run())
+    assert failed and desk.teleop.sent == []
+    assert 'follow_path' in agent_module.TOOL_NAMES

@@ -13,7 +13,7 @@ from robot_platform.helm.session import HelmSession
 from robot_platform.helm.teleop import TeleopCore, TeleopSession
 from robot_platform.simulation.control_harness import default_binary
 from robot_platform.simulation.native_collision import library_path
-from robot_platform.teleop.agent_source import shortest_duration
+from robot_platform.teleop.agent_source import shortest_duration, shortest_path_duration
 from robot_platform.teleop.headset_source import READY
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -86,7 +86,7 @@ def test_the_agent_engages_from_hold_only_and_engage_moves_nothing(agent):
     run(core, clock, 'I', until=lambda c: state(c) == 'IDLE')
     with pytest.raises(ValueError, match='Hold only'):  # Engage from Idle would enable the motors: the operator's.
         core.agent_command({'op': 'engage'})
-    with pytest.raises(ValueError, match='move, stop, engage, hold or look'):
+    with pytest.raises(ValueError, match='move, path, stop, engage, hold or look'):
         core.agent_command({'op': 'enable'})
     run(core, clock, 'E', until=lambda c: state(c) == 'HOLD')
     before = core._measured()
@@ -139,6 +139,35 @@ def test_a_move_that_brings_the_hands_together_is_refused_before_it_is_sent(agen
         planner.check(pose, dict(planner.motors('left', [0.8, -0.3, -1.6, -0.7, 0.0, 0.0])))
     with pytest.raises(AgentError, match='usable range'):
         planner.check(pose, {'left_arm_j1': 3.0})
+
+
+def test_a_checked_path_is_followed_through_its_waypoints_without_stopping(agent):
+    core, clock = agent.core, agent.clock
+    planner = AgentPlanner(core.agent_command({'op': 'setup'}))
+    start = target(core, clock)
+    left = planner.cad('left', start)
+    # Out along J1 and J4 and back by another way: 12 fine waypoints, ending where it began on J1.
+    ways = [[left[0] + 0.05 * min(k, 12 - k), *left[1:3], left[3] + 0.04 * k, *left[4:]] for k in range(1, 13)]
+    points = [planner.motors('left', way) for way in ways]
+    checked = planner.check_path(start, points)
+    assert checked['samples'] >= len(points)
+    duration = shortest_path_duration(start, points, planner.speeds)
+    with pytest.raises(ValueError, match='Too fast'):
+        core.agent_command({'op': 'path', 'points': points, 'duration_s': duration / 2})
+    answer = core.agent_command({'op': 'path', 'points': points, 'duration_s': duration})
+    assert answer['points'] == 12
+    # Midway the commanded arm is moving, not parked on a waypoint.
+    run(core, clock, seconds=duration / 2)
+    here = target(core, clock)
+    run(core, clock, seconds=0.05)
+    assert max(abs(target(core, clock)[name] - here[name]) for name in points[0]) > 0.005
+    run(core, clock, seconds=duration / 2 + 0.5)
+    assert core.source.finished == {'id': answer['move'], 'reached': True, 'at': core.source.finished['at']}
+    assert planner.cad('left', core._measured()) == pytest.approx(ways[-1], abs=2e-3)
+    assert planner.cad('right', core._measured()) == pytest.approx(planner.cad('right', start), abs=1e-3)
+    # A path is checked along its whole length: one that ends clear but passes out of range is refused.
+    with pytest.raises(AgentError, match='usable range at point 0'):
+        planner.check_path(target(core, clock), [{'left_arm_j1': 3.0}, {'left_arm_j1': 0.0}])
 
 
 def test_the_agents_hold_holds_and_its_look_steers_the_head(agent):

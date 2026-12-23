@@ -120,8 +120,8 @@ def test_a_hold_drops_the_move_and_engage_aligns_again_from_where_the_arms_are()
         ({'op': 'hold'}, 'HOLD', 'not engaged'),
         ({'op': 'look', 'yaw': 0.1}, 'TELEOP', 'yaw and pitch'),
         ({'op': 'look', 'yaw': 4.0, 'pitch': 0.0}, 'TELEOP', 'half turn'),
-        ({'op': 'enable'}, 'IDLE', 'move, stop, engage, hold or look'),
-        ({'op': 'disable'}, 'TELEOP', 'move, stop, engage, hold or look'),
+        ({'op': 'enable'}, 'IDLE', 'move, path, stop, engage, hold or look'),
+        ({'op': 'disable'}, 'TELEOP', 'move, path, stop, engage, hold or look'),
     ],
 )
 def test_requests_the_agent_may_not_make_are_refused_and_change_nothing(request_, state, message):
@@ -147,3 +147,77 @@ def test_a_look_is_handed_to_the_head_about_every_20_ms():
     source.command({'op': 'look', 'yaw': 0.3, 'pitch': -0.2}, 'HOLD', 0.0)
     assert source.look_due(1.0) == (0.3, -0.2)
     assert source.look_due(1.01) is None and source.look_due(1.02) == (0.3, -0.2)
+
+
+def test_a_path_goes_through_its_waypoints_without_stopping_and_stays_under_the_speeds():
+    from robot_platform.teleop.agent_source import (
+        MAX_PATH_SEGMENT_RAD,
+        PATH_RAMP_S,
+        path_lengths,
+        path_share,
+        shortest_path_duration,
+    )
+
+    source = following(AgentSource(NAMES, REPORT))
+    speeds = joint_speeds(REPORT, NAMES)
+    points = [
+        {'left_arm_j1': 0.3, 'left_arm_j2': -0.2},
+        {'left_arm_j1': 0.3, 'left_arm_j2': -0.5},
+        {'left_arm_j1': 0.5, 'left_arm_j2': -0.6},
+    ]
+    lengths = path_lengths(MEASURED, points, speeds)
+    assert lengths == pytest.approx([0.5, 1.25, 1.75])  # Each stretch as long as its slowest joint at 0.4 rad/s.
+    fastest = shortest_path_duration(MEASURED, points, speeds)
+    assert fastest == pytest.approx(1.75 + PATH_RAMP_S)
+    with pytest.raises(ValueError, match='Too fast'):
+        source.command({'op': 'path', 'points': points, 'duration_s': fastest * 0.9}, 'TELEOP', 1.0)
+    answer = source.command({'op': 'path', 'points': points, 'duration_s': fastest}, 'TELEOP', 1.0)
+    assert answer == {'move': 1, 'duration_s': fastest, 'points': 3}
+    # Sampled finely: every joint under its speed the whole way, moving through the waypoints (no stop there), and
+    # each waypoint passed through exactly.
+    step, last, fastest_seen, slowest_mid = 0.0025, dict(MEASURED), {}, None
+    passed = [False] * len(points)
+    for k in range(1, int(fastest / step) + 2):
+        now = 1.0 + k * step
+        pose = source.position(now)
+        for name in ('left_arm_j1', 'left_arm_j2'):
+            fastest_seen[name] = max(fastest_seen.get(name, 0.0), abs(pose[name] - last[name]) / step)
+        if PATH_RAMP_S < k * step < fastest - PATH_RAMP_S:
+            moved = max(abs(pose[name] - last[name]) / step / speeds[name] for name in points[0])
+            slowest_mid = moved if slowest_mid is None else min(slowest_mid, moved)
+        for index, point in enumerate(points):
+            passed[index] |= all(abs(pose[name] - value) < 2e-3 for name, value in point.items())
+        last = pose
+    assert all(passed)
+    assert all(fastest_seen[name] <= speeds[name] * 1.001 for name in fastest_seen)
+    assert slowest_mid == pytest.approx(1.0, abs=0.01)  # Cruising at the limit between the ramps: no pause.
+    assert pose['left_gripper'] == MEASURED['left_gripper']  # A motor the path does not name stays put.
+    rows = positions(source.target('TELEOP', 1.0 + fastest + 0.01, MEASURED))
+    assert rows['left_arm_j1'] == 0.5 and rows['left_arm_j2'] == -0.6
+    assert source.snapshot()['finished'] == {'id': 1, 'reached': True} and source.move is None
+    assert path_share(0.0, 3.0) == 0.0 and path_share(3.0, 3.0) == 1.0 and path_share(1.5, 3.0) == pytest.approx(0.5)
+    assert path_share(0.2, 0.4) == pytest.approx(0.5)  # Shorter than two ramps: all ramp.
+
+    # Refused: a coarse path, points naming different motors, a point out of range, an empty path.
+    for bad, why in (
+        ([{'left_arm_j1': 0.5 + MAX_PATH_SEGMENT_RAD + 0.05}], 'between waypoints'),
+        ([{'left_arm_j1': 0.5}, {'left_arm_j2': -0.6}], 'same motors'),
+        ([{'left_arm_j1': 0.7}, {'left_arm_j1': 0.9}, {'left_arm_j1': 1.1}], 'usable range'),
+        ([], '1 to'),
+    ):
+        with pytest.raises(ValueError, match=why):
+            source.command({'op': 'path', 'points': bad, 'duration_s': 20.0}, 'TELEOP', 10.0)
+    assert source.move is None
+    with pytest.raises(ValueError, match='Engage first'):
+        source.command({'op': 'path', 'points': points, 'duration_s': 20.0}, 'HOLD', 10.0)
+
+
+def test_a_path_stopped_part_way_holds_where_it_got_to():
+    source = following(AgentSource(NAMES, REPORT))
+    points = [{'left_arm_j1': 0.1 + 0.1 * k} for k in range(1, 6)]
+    source.command({'op': 'path', 'points': points, 'duration_s': 4.0}, 'TELEOP', 0.0)
+    source.target('TELEOP', 2.0, MEASURED)
+    assert source.snapshot(2.0)['move']['points'] == 5
+    assert source.command({'op': 'stop'}, 'TELEOP', 2.0) == {'stopped': 1}
+    held = positions(source.target('TELEOP', 3.0, MEASURED))['left_arm_j1']
+    assert held == pytest.approx(0.35, abs=1e-6) and source.snapshot()['finished'] == {'id': 1, 'reached': False}

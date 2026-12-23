@@ -10,6 +10,9 @@ side follows it:
 - TELEOP: the move in progress, from where the arms were commanded when it arrived to its goal on a minimum-jerk
   profile over its duration, then its goal, held. With no move, the pose Engage aligned to. A new move starts from
   where the one before it has got to, so a change of mind is never a step; `stop` ends a move where it has got to.
+  A path is one move through several waypoints without stopping at them: straight joint lines between the waypoints,
+  the whole path on one profile that speeds up smoothly, cruises and slows down smoothly, so the arms start and stop
+  once.
 - Anything else: no target. A move in progress is dropped, and the next Engage aligns anew from where the arms are.
 
 The agent asks for Engage (only from HOLD: the operator has enabled the motors) and Hold (only while engaged) as the
@@ -18,6 +21,7 @@ through the lifecycle (alignment, speed limits) and the receiver's limits, and t
 the foot switch stay in charge.
 """
 
+import bisect
 import math
 
 HELD = ('IDLE', 'HOLD')
@@ -28,6 +32,12 @@ ENGAGED = ('ENGAGING', 'TELEOP')
 SPEED_SHARE = 0.5
 AGENT_MAX_RAD_S = 0.4
 MIN_DURATION_S, MAX_DURATION_S = 0.3, 30.0
+MAX_PATH_POINTS = 600  # The most waypoints one path has.
+MAX_PATH_DURATION_S = 90.0
+# The most a joint turns between two waypoints of a path: a path is given finely, so the straight joint lines between
+# its waypoints stay close to the curve it was planned on and its corners are small.
+MAX_PATH_SEGMENT_RAD = 0.3
+PATH_RAMP_S = 0.8  # How long a path takes to reach its cruising speed, and to stop from it.
 PEAK = 1.875  # A minimum-jerk move's peak speed over its mean speed.
 SPEED_SLACK = 1.02  # Rounding room when the loop checks a move Helm already timed.
 LOOK_PERIOD_S = 0.02  # How often a held look is handed to the head (helm.head_teleop forgets one after a while).
@@ -58,6 +68,49 @@ def shortest_duration(start, goal, speeds):
     return max(
         [MIN_DURATION_S] + [PEAK * abs(goal[name] - start[name]) / speeds[name] for name in goal if name in start]
     )
+
+
+def path_lengths(start, points, speeds):
+    """The cumulative length of a path from `start` through `points` ([{motor: rad}]), one value per waypoint, in
+    seconds at the agent's speeds: a segment is as long as its slowest joint takes at its speed limit, so a path
+    traversed at one unit of length a second keeps every joint at or under its limit."""
+    lengths, last, total = [], start, 0.0
+    for point in points:
+        total += max(abs(point[name] - last[name]) / speeds[name] for name in point)
+        lengths.append(total)
+        last = point
+    return lengths
+
+
+def path_share(elapsed, duration):
+    """The share of a path done `elapsed` s into its `duration`: its speed rises smoothly over PATH_RAMP_S (half the
+    duration, if that is less), stays at its cruise, and falls the same way; the cruise is 1 / (duration - ramp)."""
+    if elapsed <= 0.0:
+        return 0.0
+    if elapsed >= duration:
+        return 1.0
+    ramp = min(PATH_RAMP_S, duration / 2.0)
+    cruise = 1.0 / (duration - ramp)
+
+    def risen(t):  # The share done t s into a ramp: the integral of cruise * (3x^2 - 2x^3), x = t / ramp.
+        x = t / ramp
+        return cruise * ramp * (x**3 - x**4 / 2.0)
+
+    if elapsed < ramp:
+        return risen(elapsed)
+    if elapsed > duration - ramp:
+        return 1.0 - risen(duration - elapsed)
+    return cruise * (elapsed - ramp / 2.0)
+
+
+def shortest_path_time(length):
+    """The shortest duration of a path of `length` (path_lengths' total): its cruise then runs at the speed limit."""
+    return max(MIN_DURATION_S, length + min(length, PATH_RAMP_S))
+
+
+def shortest_path_duration(start, points, speeds):
+    """The shortest duration of a path from `start` through `points` under `speeds`."""
+    return shortest_path_time(path_lengths(start, points, speeds)[-1])
 
 
 def validate_request(payload):
@@ -94,7 +147,8 @@ class AgentSource:
     # -- Helm's side (the loop's message handler) ------------------------------------------
 
     def command(self, request, state, now):
-        """One agent request, as Helm sent it: {'op': 'move', 'goal': {motor: rad}, 'duration_s': s}, {'op': 'stop'},
+        """One agent request, as Helm sent it: {'op': 'move', 'goal': {motor: rad}, 'duration_s': s}, {'op': 'path',
+        'points': [{motor: rad}, ...], 'duration_s': s} (every point names the same motors), {'op': 'stop'},
         {'op': 'engage'}, {'op': 'hold'} or {'op': 'look', 'yaw': rad, 'pitch': rad}. Returns what it did; a request
         that cannot be followed raises ValueError and changes nothing."""
         if not isinstance(request, dict):
@@ -102,6 +156,8 @@ class AgentSource:
         op = request.get('op')
         if op == 'move':
             return self._move(request, state, now)
+        if op == 'path':
+            return self._path(request, state, now)
         if op == 'stop':
             return self._stop(now)
         if op == 'engage':
@@ -129,7 +185,7 @@ class AgentSource:
             self.look = (float(yaw), float(pitch))
             self._looked = None
             return {'look': list(self.look)}
-        raise ValueError('An agent request is move, stop, engage, hold or look')
+        raise ValueError('An agent request is move, path, stop, engage, hold or look')
 
     def _move(self, request, state, now):
         if set(request) != {'op', 'goal', 'duration_s'}:
@@ -169,6 +225,61 @@ class AgentSource:
         self.moves += 1
         return {'move': self._ids, 'duration_s': float(duration)}
 
+    def _path(self, request, state, now):
+        if set(request) != {'op', 'points', 'duration_s'}:
+            raise ValueError('A path is its points and a duration')
+        if state != 'TELEOP' or (self.current is None and self.aligned is None):
+            self.refused += 1
+            raise ValueError(f'The arms move only while engaged and following (now {state}): Engage first')
+        points, duration = request['points'], request['duration_s']
+        if not isinstance(points, list) or not points or len(points) > MAX_PATH_POINTS:
+            raise ValueError(f'A path is 1 to {MAX_PATH_POINTS} points')
+        if not all(isinstance(point, dict) and point for point in points):
+            raise ValueError('A path point names at least one motor')
+        motors = set(points[0])
+        unknown = sorted(motors - set(self.names))
+        if unknown:
+            raise ValueError(f'This receiver has no {", ".join(map(str, unknown))}')
+        start = self.position(now)
+        last = start
+        for index, point in enumerate(points):
+            if set(point) != motors:
+                raise ValueError('Every point of a path names the same motors')
+            for name, value in point.items():
+                low, high = self.usable[name]
+                if type(value) not in (int, float) or not math.isfinite(value) or not low <= value <= high:
+                    raise ValueError(
+                        f'{name} at point {index} ({value!r}) is outside its usable range [{low:.3f}, {high:.3f}]'
+                    )
+                if abs(value - last[name]) > MAX_PATH_SEGMENT_RAD:
+                    raise ValueError(
+                        f'{name} turns {abs(value - last[name]):.2f} rad to point {index}: a path turns a joint at '
+                        f'most {MAX_PATH_SEGMENT_RAD:g} rad between waypoints'
+                    )
+            last = point
+        if type(duration) not in (int, float) or not math.isfinite(duration):
+            raise ValueError('A path takes a finite duration')
+        if not MIN_DURATION_S <= duration <= MAX_PATH_DURATION_S:
+            raise ValueError(f'A path takes {MIN_DURATION_S:g} to {MAX_PATH_DURATION_S:g} s')
+        lengths = path_lengths(start, points, self.speeds)
+        fastest = shortest_path_time(lengths[-1])
+        if duration * SPEED_SLACK < fastest:
+            raise ValueError(f'Too fast: this path takes at least {fastest:.2f} s at the agent speed')
+        self._ids += 1
+        if self.move is not None:
+            self.finished = {'id': self.move['id'], 'reached': False, 'at': now}
+        self.move = {
+            'id': self._ids,
+            'start': {name: start[name] for name in motors},
+            'goal': {name: float(points[-1][name]) for name in motors},
+            'at': float(now),
+            'duration_s': float(duration),
+            'points': [{name: float(point[name]) for name in motors} for point in points],
+            'lengths': lengths,
+        }
+        self.moves += 1
+        return {'move': self._ids, 'duration_s': float(duration), 'points': len(points)}
+
     def _stop(self, now):
         if self.move is None:
             return {'stopped': None}
@@ -202,6 +313,18 @@ class AgentSource:
         base = dict(self.current if self.current is not None else self.aligned or {})
         move = self.move
         if move is None:
+            return base
+        if 'points' in move:
+            # A path: its share of its length along it, on the straight joint line between the two waypoints there.
+            lengths, points = move['lengths'], move['points']
+            along = path_share(now - move['at'], move['duration_s']) * lengths[-1]
+            index = min(bisect.bisect_left(lengths, along), len(points) - 1)
+            before = move['start'] if index == 0 else points[index - 1]
+            reached = 0.0 if index == 0 else lengths[index - 1]
+            span = lengths[index] - reached
+            part = 1.0 if span <= 0.0 else min(1.0, max(0.0, (along - reached) / span))
+            for name, goal in points[index].items():
+                base[name] = before[name] + (goal - before[name]) * part
             return base
         share = min_jerk((now - move['at']) / move['duration_s'])
         for name, goal in move['goal'].items():
@@ -257,6 +380,7 @@ class AgentSource:
             else dict(
                 id=move['id'],
                 duration_s=round(move['duration_s'], 3),
+                points=len(move['points']) if 'points' in move else None,
                 remaining_s=None if now is None else round(max(0.0, move['at'] + move['duration_s'] - now), 3),
             ),
             finished=None if self.finished is None else {k: self.finished[k] for k in ('id', 'reached')},
