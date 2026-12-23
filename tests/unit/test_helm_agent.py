@@ -541,3 +541,33 @@ def test_a_path_is_refused_before_anything_is_asked_when_no_agent_session_runs(d
     content, failed = asyncio.run(run())
     assert failed and desk.teleop.sent == []
     assert 'follow_path' in agent_module.TOOL_NAMES
+
+
+def test_agent_planner_reserves_headroom_inside_gripper_open_stop():
+    report = [
+        {'motor': f'left_arm_j{i}', 'cad_joint': f'left_arm_j{i}', 'scale': 1.0, 'offset': 0.0, 'usable': [-1.0, 1.0]}
+        for i in range(1, 7)
+    ] + [
+        {
+            'motor': 'left_gripper',
+            'cad_joint': 'left_gripper_finger_a_slide',
+            'scale': 0.0092,
+            'offset': 0.0,
+            'usable': [0.0, 5.22],
+            'opens': 1,
+        }
+    ]
+    planner = agent_module.AgentPlanner(
+        {
+            'names': [r['motor'] for r in report],
+            'report': report,
+            'speeds': {r['motor']: 1.0 for r in report},
+            'model': '',
+            'cad_limits': {},
+            'joint_map': {},
+        }
+    )
+    motor, pos_open = planner.gripper('left', 1.0)
+    assert motor == 'left_gripper'
+    assert pos_open == pytest.approx(5.22 * (1.0 - agent_module.GRIPPER_OPEN_RESERVE))
+    assert pos_open < 5.14  # Safely inside the 5.1475 rad physical open stop.

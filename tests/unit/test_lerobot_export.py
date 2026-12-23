@@ -491,3 +491,48 @@ def test_the_command_line_takes_the_joints_to_export(tmp_path):
     assert result.returncode == 0 and f'export {kept}: rows 0-28 -> 29 frames' in result.stdout, result.stderr
     result = subprocess.run(command + ['--joints', 'arms'], capture_output=True, text=True, timeout=120, cwd=ROOT)
     assert result.returncode == 2 and 'neither a joint nor a group' in result.stderr
+
+
+def test_agent_outcomes_opt_in_exports_only_logged_successes_and_records_provenance(tmp_path):
+    ok_name, ok_path = record(tmp_path, steady(20), authority={i: 'agent' for i in range(20)}, session='live-agent')
+    bad_name, bad_path = record(
+        tmp_path, steady(20, start=200.0), authority={i: 'agent' for i in range(20)}, session='live-agent'
+    )
+    unlogged_name, _ = record(
+        tmp_path, steady(20, start=400.0), authority={i: 'agent' for i in range(20)}, session='live-agent'
+    )
+    outcomes_file = ok_path.parent.parent / 'agent-episodes.jsonl'
+    outcomes_file.write_text(
+        '\n'.join(
+            [
+                json.dumps({'episode': ok_path.name, 'outcome': 'success', 'driver': 'agent'}),
+                json.dumps({'episode': bad_path.name, 'outcome': 'failure', 'driver': 'agent'}),
+            ]
+        )
+        + '\n',
+        encoding='utf-8',
+    )
+    # Default still refuses all agent episodes.
+    plans_default, refused_default = export.plan(tmp_path, 15, include_unreviewed=True)
+    assert not plans_default and len(refused_default) == 3
+    # Opt-in accepts only logged success, refusing failure and unlogged.
+    plans, refused = export.plan(tmp_path, 15, include_unreviewed=True, include_agent_outcomes=True)
+    assert [p['path'] for p in plans] == [ok_path]
+    assert plans[0]['agent_outcome'] == 'success'
+    assert len(refused) == 2
+    assert all(bad_name.split('/')[-1] in str(p) or unlogged_name.split('/')[-1] in str(p) for p, _ in refused)
+
+
+def test_require_privacy_cleared_enforces_iso_27701_review_attestation(tmp_path):
+    kept, kept_path = record(tmp_path, steady(12))
+    cleared, cleared_path = record(tmp_path, steady(12, start=200.0))
+    episodes = Episodes(tmp_path)
+    episodes.review(kept, 'keep')
+    episodes.review(cleared, 'keep')
+    # Append explicit privacy_cleared attestation on `cleared`.
+    rev_file = cleared_path.parent.parent / 'reviews.jsonl'
+    with rev_file.open('a', encoding='utf-8') as handle:
+        handle.write(json.dumps({'episode': cleared_path.stem, 'verdict': 'keep', 'privacy_cleared': True}) + '\n')
+    plans, refused = export.plan(tmp_path, 15, require_privacy_cleared=True)
+    assert [p['path'] for p in plans] == [cleared_path]
+    assert len(refused) == 1 and 'privacy_cleared' in refused[0][1]

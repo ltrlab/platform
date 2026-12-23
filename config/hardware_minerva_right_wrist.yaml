@@ -35,8 +35,8 @@ network:
     ip: 10.42.0.1
     hostname: minerva
     zmq:
-      camera_pub: 'tcp://*:5565' # Minerva right_wrist stream
-      camera_ctrl: 'tcp://*:5574' # runtime V4L2 control REP (free port; 5573=left_wrist)
+      camera_pub: 'tcp://127.0.0.1:5565' # Minerva right_wrist stream (loopback-only per ISO 27001 A.8.20)
+      camera_ctrl: 'tcp://127.0.0.1:5574' # runtime V4L2 control REP (loopback-only; 5573=left_wrist)
 
 logging:
   level: INFO

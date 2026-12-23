@@ -327,10 +327,37 @@ def complete_extras(episode, rows):
     )
 
 
-def plan_episode(path, fps, *, joints=None, pre_takeover_s=PRE_TAKEOVER_S, min_stretch_s=MIN_STRETCH_S):
+def agent_outcomes(session_dir):
+    """{episode filename: latest outcome dict} from a session's agent-episodes.jsonl, or {} when absent."""
+    path = Path(session_dir) / 'agent-episodes.jsonl'
+    if not path.is_file():
+        return {}
+    latest = {}
+    for line in path.read_text(encoding='utf-8', errors='replace').splitlines():
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        ep = row.get('episode')
+        if isinstance(ep, str) and ep.strip():
+            latest[Path(ep).name] = row
+    return latest
+
+
+def plan_episode(
+    path,
+    fps,
+    *,
+    joints=None,
+    pre_takeover_s=PRE_TAKEOVER_S,
+    min_stretch_s=MIN_STRETCH_S,
+    include_agent_outcomes=False,
+):
     """What one episode exports as: its identity and its stretches, each a span and its grid rows (a teleop
-    episode's one human span, a generated one's demonstrator's, a policy session's corrected_stretches), or an
-    ExportError. `joints` as read_episode."""
+    episode's one human span, a generated one's demonstrator's, a policy session's corrected_stretches, or an
+    outcome-verified agent success when `include_agent_outcomes=True`), or an ExportError."""
     episode = read_episode(path, joints)
     if not episode['complete']:
         raise ExportError(f'{path.name}: the recording did not finish')
@@ -352,8 +379,28 @@ def plan_episode(path, fps, *, joints=None, pre_takeover_s=PRE_TAKEOVER_S, min_s
         rows = [int(row) for stretch in stretches for row in stretch['rows']]
         return dict(episode, path=path, stretches=stretches, exported_extras=complete_extras(episode, rows))
     if episode['authority'] and set(episode['authority']) == {'agent'}:
-        # Helm's agent drove it (helm.agent): recorded for trying things, never a human demonstration.
-        raise ExportError(f'{path.name}: an agent drove this episode (Helm MCP); it is not a human demonstration')
+        if not include_agent_outcomes:
+            # Helm's agent drove it (helm.agent): recorded for trying things, never a human demonstration by default.
+            raise ExportError(f'{path.name}: an agent drove this episode (Helm MCP); it is not a human demonstration')
+        session_dir = path.parent.parent if path.parent.name == 'episodes' else path.parent
+        outcome_row = agent_outcomes(session_dir).get(path.name)
+        outcome = (outcome_row or {}).get('outcome')
+        if outcome != 'success':
+            raise ExportError(
+                f'{path.name}: agent episode outcome is {outcome!r} (only logged "success" outcomes export)'
+            )
+        first, last = usable_span(episode['action_valid'], episode['authority'], 'agent')
+        rows = resample(episode['telem'], first, last, fps)
+        return dict(
+            episode,
+            path=path,
+            first=first,
+            last=last,
+            rows=rows,
+            agent_outcome='success',
+            exported_extras=complete_extras(episode, rows),
+            stretches=[dict(first=first, last=last, authority='agent', trimmed_s=0.0, rows=rows)],
+        )
     # The generator marks its rows authority 'policy' (evaluation.generate): the demonstrator's, not a policy session's.
     driver = 'policy' if episode['generated'] else 'human'
     first, last = usable_span(episode['action_valid'], episode['authority'], driver)
@@ -410,6 +457,8 @@ def plan(
     *,
     joints=None,
     include_unreviewed=False,
+    include_agent_outcomes=False,
+    require_privacy_cleared=False,
     pre_takeover_s=PRE_TAKEOVER_S,
     min_stretch_s=MIN_STRETCH_S,
 ):
@@ -418,8 +467,18 @@ def plan(
     joints can share one dataset."""
     plans, refused = [], []
     for path, review in select(evidence, include_unreviewed=include_unreviewed):
+        if require_privacy_cleared and (review or {}).get('privacy_cleared') is not True:
+            refused.append((path, 'missing privacy_cleared: true attestation in reviews.jsonl'))
+            continue
         try:
-            planned = plan_episode(path, fps, joints=joints, pre_takeover_s=pre_takeover_s, min_stretch_s=min_stretch_s)
+            planned = plan_episode(
+                path,
+                fps,
+                joints=joints,
+                pre_takeover_s=pre_takeover_s,
+                min_stretch_s=min_stretch_s,
+                include_agent_outcomes=include_agent_outcomes,
+            )
         except ExportError as exc:
             refused.append((path, str(exc)))
             continue
@@ -597,6 +656,7 @@ def write(
                     repeated_rows=int(len(rows) - len(set(int(r) for r in rows))),
                     authority=stretch['authority'],
                     trimmed_s=stretch['trimmed_s'],
+                    **({'agent_outcome': planned['agent_outcome']} if planned.get('agent_outcome') else {}),
                 )
             )
         print(f'wrote demonstration {number} of {len(plans)}', flush=True)
@@ -673,6 +733,16 @@ def main(argv=None):
     )
     parser.add_argument('--include-unreviewed', action='store_true', help='also export episodes not yet reviewed')
     parser.add_argument(
+        '--include-agent-outcomes',
+        action='store_true',
+        help='also export agent-driven episodes logged with outcome "success" in agent-episodes.jsonl',
+    )
+    parser.add_argument(
+        '--require-privacy-cleared',
+        action='store_true',
+        help='refuse episodes whose reviews.jsonl entry does not carry privacy_cleared: true (ISO/IEC 27701)',
+    )
+    parser.add_argument(
         '--pre-takeover-s',
         type=float,
         default=PRE_TAKEOVER_S,
@@ -705,6 +775,8 @@ def main(argv=None):
         args.fps,
         joints=joints,
         include_unreviewed=args.include_unreviewed,
+        include_agent_outcomes=args.include_agent_outcomes,
+        require_privacy_cleared=args.require_privacy_cleared,
         pre_takeover_s=args.pre_takeover_s,
         min_stretch_s=args.min_stretch_s,
     )

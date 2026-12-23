@@ -57,6 +57,7 @@ CHECKED_SCOPES = ('inter_branch', 'body')
 PATH_STEP_RAD = 0.02  # The collision check's spacing along a move, at the joint that turns furthest.
 MAX_STEP_RAD = 1.2  # The most one move turns a joint: big swings are made in steps, each checked.
 MAX_HAND_STEP_M = 0.15  # The most one move_hand moves the tool point.
+GRIPPER_OPEN_RESERVE = 0.07  # Reserve off swept open stop so opening=1.0 never stalls the jaw thermally.
 HAND_TOLERANCE_M = 0.003  # move_hand's tool point must land within this of where it was asked.
 WAIT_MARGIN_S = 3.0
 SETTLE_S, SETTLED_RAD = (
@@ -118,12 +119,16 @@ class AgentPlanner:
             joints = [by_cad.get(f'{arm}_arm_j{n}') for n in range(1, 7)]
             if all(joints):
                 self.arms[arm] = [row['motor'] for row in joints]
+        # Keep full-open (opening=1.0) inside the jaw's mechanical open stop so the drive does not stall and heat up
+        # at rest (2026-12-23: left gripper reads 0.07 rad short of swept max_rad and held 60 C until backed off).
         self.grippers = {}  # {arm: (motor, open, closed)}
         for arm in self.arms:
             row = self.rows.get(f'{arm}_gripper')
             if row is not None and row.get('opens') in (-1, 1):
                 low, high = row['usable']
-                self.grippers[arm] = (row['motor'], high, low) if row['opens'] > 0 else (row['motor'], low, high)
+                opened, closed = (high, low) if row['opens'] > 0 else (low, high)
+                opened = closed + (1.0 - GRIPPER_OPEN_RESERVE) * (opened - closed)
+                self.grippers[arm] = (row['motor'], opened, closed)
         self._model = self._kinematics = self._backend = self._adjacent = None
         self._backend_error = None
 
