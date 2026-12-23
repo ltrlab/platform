@@ -31,6 +31,12 @@ from .fiducials import CODES, grid, marker_axes
 
 KIND = 'sim_workcell'
 PLACEHOLDER = 'placeholder'
+# What a trial must do to succeed. 'handoff': pick, pass to the other gripper, then the bucket. 'place': pick with
+# either gripper, then the bucket; a handoff is allowed and not required.
+TASKS = ('handoff', 'place')
+TABLE_SHAPES = ('rect', 'round')
+# A joint zero correction larger than this is not a zero error (rad): the calibration behind it is wrong.
+MAX_ZERO_OFFSET = 0.35
 COLORS = {
     'floor': (0.17, 0.21, 0.24, 1.0),
     'table': (0.46, 0.34, 0.23, 1.0),
@@ -102,6 +108,19 @@ class Workcell:
     # The scene's look where the file gives it (LOOK_KEYS: robot_grey, room_tone, floor_tone, light_kelvin); the scene
     # takes the rest from simulation.room.LOOK.
     look: dict = field(default_factory=dict)
+    # The task the scene judges (TASKS), and the instruction recorded with its episodes ('': the scene's own).
+    task: str = 'handoff'
+    instruction: str = ''
+    # The table top's outline (TABLE_SHAPES): 'rect', or 'round', a disc about table_center whose diameter is
+    # table_size[0] (table_size[1] is the same number).
+    table_shape: str = 'rect'
+    # The wrist cameras a calibration gives, {} for the scene's own synthetic viewpoints: {'left' or 'right': {pos,
+    # xyaxes (MuJoCo's: the image's x, then its up), fovy and, when known, intrinsics as the head camera's}}, in the
+    # frame of the gripper body after J6 (task_scene.WRISTS). Lens distortion is not rendered.
+    wrist_cameras: dict = field(default_factory=dict)
+    # Joint zero corrections, {} for none: {model joint: rad} added to that joint's angle wherever the scene poses the
+    # robot, so that the drawn arm stands where the real one does when both report the same angles.
+    joint_zero_offsets: dict = field(default_factory=dict)
 
     @property
     def block(self):
@@ -152,10 +171,19 @@ class Workcell:
             'xyaxes': tuple(float(v) for v in head['xyaxes']),
             'fovy': float(head['fovy']),
         }
+        if head.get('neck_angles'):
+            values['head_camera']['neck_angles'] = tuple(float(v) for v in head['neck_angles'])
         if head.get('intrinsics'):
             values['head_camera']['intrinsics'] = {
                 key: tuple(float(v) for v in value) for key, value in head['intrinsics'].items()
             }
+        values['table_shape'] = str(values.get('table_shape', 'rect'))
+        values['wrist_cameras'] = {
+            side: _camera_numbers(camera) for side, camera in (values.get('wrist_cameras') or {}).items()
+        }
+        values['joint_zero_offsets'] = {
+            str(joint): float(value) for joint, value in (values.get('joint_zero_offsets') or {}).items()
+        }
         fiducials = values.get('fiducials') or {}
         rectangle = fiducials.get('rectangle') or {}
         values['fiducials'] = (
@@ -179,6 +207,18 @@ class Workcell:
         workcell = cls(**values)
         validate(workcell)
         return workcell
+
+
+def _camera_numbers(camera):
+    """A described camera's values as the Workcell holds them: tuples of floats."""
+    values = {
+        'pos': tuple(float(v) for v in camera['pos']),
+        'xyaxes': tuple(float(v) for v in camera['xyaxes']),
+        'fovy': float(camera['fovy']),
+    }
+    if camera.get('intrinsics'):
+        values['intrinsics'] = {key: tuple(float(v) for v in value) for key, value in camera['intrinsics'].items()}
+    return values
 
 
 SYNTHETIC = Workcell(
@@ -236,6 +276,10 @@ def validate(workcell):
     ]
     if not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in numbers):
         raise ValueError(f'workcell {w.name}: every value must be a finite number')
+    if w.task not in TASKS:
+        raise ValueError(f'workcell {w.name}: task must be one of {TASKS}')
+    if not isinstance(w.instruction, str):
+        raise ValueError(f'workcell {w.name}: instruction must be text')
     if (
         len(w.block) != 3
         or min(
@@ -267,6 +311,9 @@ def validate(workcell):
         raise ValueError(f'workcell {w.name}: the cube region is (x low, x high), (y low, y high)')
     if not 0 < w.head_camera['fovy'] < 180 or len(w.head_camera['pos']) != 3 or len(w.head_camera['xyaxes']) != 6:
         raise ValueError(f'workcell {w.name}: the head camera needs pos (3), xyaxes (6) and fovy in (0, 180)')
+    at = w.head_camera.get('neck_angles')
+    if at is not None and (len(at) != 2 or not all(isinstance(v, float) and abs(v) < math.pi for v in at)):
+        raise ValueError(f'workcell {w.name}: the head camera neck_angles are (neck_z, neck_y) in radians')
     intrinsics = w.head_camera.get('intrinsics')
     if intrinsics:
         (width, height), (fx, fy) = intrinsics['resolution'], intrinsics['focalpixel']
@@ -281,6 +328,27 @@ def validate(workcell):
             )
     if not 0 < w.cube_friction[0]:
         raise ValueError(f'workcell {w.name}: the cube needs sliding friction')
+    if w.table_shape not in TABLE_SHAPES or (w.table_shape == 'round' and w.table_size[0] != w.table_size[1]):
+        raise ValueError(f'workcell {w.name}: table_shape is one of {TABLE_SHAPES}; a round table has one diameter')
+    if w.table_shape == 'round' and w.trim_width:
+        raise ValueError(f'workcell {w.name}: a round table has no trim')
+    for side, camera in w.wrist_cameras.items():
+        numbers = [*camera.get('pos', ()), *camera.get('xyaxes', ()), camera.get('fovy', math.nan)]
+        if (
+            side not in ('left', 'right')
+            or len(camera.get('pos', ())) != 3
+            or len(camera.get('xyaxes', ())) != 6
+            or not all(isinstance(v, float) and math.isfinite(v) for v in numbers)
+            or not 0 < camera['fovy'] < 180
+        ):
+            raise ValueError(f'workcell {w.name}: a wrist camera (left, right) needs pos (3), xyaxes (6) and fovy')
+    if not all(
+        isinstance(joint, str) and isinstance(value, float) and abs(value) <= MAX_ZERO_OFFSET
+        for joint, value in w.joint_zero_offsets.items()
+    ):
+        raise ValueError(
+            f'workcell {w.name}: joint_zero_offsets are radians by model joint, at most {MAX_ZERO_OFFSET} each'
+        )
     look = w.look
     unknown = set(look) - set(LOOK_KEYS)
     tones = [v for key in ('room_tone', 'floor_tone') if key in look for v in look[key]]
@@ -373,6 +441,8 @@ def table_frame(workcell, x, y):
 def on_table(workcell, x, y, margin=0.0):
     """Whether a world (x, y) lies on the table top, at least `margin` in from its outer edge."""
     u, v = table_frame(workcell, x, y)
+    if workcell.table_shape == 'round':
+        return math.hypot(u, v) <= workcell.table_size[0] / 2 - margin + 1e-9
     return abs(u) <= workcell.table_size[0] / 2 - margin + 1e-9 and abs(v) <= workcell.table_size[1] / 2 - margin + 1e-9
 
 
@@ -523,13 +593,13 @@ def _fiducials(group, sources, top, frames, rectangle, bucket):
     }
 
 
-def _head_camera(head, sources, top, frames):
+def _head_camera(head, sources, top, frames, name='head'):
     """The head camera: pos, xyaxes and fovy, given in the base frame or (`"frame": "rectangle"`) in a frame on the
     table, z above the table top; and, when the file has them, the camera's pixel intrinsics (`intrinsics`:
     resolution, focalpixel, principalpixel, as MuJoCo's camera takes them, for the image as published; see
     head_pinhole for what principalpixel means)."""
-    pos = _value(head, 'cameras.head.pos', sources, length=3)
-    xyaxes = _value(head, 'cameras.head.xyaxes', sources, length=6)
+    pos = _value(head, f'cameras.{name}.pos', sources, length=3)
+    xyaxes = _value(head, f'cameras.{name}.xyaxes', sources, length=6)
     frame = head.get('frame', 'base')
     if frame != 'base':
         if frame not in frames:
@@ -542,11 +612,15 @@ def _head_camera(head, sources, top, frames):
             for axis in (xyaxes[:3], xyaxes[3:])
             for v in (c * axis[0] - s * axis[1], s * axis[0] + c * axis[1], axis[2])
         )
-    camera = {'pos': pos, 'xyaxes': xyaxes, 'fovy': _value(head, 'cameras.head.fovy', sources)}
+    camera = {'pos': pos, 'xyaxes': xyaxes, 'fovy': _value(head, f'cameras.{name}.fovy', sources)}
+    if 'neck_angles' in head:
+        # The neck's CAD angles (neck_z the pan, neck_y the tilt, rad) the pose was measured at: a scene with the
+        # simulated neck keeps the camera this pose's mount on the head link, in place of the CAD mount.
+        camera['neck_angles'] = _value(head, f'cameras.{name}.neck_angles', sources, length=2)
     if 'intrinsics' in head:
         group = head['intrinsics']
         camera['intrinsics'] = {
-            key: _value(group, f'cameras.head.intrinsics.{key}', sources, length=2)
+            key: _value(group, f'cameras.{name}.intrinsics.{key}', sources, length=2)
             for key in ('resolution', 'focalpixel', 'principalpixel')
         }
     return camera
@@ -637,6 +711,7 @@ def from_document(document, *, name='workcell', origin='the workcell document'):
     # Optional: the table's turn about its centre from square to the robot.
     table_yaw = math.radians(_value(table, 'table.yaw_deg', sources)) if 'yaw_deg' in table else 0.0
     c, s = math.cos(table_yaw), math.sin(table_yaw)
+    shape = _word(table, 'table.shape', sources, TABLE_SHAPES) if 'shape' in table else 'rect'
     inset = LEG_INSET
     legs = tuple(
         (center[0] + c * lx - s * ly, center[1] + s * lx + c * ly)
@@ -644,8 +719,27 @@ def from_document(document, *, name='workcell', origin='the workcell document'):
             (sx * (size[0] / 2 - inset[0]), sy * (size[1] / 2 - inset[1])) for sx in (-1, 1) for sy in (-1, 1)
         )
     )
+    if shape == 'round':
+        legs = (tuple(center),)  # One post under the middle: a round table's legs are not described.
     frames, rectangle = _frames(document.get('fiducials'), sources, center, size, table_yaw)
     camera = _head_camera(document['cameras']['head'], sources, top, frames)
+    wrists = {}
+    for side in ('left', 'right'):
+        group = document['cameras'].get(f'{side}_wrist')
+        if group is not None:
+            if group.get('frame', 'link') != 'link':
+                raise ValueError(f'workcell cameras.{side}_wrist.frame: a wrist camera is given in its gripper link')
+            wrists[side] = _head_camera(
+                {key: value for key, value in group.items() if key != 'frame'},
+                sources,
+                top,
+                frames,
+                name=f'{side}_wrist',
+            )
+    zeros = {
+        joint: _value(document['joint_zero_offsets'], f'joint_zero_offsets.{joint}', sources)
+        for joint in document.get('joint_zero_offsets') or {}
+    }
     region = _value(cube, 'cube.region', sources, length=4)
     # A block that is not a cube gives its three edges (x, y along its yaw, z up) instead of one.
     block = _value(cube, 'cube.size', sources, length=3) if 'size' in cube else ()
@@ -705,6 +799,11 @@ def from_document(document, *, name='workcell', origin='the workcell document'):
         sources=sources,
         look=look,
         fiducials=_fiducials(document.get('fiducials'), sources, top, frames, rectangle, box),
+        task=document.get('task', 'handoff'),
+        instruction=document.get('instruction', ''),
+        table_shape=shape,
+        wrist_cameras=wrists,
+        joint_zero_offsets=zeros,
     )
     return validate(workcell)
 

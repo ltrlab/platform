@@ -26,7 +26,13 @@ from pathlib import Path
 import numpy as np
 
 from robot_platform.data.roster import HEAD_AXES
-from robot_platform.simulation.task_scene import CAMERAS, SIMULATED_HEAD, with_fixed_head
+from robot_platform.simulation.task_scene import (
+    CAMERAS,
+    SIMULATED_HEAD,
+    SIMULATED_NECK,
+    with_fixed_head,
+    with_neck_head,
+)
 
 LANGUAGE = 'Pick up the cube, pass it to the other gripper, then drop it into the bucket'
 
@@ -48,9 +54,15 @@ class EpisodeRecorder:
         self.appearance, self.seed, self.scene, self.policy = appearance, int(seed), None, None
         self.trial_metadata = {}  # annotate(): this trial's own metadata (its drawn layout), cleared by finish().
         self.writer = None
+        self.gaze = None  # The trial's scripted head (gaze.Gaze), set by the runner; None: the head is fixed.
         self.next_at = 0.0
         self.frames = 0
         self.last_path, self.last_frames = None, 0
+
+    def _gaze_words(self):
+        from .gaze import DESCRIPTION
+
+        return DESCRIPTION + SIMULATED_NECK
 
     def annotate(self, **values):
         """Add `values` to the next recorded trial's metadata only (a drawn layout, say)."""
@@ -80,13 +92,13 @@ class EpisodeRecorder:
             run_id=scene.run_id,
             appearance=looks,
             collection_mode='scripted_demonstrator',
-            language_instruction=LANGUAGE,
+            language_instruction=scene.workcell.instruction or LANGUAGE,
             scene=scene.capabilities,
             plant=plant.describe(),
             demonstrator=getattr(policy, 'describe', lambda: {})(),
             cube_start=dict(context.cube_start),
             trial=context.index,
-            head=SIMULATED_HEAD,
+            head=SIMULATED_HEAD if self.gaze is None else self._gaze_words(),
             sample_policy='receiver feedback and command rows, rendered at the record rate in scene time',
         )
         self.writer = TaskEpisodeWriter(
@@ -112,9 +124,23 @@ class EpisodeRecorder:
         # A demonstrator pushed off its path (its `wander`) teaches the path, not the push the arms were sent.
         taught = getattr(self.policy, 'taught', None)
         command = observation['qcmd'] if taught is None else plant.clip(taught)
+        frame = dict(q=observation['q'], qcmd=command, torques=observation['effort'])
+        source_time = row[0] / 1000.0
+        if self.gaze is None:
+            frame = with_fixed_head(frame)
+        else:
+            frame = with_neck_head(
+                dict(
+                    frame,
+                    source_time=source_time,
+                    head=self.gaze.reading(source_time),
+                    head_pose=scene.head_camera_pose(),
+                )
+            )
+            frame.pop('source_time')
         self.writer.append(
-            **with_fixed_head(dict(q=observation['q'], qcmd=command, torques=observation['effort'])),
-            source_time=row[0] / 1000.0,
+            **frame,
+            source_time=source_time,
             scene_time=float(scene.data.time),
             images=images,
             camera_times=stamps,

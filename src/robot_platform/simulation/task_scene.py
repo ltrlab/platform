@@ -224,7 +224,23 @@ def _environment(world, workcell, grip_contact=False):
     turn = w.table_yaw  # The table, its trim and its legs turn about the table's centre (legs placed already).
     tc, ts = math.cos(turn), math.sin(turn)
     inner = (sx / 2 - w.trim_width, sy / 2 - w.trim_width)
-    box('task/table', (cx, cy, top - thick / 2), (inner[0], inner[1], thick / 2), w.color('table'), turn)
+    if w.table_shape == 'round':
+        # A disc: the same contact and friction as the box table's top.
+        environment.append('task/table')
+        ET.SubElement(
+            world,
+            'geom',
+            name='task/table',
+            type='cylinder',
+            pos=_numbers((cx, cy, top - thick / 2)),
+            size=_numbers((sx / 2, thick / 2)),
+            rgba=_numbers(w.color('table')),
+            contype='1',
+            conaffinity='3',
+            friction='1 .005 .0001',
+        )
+    else:
+        box('task/table', (cx, cy, top - thick / 2), (inner[0], inner[1], thick / 2), w.color('table'), turn)
     if w.trim_width:
         # A border strip flush with the top: the x-side strips run the full depth, the y-side strips between them.
         for axis in (0, 1):
@@ -335,6 +351,21 @@ def _fiducials(world, workcell):
         for row, first, last in white_runs(family, tag_id):
             (x0, y0), (x1, _) = cell_center(family, square, row, first), cell_center(family, square, row, last)
             flat(f'cells/{row}/{first}', ((x0 + x1) / 2, y0), ((last - first + 1) * size / 2, size / 2), 3, paper)
+
+
+def _camera_pixels(camera, values):
+    """Give a camera element its pixels: the real camera's intrinsics when the workcell has them, else its fovy."""
+    if values.get('intrinsics'):
+        # The real camera's pixel intrinsics, for the image as published; its fovy follows from them. MuJoCo takes
+        # pixel intrinsics only with a sensor size, of which only the ratio to the focal length matters: 1 um pixels.
+        # MuJoCo's principalpixel is the image centre's offset from the principal point (workcell.head_pinhole).
+        intrinsics = values['intrinsics']
+        camera.set('resolution', ' '.join(str(round(v)) for v in intrinsics['resolution']))
+        camera.set('sensorsize', _numbers(np.multiply(intrinsics['resolution'], 1e-6)))
+        camera.set('focalpixel', _numbers(intrinsics['focalpixel']))
+        camera.set('principalpixel', _numbers(intrinsics['principalpixel']))
+    else:
+        camera.set('fovy', str(values['fovy']))
 
 
 def _drive_body(wrist, side, drive):
@@ -608,10 +639,22 @@ def _scene_xml(source, fk_model, fk_data, visual_mode='cad', workcell=SYNTHETIC,
             pieces = None
         for side, wrist in WRISTS.items():
             if name == wrist:
-                # The wrist camera's local optical direction follows the tool.
-                ET.SubElement(
-                    flat, 'camera', name=f'{side}_wrist', pos='0 .035 .035', xyaxes='1 0 0 0 .606 .795', fovy='85'
-                )
+                # The wrist camera's local optical direction follows the tool. A workcell with a calibrated camera
+                # gives its place on this link and its pixels; otherwise a synthetic viewpoint.
+                calibrated = workcell.wrist_cameras.get(side)
+                if calibrated:
+                    wrist_camera = ET.SubElement(
+                        flat,
+                        'camera',
+                        name=f'{side}_wrist',
+                        pos=_numbers(calibrated['pos']),
+                        xyaxes=_numbers(calibrated['xyaxes']),
+                    )
+                    _camera_pixels(wrist_camera, calibrated)
+                else:
+                    ET.SubElement(
+                        flat, 'camera', name=f'{side}_wrist', pos='0 .035 .035', xyaxes='1 0 0 0 .606 .795', fovy='85'
+                    )
     head = workcell.head_camera
     if neck is None:
         # Head overview is fixed to the unactuated torso, aimed at the workspace; the workcell places it.
@@ -641,17 +684,7 @@ def _scene_xml(source, fk_model, fk_data, visual_mode='cad', workcell=SYNTHETIC,
                 )
         mount = ET.SubElement(world, 'body', name='neck/head_camera', mocap='true')
         camera = ET.SubElement(mount, 'camera', name='head', pos='0 0 0', quat='1 0 0 0')
-    if head.get('intrinsics'):
-        # The real camera's pixel intrinsics, for the image as published; its fovy follows from them. MuJoCo takes
-        # pixel intrinsics only with a sensor size, of which only the ratio to the focal length matters: 1 um pixels.
-        # MuJoCo's principalpixel is the image centre's offset from the principal point (workcell.head_pinhole).
-        intrinsics = head['intrinsics']
-        camera.set('resolution', ' '.join(str(round(v)) for v in intrinsics['resolution']))
-        camera.set('sensorsize', _numbers(np.multiply(intrinsics['resolution'], 1e-6)))
-        camera.set('focalpixel', _numbers(intrinsics['focalpixel']))
-        camera.set('principalpixel', _numbers(intrinsics['principalpixel']))
-    else:
-        camera.set('fovy', str(head['fovy']))
+    _camera_pixels(camera, head)
     if drives is not None:
         equality = ET.SubElement(root, 'equality')
         actuator = ET.SubElement(root, 'actuator')
@@ -752,7 +785,7 @@ class MinervaTaskScene:
             raise ValueError('camera dimensions exceed scene framebuffer')
         self.fk_model = _fk_model(self.source, self.source.stat().st_mtime_ns)
         self.fk_data = mujoco.MjData(self.fk_model)
-        self.pose = ModelPose(self.fk_model, joint_map, self.names)
+        self.pose = ModelPose(self.fk_model, joint_map, self.names, self.workcell.joint_zero_offsets)
         self.driven = grippers is not None
         self.grippers_spec = copy.deepcopy(grippers)
         drives = self._drive_parameters(joint_map, grippers) if self.driven else None
@@ -970,7 +1003,10 @@ class MinervaTaskScene:
             'contact_parameters_measured': False,
             'sim2real_validated': False,
             'cameras': list(CAMERAS),
-            'camera_calibration': 'synthetic task viewpoints',
+            'camera_calibration': 'wrist cameras placed by the workcell (pinhole: lens distortion not rendered)'
+            if workcell.wrist_cameras
+            else 'synthetic task viewpoints',
+            'joint_zero_offsets_rad': dict(workcell.joint_zero_offsets),
             'visual_mode': visual_mode,
             'visual_geometry': 'source collision meshes' if visual_mode == 'collision_proxy' else 'full CAD visuals',
             'robot_finish': dict(
@@ -1083,12 +1119,33 @@ class MinervaTaskScene:
     def _place_neck(self):
         if self.neck is None:
             return
-        frames = dict(self.neck.link_poses(self._head_angles), head_camera=self.neck.camera_frame(self._head_angles))
+        frames = dict(
+            self.neck.link_poses(self._head_angles),
+            head_camera=self.neck.camera_frame(self._head_angles) @ self._head_mount(),
+        )
         quat = np.empty(4)
         for link, mocap in self._neck_mocap.items():
             frame = frames[link]
             self.mj.mju_mat2Quat(quat, np.ascontiguousarray(frame[:3, :3]).reshape(-1))
             self.data.mocap_pos[mocap], self.data.mocap_quat[mocap] = frame[:3, 3], quat
+
+    def _head_mount(self):
+        """The measured head camera's place in the CAD camera's frame (4x4, MuJoCo camera axes): the workcell's head
+        camera pose, taken at the neck angles it names (head_camera['neck_angles']), against the CAD camera there.
+        The identity for a workcell that names none: the camera then sits at the CAD mount."""
+        if getattr(self, '_measured_head_mount', None) is None:
+            head, mount = self.workcell.head_camera, np.eye(4)
+            if head.get('neck_angles'):
+                x, up = np.asarray(head['xyaxes'][:3], dtype=float), np.asarray(head['xyaxes'][3:], dtype=float)
+                x = x / np.linalg.norm(x)
+                up = up - (up @ x) * x
+                up = up / np.linalg.norm(up)
+                measured = np.eye(4)
+                measured[:3, :3], measured[:3, 3] = np.column_stack([x, up, np.cross(x, up)]), head['pos']
+                at = dict(zip(('neck_z', 'neck_y'), head['neck_angles']))
+                mount = np.linalg.inv(self.neck.camera_frame(at)) @ measured
+            self._measured_head_mount = mount
+        return self._measured_head_mount
 
     def head_camera_pose(self):
         """The head camera's optical pose [x, y, z, qx, qy, qz, qw] in the robot frame now (the neck's), as the robot's
@@ -1582,7 +1639,9 @@ class MinervaTaskScene:
         self._bucket_time = self._bucket_time + PHYSICS_DT if settled else 0.0
         if self._bucket_time >= 0.25 and not self.bucket_settled:
             self.bucket_settled = True
-            self.success = bool(self.first_gripper and self.handoff and not self.dropped and not self._invalid_contacts)
+            # A 'place' workcell needs no handoff (workcell.TASKS); a handoff there is allowed.
+            passed = self.handoff or self.workcell.task == 'place'
+            self.success = bool(self.first_gripper and passed and not self.dropped and not self._invalid_contacts)
             self._emit('bucket_settled', task_success=self.success)
 
     def _body_world_bounds(self):
@@ -2175,7 +2234,8 @@ class _ThreadTaskSceneView:
                                 max_source_gap_s=MAX_SOURCE_GAP_S,
                                 language_instruction=payload.get(
                                     'language_instruction',
-                                    'Pick up the cube, pass it to the other gripper, then drop it into the bucket',
+                                    getattr(getattr(scene, 'workcell', None), 'instruction', '')
+                                    or 'Pick up the cube, pass it to the other gripper, then drop it into the bucket',
                                 ),
                             )
                             from robot_platform.data.roster import HEAD_AXES

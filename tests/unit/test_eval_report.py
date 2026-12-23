@@ -185,3 +185,21 @@ def test_cli_compare_power_grid_and_report(tmp_path, capsys):
     assert saved['source'] == 'real' and saved['outcomes']['timeout'] == 1
     assert saved['protocol']['grid']['seed'] == 0 and len(saved['protocol']['cube_poses']) == 10
     assert (tmp_path / 'out/report.md').read_text().startswith('# Minerva evaluation: example')
+
+
+def test_a_place_task_succeeds_without_a_handoff_and_a_handoff_task_does_not():
+    stages = {'pickup': 2.0, 'handoff': None, 'bucket': 5.0}
+    assert trials.required('place') == ('pickup', 'bucket') and trials.required() == trials.STAGES
+    assert trials.reached(stages, 'place') == {'pickup': True, 'handoff': False, 'bucket': True}
+    assert not trials.reached(stages)['bucket']
+    placed = dict(record(0, 'success', pickup=2.0, bucket=5.0), task='place')
+    assert trials.validate(placed)['reached']['bucket']
+    # A record that names no task is a handoff trial, as every record before tasks was.
+    assert trials.validate(record(1, 'timeout'))['task'] == 'handoff'
+    with pytest.raises(ValueError, match='every stage its task requires'):
+        trials.validate(record(2, 'success', pickup=2.0, bucket=5.0))
+    # A place trial that passed the block over anyway keeps its handoff time, in order.
+    passed = dict(record(3, 'success', pickup=2.0, handoff=3.0, bucket=5.0), task='place')
+    assert trials.validate(passed)['reached'] == {'pickup': True, 'handoff': True, 'bucket': True}
+    with pytest.raises(ValueError, match='task must be'):
+        trials.validate(dict(record(4, 'timeout'), task='stack'))

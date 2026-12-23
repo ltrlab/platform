@@ -1,0 +1,348 @@
+{
+  "schema": 1,
+  "kind": "sim_workcell",
+  "asset_id": "minerva-production-01",
+  "name": "minerva-production-01 lab, round wood table with the taped blue bin, measured 2026-12-22",
+  "frame": "Minerva model base frame (urdf/minerva), metres: x toward the robot's left, y backward (the robot faces -y), z up",
+  "use": "Simulation only (the evaluation harness, generation). The lab scene of the red-bird-v1 recordings as measured on 2026-12-22 with the robot's own cameras: the round wood table, the blue bin taped to it, the wrist cameras' places and pixels, and joint zero corrections. A rigid red block still stands in for the plush bird. Known gaps: the table is drawn level, though the measurement puts it 4.3 degrees off level in the robot frame with both arms raised (the robot leans on its furniture dolly); the arm model disagrees with the real arm by about 1 cm at the wrist; the wrist lenses' distortion (k1 about -0.39) is not rendered.",
+  "table": {
+    "shape": {
+      "value": "round",
+      "source": "the lab's round wood table (user 2026-12-21: 'we changed the table too')"
+    },
+    "size": {
+      "value": [
+        0.777,
+        0.777
+      ],
+      "source": "measured_scene_2026-12-21.json: robust circle fit to the table edge in three head depth captures, 0.775, 0.781 and 0.774 m"
+    },
+    "top_z": {
+      "value": 0.5109,
+      "source": "calibration run 2026-12-22 (Projects/Claude Research/Minerva One-Shot Manipulation/calibration/session-2026-12-22-wrist-tags): 14 head colour+depth captures (hv/TL-*, TR-*) with the two printed six-tag sheets in view; the head camera placed against the sheets (about 1 px), the sheets in the robot frame by the wrist-camera solve (solve14_6.json): a plane fitted to the table top's depth points, its height at the table's centre. The plane slopes -0.0189 m/m along x and -0.0725 m/m along y in the robot frame (4.3 degrees: the robot leaning forward with both arms raised, or shoulder zero errors); the scene draws the table level at this height, which is within about 1.5 cm over the working area"
+    },
+    "center": {
+      "value": [
+        0.02501,
+        -0.60348
+      ],
+      "source": "calibration run 2026-12-22 (Projects/Claude Research/Minerva One-Shot Manipulation/calibration/session-2026-12-22-wrist-tags): 14 head colour+depth captures (hv/TL-*, TR-*) with the two printed six-tag sheets in view; the head camera placed against the sheets (about 1 px), the sheets in the robot frame by the wrist-camera solve (solve14_6.json): a circle of the measured 0.777 m diameter fitted to the table edge's depth points, 2 to 4 mm median residual, the same within 2 mm in 13 of 14 captures"
+    },
+    "thickness": {
+      "value": 0.03,
+      "source": "placeholder: not measured"
+    },
+    "floor_z": {
+      "value": -0.2802,
+      "source": "calibration run 2026-12-22 (Projects/Claude Research/Minerva One-Shot Manipulation/calibration/session-2026-12-22-wrist-tags): 14 head colour+depth captures (hv/TL-*, TR-*) with the two printed six-tag sheets in view; the head camera placed against the sheets (about 1 px), the sheets in the robot frame by the wrist-camera solve (solve14_6.json): the floor's depth points lie 0.791 m below the table top's plane (0.783 m by the plane-to-plane fit of 2026-12-21)"
+    },
+    "trim_width": {
+      "value": 0.0,
+      "source": "the round table has no trim"
+    }
+  },
+  "bucket": {
+    "inner_size": {
+      "value": [
+        0.1118,
+        0.2209
+      ],
+      "source": "calibration run 2026-12-22 (Projects/Claude Research/Minerva One-Shot Manipulation/calibration/session-2026-12-22-wrist-tags): 14 head colour+depth captures (hv/TL-*, TR-*) with the two printed six-tag sheets in view; the head camera placed against the sheets (about 1 px), the sheets in the robot frame by the wrist-camera solve (solve14_6.json): the blue bin's outer footprint 0.116 x 0.225 m (colour-segmented depth points above the table, smallest enclosing rectangle, median of 12 captures) less two placeholder 2 mm walls"
+    },
+    "yaw_deg": {
+      "value": -2.46,
+      "source": "calibration run 2026-12-22 (Projects/Claude Research/Minerva One-Shot Manipulation/calibration/session-2026-12-22-wrist-tags): 14 head colour+depth captures (hv/TL-*, TR-*) with the two printed six-tag sheets in view; the head camera placed against the sheets (about 1 px), the sheets in the robot frame by the wrist-camera solve (solve14_6.json): the turn of that rectangle, median of 12 captures; its long side runs away from the robot"
+    },
+    "center": {
+      "value": [
+        0.02374,
+        -0.74178
+      ],
+      "source": "calibration run 2026-12-22 (Projects/Claude Research/Minerva One-Shot Manipulation/calibration/session-2026-12-22-wrist-tags): 14 head colour+depth captures (hv/TL-*, TR-*) with the two printed six-tag sheets in view; the head camera placed against the sheets (about 1 px), the sheets in the robot frame by the wrist-camera solve (solve14_6.json): the centre of that rectangle; the bin is taped to the table (user 2026-12-21)"
+    },
+    "height": {
+      "value": 0.095,
+      "source": "calibration run 2026-12-22 (Projects/Claude Research/Minerva One-Shot Manipulation/calibration/session-2026-12-22-wrist-tags): 14 head colour+depth captures (hv/TL-*, TR-*) with the two printed six-tag sheets in view; the head camera placed against the sheets (about 1 px), the sheets in the robot frame by the wrist-camera solve (solve14_6.json): the 98th percentile height of the bin's depth points above the fitted table plane, median of 12 captures (0.061 on 2026-12-21, against a plane that was not fitted for the slope)"
+    },
+    "wall": {
+      "value": 0.002,
+      "source": "placeholder: a thin moulded plastic wall; not measured"
+    },
+    "bottom": {
+      "value": 0.006,
+      "source": "placeholder: not measured. Thicker than the moulded plastic is likely to be, on purpose: on a 2 mm bottom a block dropped from the carry height sank far enough at impact to touch the table underneath, which the scene counts as dropped outside the bucket (3 of 8 right-arm trials, 2026-12-22)"
+    }
+  },
+  "cube": {
+    "mass": {
+      "value": 0.05,
+      "source": "placeholder: a rigid stand-in for the red bird stuffed animal; the bird is soft and has not been weighed"
+    },
+    "friction": {
+      "value": [
+        1.0,
+        0.005,
+        0.0001
+      ],
+      "source": "placeholder: the synthetic scene's value; plush on the finger pads is not measured"
+    },
+    "start": {
+      "value": [
+        0.17,
+        -0.55,
+        0.0
+      ],
+      "source": "one of the plush's starts in the real recordings (2026-12-22, an episode's first head picture put on the table through the head camera's mount and the recorded neck angles: first/starts.json); good to about 3 cm"
+    },
+    "region": {
+      "value": [
+        -0.24,
+        0.3,
+        -0.86,
+        -0.44
+      ],
+      "source": "where the plush starts in the real recordings: its place in the first head picture of 43 red-bird episodes of 2026-12-20..22, put on the table through the head camera's calibrated mount and the recorded neck angles (first/starts.json), spans x -0.22..0.31 and y -0.86..-0.46, on either side of the bin and beyond its near end; good to about 3 cm. The operator's grasp points agree with those places (median difference 1 mm). Starts inside the bin's footprint or off the table are left out by the grid (evaluation.grid)"
+    },
+    "size": {
+      "value": [
+        0.05,
+        0.05,
+        0.08
+      ],
+      "source": "placeholder: a rigid stand-in as tall as the plush lying down and 5 cm across (at 6 cm the open jaws reach the end of their range and the receiver stops on its limit). The plush itself measured about 0.14 x 0.08 m and 0.08 m tall lying on its side (measured_scene_2026-12-21.json), and is soft"
+    }
+  },
+  "cameras": {
+    "head": {
+      "neck_angles": {
+        "value": [
+          0.02,
+          -0.744
+        ],
+        "source": "the neck's CAD angles (neck_z, neck_y) Helm reported while these captures were taken (each capture's header)"
+      },
+      "pos": {
+        "value": [
+          0.05106,
+          -0.12808,
+          1.15938
+        ],
+        "source": "calibration run 2026-12-22 (Projects/Claude Research/Minerva One-Shot Manipulation/calibration/session-2026-12-22-wrist-tags): 14 head colour+depth captures (hv/TL-*, TR-*) with the two printed six-tag sheets in view; the head camera placed against the sheets (about 1 px), the sheets in the robot frame by the wrist-camera solve (solve14_6.json): the head camera's pose against the sheets, median of 6 captures (spread [9.3, 1.9, 0.7] mm), with the neck at pan 0.020, tilt -0.744 rad as Helm reported it. D435 factory colour intrinsics, which fit the sheets at 0.79 px"
+      },
+      "xyaxes": {
+        "value": [
+          -0.99926,
+          -0.03805,
+          0.0056,
+          0.03264,
+          -0.76208,
+          0.64666
+        ],
+        "source": "calibration run 2026-12-22 (Projects/Claude Research/Minerva One-Shot Manipulation/calibration/session-2026-12-22-wrist-tags): 14 head colour+depth captures (hv/TL-*, TR-*) with the two printed six-tag sheets in view; the head camera placed against the sheets (about 1 px), the sheets in the robot frame by the wrist-camera solve (solve14_6.json): the head camera's pose against the sheets, median of 6 captures (spread [9.3, 1.9, 0.7] mm), with the neck at pan 0.020, tilt -0.744 rad as Helm reported it. D435 factory colour intrinsics, which fit the sheets at 0.79 px"
+      },
+      "fovy": {
+        "value": 42.6526,
+        "source": "2 atan(240 / fy) with the D435 factory fy"
+      },
+      "intrinsics": {
+        "resolution": {
+          "value": [
+            640,
+            480
+          ],
+          "source": "the head colour stream as Helm serves it"
+        },
+        "focalpixel": {
+          "value": [
+            614.3364868164062,
+            614.7340698242188
+          ],
+          "source": "D435 factory colour intrinsics (the depth frames' own header)"
+        },
+        "principalpixel": {
+          "value": [
+            -6.23748779296875,
+            -2.5146484375
+          ],
+          "source": "(cx - 319.5, cy - 239.5) for the factory principal point, as MuJoCo takes it (workcell.head_pinhole)"
+        }
+      }
+    },
+    "left_wrist": {
+      "frame": "link",
+      "pos": {
+        "value": [
+          0.00015,
+          0.07038,
+          0.00339
+        ],
+        "source": "calibration run 2026-12-22 (Projects/Claude Research/Minerva One-Shot Manipulation/calibration/session-2026-12-22-wrist-tags): solve14_6.json, the left wrist camera in the gripper link after J6 (the model's body frame): fit 4.3 px over the stills, 6.4 px on held-out stills, both arms sharing one table"
+      },
+      "xyaxes": {
+        "value": [
+          0.99993,
+          -0.00874,
+          -0.00816,
+          0.00954,
+          0.17202,
+          0.98505
+        ],
+        "source": "calibration run 2026-12-22 (Projects/Claude Research/Minerva One-Shot Manipulation/calibration/session-2026-12-22-wrist-tags): solve14_6.json, the left wrist camera in the gripper link after J6 (the model's body frame): fit 4.3 px over the stills, 6.4 px on held-out stills, both arms sharing one table"
+      },
+      "fovy": {
+        "value": 48.7998,
+        "source": "2 atan(240 / fy) with the solved fy"
+      },
+      "intrinsics": {
+        "resolution": {
+          "value": [
+            640,
+            480
+          ],
+          "source": "the wrist camera stream as Helm serves it"
+        },
+        "focalpixel": {
+          "value": [
+            529.749,
+            529.079
+          ],
+          "source": "calibration run 2026-12-22 (Projects/Claude Research/Minerva One-Shot Manipulation/calibration/session-2026-12-22-wrist-tags): the left wrist lens from 98 single frames of the tag sheets, 1.02 px; its distortion (k1 -0.394, k2 0.150) is not rendered"
+        },
+        "principalpixel": {
+          "value": [
+            -0.255,
+            -6.683
+          ],
+          "source": "calibration run 2026-12-22 (Projects/Claude Research/Minerva One-Shot Manipulation/calibration/session-2026-12-22-wrist-tags): the left wrist lens from 98 single frames of the tag sheets, 1.02 px; its distortion (k1 -0.394, k2 0.150) is not rendered"
+        }
+      }
+    },
+    "right_wrist": {
+      "frame": "link",
+      "pos": {
+        "value": [
+          -0.0007,
+          0.06632,
+          0.00216
+        ],
+        "source": "calibration run 2026-12-22 (Projects/Claude Research/Minerva One-Shot Manipulation/calibration/session-2026-12-22-wrist-tags): solve14_6.json, the right wrist camera in the gripper link after J6 (the model's body frame): fit 3.3 px over the stills, 4.8 px on held-out stills, both arms sharing one table"
+      },
+      "xyaxes": {
+        "value": [
+          0.99994,
+          0.00186,
+          -0.01054,
+          0.0101,
+          0.16337,
+          0.98651
+        ],
+        "source": "calibration run 2026-12-22 (Projects/Claude Research/Minerva One-Shot Manipulation/calibration/session-2026-12-22-wrist-tags): solve14_6.json, the right wrist camera in the gripper link after J6 (the model's body frame): fit 3.3 px over the stills, 4.8 px on held-out stills, both arms sharing one table"
+      },
+      "fovy": {
+        "value": 48.2726,
+        "source": "2 atan(240 / fy) with the solved fy"
+      },
+      "intrinsics": {
+        "resolution": {
+          "value": [
+            640,
+            480
+          ],
+          "source": "the wrist camera stream as Helm serves it"
+        },
+        "focalpixel": {
+          "value": [
+            534.557,
+            535.616
+          ],
+          "source": "calibration run 2026-12-22 (Projects/Claude Research/Minerva One-Shot Manipulation/calibration/session-2026-12-22-wrist-tags): the right wrist lens from 49 single frames of the tag sheets, 0.66 px; its distortion (k1 -0.393, k2 0.144) is not rendered"
+        },
+        "principalpixel": {
+          "value": [
+            3.405,
+            -7.263
+          ],
+          "source": "calibration run 2026-12-22 (Projects/Claude Research/Minerva One-Shot Manipulation/calibration/session-2026-12-22-wrist-tags): the right wrist lens from 49 single frames of the tag sheets, 0.66 px; its distortion (k1 -0.393, k2 0.144) is not rendered"
+        }
+      }
+    }
+  },
+  "joint_zero_offsets": {
+    "left_arm_j1": {
+      "value": -0.0142,
+      "source": "calibration run 2026-12-22 (Projects/Claude Research/Minerva One-Shot Manipulation/calibration/session-2026-12-22-wrist-tags): solve14_6.json, the zero correction the left wrist camera's stills fit for this joint (true angle = reported + this), all six joints of both arms and one table solved together; five starts agreed. Approximate: the fit also absorbs about 1 cm of flex and lean."
+    },
+    "left_arm_j2": {
+      "value": -0.0295,
+      "source": "calibration run 2026-12-22 (Projects/Claude Research/Minerva One-Shot Manipulation/calibration/session-2026-12-22-wrist-tags): solve14_6.json, the zero correction the left wrist camera's stills fit for this joint (true angle = reported + this), all six joints of both arms and one table solved together; five starts agreed. Approximate: the fit also absorbs about 1 cm of flex and lean."
+    },
+    "left_arm_j3": {
+      "value": 0.0199,
+      "source": "calibration run 2026-12-22 (Projects/Claude Research/Minerva One-Shot Manipulation/calibration/session-2026-12-22-wrist-tags): solve14_6.json, the zero correction the left wrist camera's stills fit for this joint (true angle = reported + this), all six joints of both arms and one table solved together; five starts agreed. Approximate: the fit also absorbs about 1 cm of flex and lean."
+    },
+    "left_arm_j4": {
+      "value": 0.0857,
+      "source": "calibration run 2026-12-22 (Projects/Claude Research/Minerva One-Shot Manipulation/calibration/session-2026-12-22-wrist-tags): solve14_6.json, the zero correction the left wrist camera's stills fit for this joint (true angle = reported + this), all six joints of both arms and one table solved together; five starts agreed. Approximate: the fit also absorbs about 1 cm of flex and lean."
+    },
+    "left_arm_j5": {
+      "value": -0.0306,
+      "source": "calibration run 2026-12-22 (Projects/Claude Research/Minerva One-Shot Manipulation/calibration/session-2026-12-22-wrist-tags): solve14_6.json, the zero correction the left wrist camera's stills fit for this joint (true angle = reported + this), all six joints of both arms and one table solved together; five starts agreed. Approximate: the fit also absorbs about 1 cm of flex and lean."
+    },
+    "left_arm_j6": {
+      "value": -0.0006,
+      "source": "calibration run 2026-12-22 (Projects/Claude Research/Minerva One-Shot Manipulation/calibration/session-2026-12-22-wrist-tags): solve14_6.json, the zero correction the left wrist camera's stills fit for this joint (true angle = reported + this), all six joints of both arms and one table solved together; five starts agreed. Approximate: the fit also absorbs about 1 cm of flex and lean."
+    },
+    "right_arm_j1": {
+      "value": -0.0452,
+      "source": "calibration run 2026-12-22 (Projects/Claude Research/Minerva One-Shot Manipulation/calibration/session-2026-12-22-wrist-tags): solve14_6.json, the zero correction the right wrist camera's stills fit for this joint (true angle = reported + this), all six joints of both arms and one table solved together; five starts agreed. The head camera's views of the wrist tag give -0.085 for this joint: the sign is established, the size is not."
+    },
+    "right_arm_j2": {
+      "value": 0.0097,
+      "source": "calibration run 2026-12-22 (Projects/Claude Research/Minerva One-Shot Manipulation/calibration/session-2026-12-22-wrist-tags): solve14_6.json, the zero correction the right wrist camera's stills fit for this joint (true angle = reported + this), all six joints of both arms and one table solved together; five starts agreed. Approximate: the fit also absorbs about 1 cm of flex and lean."
+    },
+    "right_arm_j3": {
+      "value": 0.0017,
+      "source": "calibration run 2026-12-22 (Projects/Claude Research/Minerva One-Shot Manipulation/calibration/session-2026-12-22-wrist-tags): solve14_6.json, the zero correction the right wrist camera's stills fit for this joint (true angle = reported + this), all six joints of both arms and one table solved together; five starts agreed. Approximate: the fit also absorbs about 1 cm of flex and lean."
+    },
+    "right_arm_j4": {
+      "value": 0.0569,
+      "source": "calibration run 2026-12-22 (Projects/Claude Research/Minerva One-Shot Manipulation/calibration/session-2026-12-22-wrist-tags): solve14_6.json, the zero correction the right wrist camera's stills fit for this joint (true angle = reported + this), all six joints of both arms and one table solved together; five starts agreed. Approximate: the fit also absorbs about 1 cm of flex and lean."
+    },
+    "right_arm_j5": {
+      "value": -0.0253,
+      "source": "calibration run 2026-12-22 (Projects/Claude Research/Minerva One-Shot Manipulation/calibration/session-2026-12-22-wrist-tags): solve14_6.json, the zero correction the right wrist camera's stills fit for this joint (true angle = reported + this), all six joints of both arms and one table solved together; five starts agreed. Approximate: the fit also absorbs about 1 cm of flex and lean."
+    },
+    "right_arm_j6": {
+      "value": -0.0155,
+      "source": "calibration run 2026-12-22 (Projects/Claude Research/Minerva One-Shot Manipulation/calibration/session-2026-12-22-wrist-tags): solve14_6.json, the zero correction the right wrist camera's stills fit for this joint (true angle = reported + this), all six joints of both arms and one table solved together; five starts agreed. Approximate: the fit also absorbs about 1 cm of flex and lean."
+    }
+  },
+  "appearance": {
+    "table": [
+      0.33,
+      0.22,
+      0.15,
+      1.0
+    ],
+    "bucket_wall": [
+      0.08,
+      0.22,
+      0.78,
+      1.0
+    ],
+    "bucket_bottom": [
+      0.06,
+      0.18,
+      0.66,
+      1.0
+    ],
+    "cube": [
+      0.8,
+      0.08,
+      0.08,
+      1.0
+    ]
+  },
+  "task": "place",
+  "instruction": "place red bird stuffed animal into blue bin"
+}

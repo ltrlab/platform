@@ -170,11 +170,17 @@ class ModelPose:
     """Model joint positions from receiver (motor) positions: q_model = scale * q_motor + offset, as the
     receiver's joint map gives it, then each mimic jaw from its equality (q = a0 + a1 * q_source)."""
 
-    def __init__(self, model, joint_map, names):
+    def __init__(self, model, joint_map, names, zero_offsets=None):
         import mujoco
 
         self._mujoco, self.model = mujoco, model
         index = {name: i for i, name in enumerate(names)}
+        # Joint zero corrections ({model joint: rad}, a workcell's joint_zero_offsets): added to the map's offset, so
+        # the model stands where the real arm does at the same reported angles.
+        zero_offsets = dict(zero_offsets or {})
+        unknown = sorted(set(zero_offsets) - set(joint_map))
+        if unknown:
+            raise ValueError(f'Joint zero offsets name joints outside the joint map: {unknown}')
         self.rows = []
         for joint, row in joint_map.items():
             if row['actuator'] not in index:
@@ -183,7 +189,12 @@ class ModelPose:
             if jid < 0:
                 raise ValueError(f'The simulation model has no joint {joint}')
             self.rows.append(
-                (int(model.jnt_qposadr[jid]), index[row['actuator']], float(row['scale']), float(row['offset']))
+                (
+                    int(model.jnt_qposadr[jid]),
+                    index[row['actuator']],
+                    float(row['scale']),
+                    float(row['offset']) + float(zero_offsets.get(joint, 0.0)),
+                )
             )
         self.mimic = [
             (

@@ -590,3 +590,93 @@ def test_a_window_being_dragged_or_closed_never_holds_up_the_renderer(monkeypatc
         window.close()
     finally:
         scene.close()
+
+
+def test_a_place_workcell_needs_a_pickup_and_the_bucket_and_no_handoff():
+    """workcell.TASKS: 'place' is one gripper's pick, then the bucket. The handoff scene still needs its handoff."""
+    from dataclasses import replace
+
+    from robot_platform.simulation.workcell import SYNTHETIC
+
+    outcomes = {}
+    for task in ('handoff', 'place'):
+        scene = MinervaTaskScene(fixture_map(), NAMES, width=160, height=120, workcell=replace(SYNTHETIC, task=task))
+        try:
+            scene._q = np.zeros(14)
+            scene.reset()
+            # Initial-condition fixture only: the pickup is declared, not grasped, and the cube starts over the bucket.
+            scene.first_gripper = 'left'
+            scene.data.qpos[scene.cube_qadr : scene.cube_qadr + 3] = [*BUCKET_CENTER, TABLE_TOP + 0.15]
+            mujoco.mj_forward(scene.model, scene.data)
+            for _ in range(20):
+                state = scene.update(np.zeros(14), 0.05)
+            assert state['bucket_settled'] and not state['handoff']
+            outcomes[task] = state['success']
+        finally:
+            scene.close()
+    assert outcomes == {'handoff': False, 'place': True}
+
+
+def test_a_workcell_round_table_wrist_cameras_and_joint_zero_corrections_reach_the_scene():
+    from dataclasses import replace
+
+    from robot_platform.simulation.workcell import SYNTHETIC
+
+    joint = next(name for name, row in fixture_map().items() if row['actuator'] in NAMES and 'arm' in name)
+    side = joint.split('_')[0]
+    camera = {
+        'pos': (0.0, 0.07, 0.003),
+        'xyaxes': (1.0, 0.0, 0.0, 0.0, 0.16, 0.99),
+        'fovy': 48.3,
+        'intrinsics': {'resolution': (640.0, 480.0), 'focalpixel': (535.0, 535.0), 'principalpixel': (1.0, -5.0)},
+    }
+    cell = replace(
+        SYNTHETIC,
+        table_shape='round',
+        table_size=(0.9, 0.9),
+        table_legs=(SYNTHETIC.table_center,),
+        wrist_cameras={side: camera},
+        joint_zero_offsets={joint: 0.05},
+    )
+    plain = MinervaTaskScene(fixture_map(), NAMES, width=32, height=24)
+    scene = MinervaTaskScene(fixture_map(), NAMES, width=32, height=24, workcell=cell)
+    try:
+        table = mujoco.mj_name2id(scene.model, mujoco.mjtObj.mjOBJ_GEOM, 'task/table')
+        assert scene.model.geom_type[table] == mujoco.mjtGeom.mjGEOM_CYLINDER
+        assert scene.model.geom_size[table][0] == pytest.approx(0.45)
+        cam = mujoco.mj_name2id(scene.model, mujoco.mjtObj.mjOBJ_CAMERA, f'{side}_wrist')
+        assert scene.model.cam_pos[cam] == pytest.approx(camera['pos'])
+        assert scene.capabilities['joint_zero_offsets_rad'] == {joint: 0.05}
+        # The corrected joint stands 0.05 rad from where the uncorrected scene puts it at the same reported angles.
+        q = np.zeros(len(NAMES))
+        scene._pose(q)
+        plain._pose(q)
+        address = scene.fk_model.jnt_qposadr[mujoco.mj_name2id(scene.fk_model, mujoco.mjtObj.mjOBJ_JOINT, joint)]
+        assert scene.fk_data.qpos[address] - plain.fk_data.qpos[address] == pytest.approx(0.05)
+    finally:
+        scene.close()
+        plain.close()
+
+
+def test_a_workcell_head_camera_measured_at_neck_angles_keeps_its_mount_on_the_simulated_neck():
+    from dataclasses import replace
+
+    from robot_platform.simulation.neck import neck_spec
+    from robot_platform.simulation.workcell import SYNTHETIC
+
+    head = dict(SYNTHETIC.head_camera, pos=(0.05, -0.13, 1.16), xyaxes=(1.0, 0.0, 0.0, 0.0, 0.76, -0.65))
+    spec = neck_spec(Path(__file__).parents[2] / 'config/devices/minerva-head.json')
+    at = {'neck_z': 0.02, 'neck_y': -0.744}
+    cell = replace(SYNTHETIC, head_camera=dict(head, neck_angles=(at['neck_z'], at['neck_y'])))
+    scene = MinervaTaskScene(fixture_map(), NAMES, width=32, height=24, workcell=cell, neck=spec)
+    try:
+        mocap = scene.model.body_mocapid[mujoco.mj_name2id(scene.model, mujoco.mjtObj.mjOBJ_BODY, 'neck/head_camera')]
+        # At the angles it was measured at, the camera stands where the workcell has it, not at the CAD mount ...
+        scene.set_head(at)
+        assert scene.data.mocap_pos[mocap] == pytest.approx(head['pos'], abs=1e-9)
+        assert np.linalg.norm(scene.neck.camera_frame(at)[:3, 3] - np.array(head['pos'])) > 0.005
+        # ... and it turns with the neck from there.
+        scene.set_head({'neck_z': 0.4, 'neck_y': -0.5})
+        assert np.linalg.norm(scene.data.mocap_pos[mocap] - np.array(head['pos'])) > 0.01
+    finally:
+        scene.close()

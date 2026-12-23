@@ -59,12 +59,25 @@ def _time(value, name):
     return float(value)
 
 
-def reached(stages):
-    """{stage: bool}: reached, and every stage before it reached."""
+def required(task='handoff'):
+    """The stages a success needs, in order: a 'place' task (simulation.workcell.TASKS) needs no handoff."""
+    if task not in ('handoff', 'place'):
+        raise ValueError(f"task must be 'handoff' or 'place', not {task!r}")
+    return tuple(stage for stage in STAGES if task == 'handoff' or stage != 'handoff')
+
+
+def reached(stages, task='handoff'):
+    """{stage: bool}: reached, and every stage `task` requires before it reached. A stage the task does not require
+    counts when it happened, and holds nothing after it back."""
+    needed = required(task)
     result, previous = {}, True
     for stage in STAGES:
-        previous = previous and stages.get(stage) is not None
-        result[stage] = previous
+        here = stages.get(stage) is not None
+        if stage in needed:
+            previous = previous and here
+            result[stage] = previous
+        else:
+            result[stage] = previous and here
     return result
 
 
@@ -86,15 +99,16 @@ def validate(record):
     if set(stages) - set(STAGES):
         raise ValueError(f'trial {trial["trial"]}: unknown stages {sorted(set(stages) - set(STAGES))}')
     stages = {stage: _time(stages.get(stage), f'trial {trial["trial"]} {stage}') for stage in STAGES}
-    times = [stages[s] for s in STAGES if reached(stages)[s]]
+    task = trial.setdefault('task', 'handoff')
+    times = [stages[s] for s in STAGES if reached(stages, task)[s]]
     if times != sorted(times):
         raise ValueError(f'trial {trial["trial"]}: stage times must not decrease (pickup <= handoff <= bucket)')
     trial['stages'] = stages
     if type(trial.get('eligible')) is not bool:
         raise ValueError(f'trial {trial["trial"]}: eligible must be true or false')
     outcome = trial['outcome']
-    if outcome == 'success' and not (all(reached(stages).values()) and trial['eligible']):
-        raise ValueError(f'trial {trial["trial"]}: success needs all three stages and an eligible trial')
+    if outcome == 'success' and not (all(reached(stages, task)[s] for s in required(task)) and trial['eligible']):
+        raise ValueError(f'trial {trial["trial"]}: success needs every stage its task requires and an eligible trial')
     if outcome == 'forbidden_penetration' and trial['eligible']:
         raise ValueError(f'trial {trial["trial"]}: forbidden penetration makes a trial ineligible')
     if outcome != 'forbidden_penetration' and not trial['eligible'] and outcome not in EXCLUDED:
@@ -112,7 +126,7 @@ def validate(record):
             'yaw': float(start.get('yaw') or 0.0),
             **{k: v for k, v in start.items() if k not in ('x', 'y', 'yaw')},
         }
-    trial['reached'] = reached(stages)
+    trial['reached'] = reached(stages, task)
     trial['counted'] = outcome not in EXCLUDED
     return trial
 

@@ -368,11 +368,18 @@ def _handoff_demonstrator():
     return HandoffDemonstrator()
 
 
+def _place_demonstrator():
+    from .place_demonstrator import PlaceDemonstrator
+
+    return PlaceDemonstrator()
+
+
 REFERENCE = {
     'fixture_replay': FixtureReplayPolicy,
     'hold_still': HoldStillPolicy,
     'penetrating': PenetratingPolicy,
     'handoff_demonstrator': _handoff_demonstrator,
+    'place_demonstrator': _place_demonstrator,
 }
 
 
