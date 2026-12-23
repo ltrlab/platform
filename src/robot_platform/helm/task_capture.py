@@ -29,6 +29,19 @@ class HeadStale(ValueError):
     """No head pose sample within the head's age bound (head.max_age_s) of an observation's cutoff."""
 
 
+class CameraLate(ValueError):
+    """No set of frames within the cameras' skew bound yet: one camera's newest frame has fallen behind the others'."""
+
+
+# A frame that finds a camera behind the others waits this many periods past its tick for that camera's next frame.
+# The head D435 delivers a frame up to about 85 ms late a few times an hour (its publisher's own age_ms, 2026-12-23,
+# with every frame published): its newest frame is then about 150 ms older than the wrists', whose 8 cached frames no
+# longer reach back to it, and the episode ended (6 of about 125 episodes that day, the arms holding mid-carry). Two
+# periods keep the gap between recorded frames inside the writer's max_source_gap_s; the export still refuses an
+# episode whose gap passes its own bound.
+CAMERA_WAIT_PERIODS = 2
+
+
 class AdmissionExpired(ValueError):
     """A receiver sample older than the capture's age bound (max_receiver_age_s) where a frame would be admitted."""
 
@@ -373,7 +386,7 @@ class CameraCache:
             }
             if all(chosen.values()):
                 return chosen
-        raise ValueError(skew_error(candidates, self.config['max_camera_skew_s']))
+        raise CameraLate(skew_error(candidates, self.config['max_camera_skew_s']))
 
     def status(self, now):
         result = {}
@@ -744,6 +757,7 @@ class LiveTaskCapture:
                                 writer.abort(cancelled)
                                 raise RuntimeError(cancelled)
                             next_frame, last_sources, retry_until, retries = 0.0, None, None, 0
+                            camera_until = None
                             # Opening the episode (an HDF5 file on the Jetson's SD card) can outlast the receiver
                             # sample read before it: the first frame then failed as expired, and so did every
                             # first recording (2026-10-19). The first frame waits for a sample from after the open.
@@ -787,6 +801,7 @@ class LiveTaskCapture:
                     opened_at = None
                     period = 1 / self.config['hz']
                     try:
+                        frames = None  # No set of camera frames for this poll yet.
                         try:
                             self._ready(sample, now, require_commands=True)
                         except AdmissionExpired:
@@ -801,7 +816,20 @@ class LiveTaskCapture:
                             if now >= retry_until:
                                 raise
                         else:
-                            frames = cache.select(sample['source_time'])
+                            try:
+                                frames = cache.select(sample['source_time'])
+                            except CameraLate:
+                                # One camera's newest frame is behind the others' (CAMERA_WAIT_PERIODS): nothing is
+                                # written and no frame is taken past the skew bound; later polls look again, as a
+                                # frame waiting for a new acquisition does. A camera that stays behind (stalled, or
+                                # off USB) still ends the episode, then at the latest.
+                                if camera_until is None:
+                                    camera_until = (next_frame or now) + CAMERA_WAIT_PERIODS * period
+                                if now >= camera_until:
+                                    raise
+                                retries += 1
+                                frames = None
+                        if frames is not None:
                             try:
                                 head_sample = head.select(sample['source_time'])
                             except HeadStale:
@@ -844,7 +872,7 @@ class LiveTaskCapture:
                                         raise
                                     retries += 1
                                 else:
-                                    retry_until, retries = None, 0
+                                    retry_until, camera_until, retries = None, None, 0
                                     last_sources = sources
                                     # The next tick on a grid from the first frame, not a period after this
                                     # admission: the few milliseconds spent noticing each head frame never add up

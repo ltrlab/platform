@@ -801,6 +801,31 @@ def test_a_head_pose_feed_that_pauses_briefly_is_waited_for_and_one_that_stays_s
     assert not capture.snapshot()['failed']
 
 
+def test_a_camera_that_falls_briefly_behind_is_waited_for_and_one_that_stays_behind_fails_the_episode(socket_capture):
+    # Live 2026-12-23 (six of about 125 episodes): the head camera delivered a frame late, its newest frame was then
+    # about 150 ms older than the wrists' (whose cached frames no longer reached back to it) and the episode ended with
+    # 'camera publisher timestamp skew exceeds the capture profile', the arms holding mid-carry. A frame now waits for
+    # that camera's next frame until CAMERA_WAIT_PERIODS after it was due; no frame is taken past the skew bound.
+    capture, writers, pump = socket_capture
+    pump(lambda: capture.snapshot()['capture_ready'])
+    capture.command('start_record')
+    pump(lambda: writers and len(writers[0].frames) >= 3)
+    period = 1 / capture.config['hz']
+    start = pump.clock[0]
+    pump(lambda: pump.clock[0] >= start + 1.4 * period, missing=('head',))  # A head frame comes late.
+    count = len(writers[0].frames)
+    pump(lambda: len(writers[0].frames) >= count + 3)
+    assert writers[0].error is None and not failed_episode(capture)
+    skew = capture.config['max_camera_skew_s']
+    for frame in writers[0].frames:
+        times = [camera['sampled_at'] for camera in frame['task_state']['cameras'].values()]
+        assert max(times) - min(times) <= skew + 1e-9
+    # A camera that stays behind still ends the episode.
+    pump(lambda: failed_episode(capture), missing=('head',))
+    assert writers[0].error and not writers[0].complete
+    assert not capture.snapshot()['failed']
+
+
 def test_socket_worker_aborts_stalled_receiver_without_completed_episode(socket_capture):
     capture, writers, pump = socket_capture
     pump(lambda: capture.snapshot()['capture_ready'])
