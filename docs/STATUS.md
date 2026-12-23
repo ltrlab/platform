@@ -1,6 +1,6 @@
 # Status
 
-What has run on a real robot, what has only passed offline tests, and what is open. Updated 2026-12-21. The dated
+What has run on a real robot, what has only passed offline tests, and what is open. Updated 2026-12-23. The dated
 records behind this page are in [`history/`](history/) and [`devices/`](devices/).
 
 ## Minerva
@@ -27,6 +27,15 @@ this page.
   (2026-12-19).
 - Joint zero (2026-11-01, right J4 and J5), pedals (2026-10-18), gripper force feedback felt on the real leaders
   (2026-10-24).
+- An agent driving the arms over Helm's MCP tools (2026-12-22 and 12-23, release `20261223T185825Z-b0ef2d3`): 174
+  recorded pick-and-place episodes of the red bird into the bin, planned by the simulator's place demonstrator and run
+  with `follow_path`, 106 of them ending with the bird in the bin (32 of the last 38, after the aim and grasp-height
+  fixes in the trial scripts). Every frame carries authority `agent`, and each session's `agent-episodes.jsonl` has the
+  outcomes. The right arm ran 14 of them, before its gripper finger broke.
+- A stop asked for in a fault ending the session when the arm cannot be re-armed (`f922233`): three times on
+  2026-12-23, each in about 30 s with no process left running. Before it, the receiver was left holding the arms.
+- A frame waiting for a camera that falls briefly behind (`b0ef2d3`): 18 episodes on 2026-12-23 with no
+  camera-skew failure and no gap over 140 ms. Too few to prove it: the failure came about once in 20 episodes.
 
 ### Partly tried on the robot
 
@@ -59,6 +68,14 @@ These pass the offline gate and are in the running release, with no record of th
 
 ### Open
 
+- **The left wrist's connection.** On 2026-12-23 the left J6 and gripper drives went silent together three times, in
+  three poses, with no fault bits (they left Run mode: a reboot or their own watchdog). The J6 connector was reseated
+  and no dropout followed in the rest of the day's sessions. Not yet explained beyond that.
+- **Episodes ending on the head's pose feed.** 'no fresh head pose sample' ended one episode on 2026-12-23 after the
+  camera wait was deployed; the wait for it added on 2026-12-22 did not cover it.
+- **The right gripper's finger** broke on 2026-12-22; the right arm has not run since.
+- **The gripper against its open stop.** Fully open commands the left jaw past its stop (it reads 0.07 rad short), and
+  the gripper stayed at 60 C through a 45 minute rest. The trial scripts now open to 0.93; the tool itself is unchanged.
 - **Eight hours without a stop.** The longest run is 4 h, the left arm alone. What ends runs is hardware:
   - Right J2 to the gripper lose power together, by the evidence at the link between J1 and J2. It has ended sessions
     since 2026-12-13, last on 12-21, 36 minutes into a two-arm run.
