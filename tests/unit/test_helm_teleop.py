@@ -544,6 +544,46 @@ def test_a_silent_helm_ends_the_loop_after_lowering_the_arm():
     assert core.gone == ['Helm went silent for 0.2 s'] and core.lowering == 0 and core.closed
 
 
+def test_a_stop_in_a_fault_closes_the_receiver_when_the_arm_cannot_be_rearmed():
+    """A stop in a fault lowers the arm first; when the arm cannot be re-armed for that (2026-12-22: a joint over its
+    temperature limit; 2026-12-23: a silent wrist drive) the loop closes the receiver after CLOSING_REARM_WAIT_S
+    rather than wait forever, and an arm that is on its way down (SHUTDOWN) is not cut short."""
+    from robot_platform.helm import teleop
+    from robot_platform.helm.edge import Inbox
+    from robot_platform.helm.teleop import run_loop
+
+    core = object.__new__(TeleopCore)
+    core.fault, core._lowering, core.live_arm, core.simulation = 'over temperature', True, 'both', False
+    core.session = SimpleNamespace(lifecycle=SimpleNamespace(state='FAULT'))
+    assert not core.lowering_stalled(100.0)  # The wait starts.
+    assert not core.lowering_stalled(100.0 + teleop.CLOSING_REARM_WAIT_S - 0.1)
+    core.session.lifecycle.state = 'SHUTDOWN'  # Re-armed and lowering: the wait is over.
+    assert not core.lowering_stalled(100.0 + 10 * teleop.CLOSING_REARM_WAIT_S)
+    core.session.lifecycle.state = 'FAULT'  # Stopped again on the way down: a new wait.
+    assert not core.lowering_stalled(500.0)
+    assert core.lowering_stalled(500.0 + teleop.CLOSING_REARM_WAIT_S)
+    assert not core._lowering and 'could not be re-armed' in core.message
+
+    class Stuck(FakeCore):  # The loop: a landing that never ends is closed once the core calls it stalled.
+        def __init__(self):
+            super().__init__()
+            self.asked = 0
+
+        def land(self):
+            return True
+
+        landing = True
+
+        def lowering_stalled(self, now):
+            self.asked += 1
+            return self.asked >= 3
+
+    stuck, commands = Stuck(), Inbox()
+    commands.put(['stop'])
+    run_loop(commands, SimpleNamespace(send=lambda view: None, close=lambda: None), stuck)
+    assert stuck.asked == 3 and stuck.closed
+
+
 def test_only_a_joint_over_its_speed_holds_the_arms_and_a_few_times_a_minute():
     """A receiver stop for a joint over its speed (its sustained_speed check) holds the arms where they stopped
     (helm.teleop HOLD_TRIPS); any other trip, or a fourth pause in a minute, still lowers them."""

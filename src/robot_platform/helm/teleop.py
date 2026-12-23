@@ -66,6 +66,11 @@ REPLAY_READ_S = 30.0
 PRELOAD_MAX = 64  # Reading the next episode in its own process: given up after this.
 HELD = ('stopping', 'stopped')  # Receiver states in which it brakes or holds the arm itself.
 LOWERING_ATTEMPTS = 3  # Re-arms after the receiver stops the arm, before it is left held where it stopped.
+# A stop asked for in a fault lowers the arm first. When the arm cannot be re-armed for that (a joint over its
+# temperature limit, a drive silent) for this long, the session closes anyway and the arm goes limp where it was held,
+# as the fault message says a stop does. Without it the loop waited forever: Helm gave up after 45 s and the receiver
+# was left running, holding the arm, with no session to stop it (2026-12-22 right J2 71 C; 2026-12-23 left J6 silent).
+CLOSING_REARM_WAIT_S = 20.0
 # A re-arm the receiver refuses for these waits (it holds the arm meanwhile): a drive not answering, a joint over
 # a limit, or one still moving.
 WAIT_TO_REARM = ('feedback_stale', 'limit_violation', 'invalid_state')
@@ -533,6 +538,7 @@ class TeleopCore:
         self.fault = self.input_error = self.last_target = None
         # After a fault the receiver holds the arm: it is taken back and lowered (the lifecycle's shutdown).
         self._lowering, self._lowerings = False, 0
+        self._closing_wait_since = None  # lowering_stalled: when a stop began waiting on a re-arm.
         # A camera that dropped off USB (camera_watch, live sessions only) pauses the arms; a late cycle's trip just
         # after, or a joint over its speed (HOLD_TRIPS), is held where the receiver braked the arm (_pause), not
         # lowered.
@@ -2807,6 +2813,33 @@ class TeleopCore:
             self._pausing, self._lowering, self._lowerings = False, True, 0
         return self.landing
 
+    def lowering_stalled(self, now):
+        """While a stop waits to lower a faulted arm: True once the arm has not been lowering (its lifecycle is not
+        in SHUTDOWN) for CLOSING_REARM_WAIT_S, so the loop closes the receiver rather than wait forever. An arm that
+        is on its way down is never cut short."""
+        session = self.session
+        waiting = (
+            bool(self.fault)
+            and getattr(self, '_lowering', False)
+            and session is not None
+            and session.lifecycle.state != 'SHUTDOWN'
+        )
+        if not waiting:
+            self._closing_wait_since = None
+            return False
+        since = getattr(self, '_closing_wait_since', None)
+        if since is None:
+            self._closing_wait_since = now
+            return False
+        if now - since < CLOSING_REARM_WAIT_S:
+            return False
+        self._lowering = False
+        self.message = (
+            f'{self._receiver_name} FAULT · {self.fault} · Stop: {self._the_arm} could not be re-armed for '
+            f'lowering in {CLOSING_REARM_WAIT_S:g} s, so the receiver was closed and its torque cut where it was held.'
+        )
+        return True
+
     @property
     def landing(self):
         """Whether the loop is still lowering the arm, or returning the head to its rest, before it may close the
@@ -3619,7 +3652,8 @@ def run_loop(commands, views, core, *, silence_s=None):
             if direct:
                 next_start, skipped = next_scheduled_slot(scheduled, completed, core.period_s)
                 core.finish_cycle(started, scheduled, completed, skipped)
-            if closing and not core.landing:
+            stalled = getattr(core, 'lowering_stalled', None)  # Cores without a faulted arm to lower have none.
+            if closing and (not core.landing or (stalled is not None and stalled(completed))):
                 return
             scheduled = next_start if direct else started + core.period_s
             remaining = scheduled - clock()
