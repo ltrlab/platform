@@ -79,8 +79,18 @@ class RunConfig:
     # camera, and its colour fit per camera (real2sim.color); None: MuJoCo's own room.
     backdrop: str | None = None
     colour_fit: str | None = None
+    # The simulated neck (a head profile's path, simulation.neck.neck_spec) and what the head does on it (gaze.GAZES):
+    # 'fixed' leaves it at the neck's zero; 'object_then_bucket' is the scripted head of generated demonstrations.
+    neck: str | None = None
+    gaze: str = 'fixed'
 
     def __post_init__(self):
+        from .gaze import GAZES
+
+        if self.gaze not in GAZES:
+            raise ValueError(f'gaze is one of {GAZES}')
+        if self.gaze != 'fixed' and not self.neck:
+            raise ValueError('a gaze needs the simulated neck: give the head profile (neck)')
         if self.grippers not in GRIPPERS:
             raise ValueError(f'grippers is one of {GRIPPERS}')
         if self.grippers == 'driven' and self.plant != 'armplant':
@@ -229,8 +239,16 @@ class TrialRunner:
                 workcell=self.config.workcell,
                 grippers=drives,
                 backdrop=backdrop,
+                neck=self._neck_spec(),
             )
         return self.scene
+
+    def _neck_spec(self):
+        if not self.config.neck:
+            return None
+        from robot_platform.simulation.neck import neck_spec
+
+        return neck_spec(self.config.neck)
 
     def close(self):
         try:
@@ -368,7 +386,14 @@ class TrialRunner:
                 # The reset placed the scene's gripper drives where the plant's grippers are; from here on the
                 # scene moves them, tick by tick, inside plant.step.
                 plant.couple(scene)
+            gaze = None
+            if config.gaze != 'fixed':
+                from .gaze import Gaze
+
+                gaze = Gaze(scene, config.neck)
+                gaze.reset()
             if recorder is not None:
+                recorder.gaze = gaze
                 recorder.start(scene, plant, context, policy)
             action_dt = float(getattr(policy, 'action_dt', None) or plant.period_s)
             execute = getattr(policy, 'execute_steps', None)
@@ -406,6 +431,8 @@ class TrialRunner:
                     state = scene.snapshot()  # The plant's ticks already stepped the scene.
                 elif dt > 0:
                     state = self._advance_scene(q, dt)
+                if gaze is not None:
+                    gaze.step(float(scene.data.time) - t, state)
                 if recorder is not None:
                     recorder.sample(scene, plant)
                 t = float(scene.data.time)
@@ -438,6 +465,7 @@ class TrialRunner:
         record.update(
             outcome=outcome,
             eligible=eligible,
+            task=scene.workcell.task,
             stages=stages,
             detail=detail,
             duration_s=float(state['scene_time']),

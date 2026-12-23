@@ -83,6 +83,21 @@ def default_out(name, plant):
     return ROOT / 'build/eval' / (f'{name}-{plant}-' + time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()))
 
 
+# The head profile whose neck and head the scene draws unless told otherwise (--neck none): the robot has a head.
+HEAD_PROFILE = 'config/devices/minerva-head.json'
+
+
+def _neck(args):
+    """The head profile for the simulated neck, or None for the headless scene (`--neck none`)."""
+    return None if str(args.neck).lower() in ('', 'none') else args.neck
+
+
+NECK_HELP = (
+    f'the head profile whose neck and head the scene draws, the head camera riding on it (default {HEAD_PROFILE}); '
+    "'none' for the headless scene, its head camera fixed where the workcell has it"
+)
+
+
 def run(args):
     from .policies import load_policy
     from .plants import derive_stack
@@ -108,6 +123,7 @@ def run(args):
         replan_s=args.replan,
         backdrop=args.backdrop,
         colour_fit=args.colours,
+        neck=_neck(args),
     )
     layouts = planner = None
     if args.backdrop and args.randomize:
@@ -157,6 +173,8 @@ def generate(args):
         grippers='driven',
         backdrop=args.backdrop,
         colour_fit=args.colours,
+        neck=_neck(args),
+        gaze=args.gaze,
     )
     if args.backdrop and getattr(args, 'randomize', None):
         raise SystemExit('a scanned backdrop is the one fixed table: it is not drawn on --randomize layouts')
@@ -262,6 +280,7 @@ def parser():
     )
     sub = p.add_subparsers(dest='command', required=True)
     r = sub.add_parser('run', help='run a policy against the simulated task scene')
+    r.add_argument('--neck', default=HEAD_PROFILE, help=NECK_HELP)
     r.add_argument(
         '--policy',
         required=True,
@@ -354,6 +373,14 @@ def parser():
     )
     n.add_argument('--camera-turn', type=float, default=2.0, help='cameras turn up to this far, degrees (default 2)')
     n.add_argument('--same-look', action='store_true', help="keep the scene's own lights, colours and camera places")
+    n.add_argument('--neck', default=HEAD_PROFILE, help=NECK_HELP)
+    n.add_argument(
+        '--gaze',
+        choices=('fixed', 'object_then_bucket'),
+        default='fixed',
+        help="what the head does (needs --neck). fixed: stays at the neck's zero (default); object_then_bucket: "
+        'looks at the block, then at the bucket, and the episode records its two axes moving',
+    )
     n.add_argument('--backdrop', help='a splat of the real room (real2sim), drawn behind the robot, cube and box')
     n.add_argument(
         '--colours', help="with --backdrop: each camera's colour fit (python -m robot_platform.real2sim colours)"

@@ -678,3 +678,58 @@ def test_a_workcell_may_give_the_scene_look(tmp_path):
         document['look'] = look
         with pytest.raises(ValueError, match=refusal):
             load_workcell(_write(document, tmp_path))
+
+
+def test_the_red_bird_stand_in_is_a_place_task_whose_block_and_bin_are_all_unmeasured():
+    from dataclasses import replace
+
+    from robot_platform.simulation.workcell import TASKS, load_workcell, validate
+
+    path = Path(__file__).parents[2] / 'config/devices/simulation/minerva-production-01-red-bird-workcell.json'
+    bird = load_workcell(path)
+    assert bird.task == 'place' and bird.task in TASKS
+    assert bird.instruction == 'place red bird stuffed animal into blue bin'
+    assert len(bird.block) == 3 and min(bird.bucket_inner) > max(bird.block)
+    # Nobody has measured the bird or the bin: the scene must list every one of their values as a limitation.
+    document = json.loads(path.read_text(encoding='utf-8'))
+    named = {
+        f'{group}.{key}'
+        for group in ('cube', 'bucket')
+        for key, value in document[group].items()
+        if isinstance(value, dict)
+    }
+    assert named and named <= set(bird.placeholders())
+    # The handoff is the default, so every workcell file written before tasks keeps its meaning.
+    assert load_workcell(path.with_name('minerva-production-01-workcell.json')).task == 'handoff'
+    with pytest.raises(ValueError, match='task must be one of'):
+        validate(replace(bird, task='stack'))
+
+
+def test_the_lab_workcell_is_a_round_table_with_calibrated_wrist_cameras_and_joint_zero_corrections():
+    from dataclasses import replace
+
+    from robot_platform.simulation.workcell import MAX_ZERO_OFFSET, Workcell, load_workcell, on_table, validate
+
+    path = Path(__file__).parents[2] / 'config/devices/simulation/minerva-production-01-lab-round-table-workcell.json'
+    lab = load_workcell(path)
+    assert lab.table_shape == 'round' and lab.table_size[0] == lab.table_size[1] and lab.task == 'place'
+    (cx, cy), radius = lab.table_center, lab.table_size[0] / 2
+    # A disc: its corner of the bounding square is off the table, a point just inside the rim is on it.
+    assert on_table(lab, cx + radius - 0.01, cy) and not on_table(lab, cx + radius * 0.8, cy + radius * 0.8)
+    assert on_table(lab, *lab.bucket_center) and all(
+        on_table(lab, x, y) for x in lab.cube_region[0] for y in lab.cube_region[1]
+    )
+    assert set(lab.wrist_cameras) == {'left', 'right'}
+    for camera in lab.wrist_cameras.values():
+        assert 'intrinsics' in camera and abs(math.hypot(*camera['pos']) - 0.07) < 0.02
+    assert set(lab.joint_zero_offsets) == {f'{side}_arm_j{k}' for side in ('left', 'right') for k in range(1, 7)}
+    assert all(abs(v) <= MAX_ZERO_OFFSET for v in lab.joint_zero_offsets.values())
+    # What was measured is not listed as a placeholder; the stand-in block still is.
+    assert 'table.center' not in lab.placeholders() and 'cube.size' in lab.placeholders()
+    assert Workcell.from_description(lab.describe()) == lab
+    with pytest.raises(ValueError, match='one diameter'):
+        validate(replace(lab, table_size=(0.8, 0.7)))
+    with pytest.raises(ValueError, match='joint_zero_offsets'):
+        validate(replace(lab, joint_zero_offsets={'left_arm_j1': 1.0}))
+    with pytest.raises(ValueError, match='wrist camera'):
+        validate(replace(lab, wrist_cameras={'left': {'pos': (0.0, 0.0), 'xyaxes': (1.0,) * 6, 'fovy': 50.0}}))
