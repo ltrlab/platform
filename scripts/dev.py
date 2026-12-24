@@ -172,6 +172,7 @@ CORE = [
     'tests/unit/test_gello_bridge.py',
     'tests/unit/test_gello_tray.py',
     'tests/unit/test_helm_on_robot.py',
+    'tests/unit/test_helm_pairing.py',
     'tests/unit/test_helm_service.py',
     'tests/unit/test_task_capture.py',
     'tests/unit/test_task_scene.py',

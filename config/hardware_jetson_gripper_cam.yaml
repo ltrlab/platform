@@ -65,8 +65,8 @@ network:
     ip: 192.168.0.27 # Jetson WiFi
     hostname: aizee-jetson
     zmq:
-      camera_pub: 'tcp://*:5563' # PUB — same port the old arm_cam_left used
-      camera_ctrl: 'tcp://*:5573' # REP — runtime V4L2 control changes (GUI sliders)
+      camera_pub: 'tcp://127.0.0.1:5563' # PUB — loopback-only per ISO 27001 A.8.20
+      camera_ctrl: 'tcp://127.0.0.1:5573' # REP — runtime V4L2 control changes (loopback-only)
 
 # Position and orientation of the camera sensor relative to the wrist_roll
 # joint. NOTE: measure and update once the camera is physically mounted.

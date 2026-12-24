@@ -91,5 +91,5 @@ network:
     hostname: aizee-jetson
     zmq:
       # 5575/5576 — 5557-5560 are taken by aizee-camera-relay on this Jetson.
-      command_sub: 'tcp://*:5575' # PULL — receives commands
-      telemetry_pub: 'tcp://*:5576' # PUB  — publishes motor states
+      command_sub: 'tcp://127.0.0.1:5575' # PULL — receives commands (loopback-only per ISO 27001 A.8.20)
+      telemetry_pub: 'tcp://127.0.0.1:5576' # PUB  — publishes motor states (loopback-only)
