@@ -10,29 +10,53 @@ recorded safely. Safety: [Safety](SAFETY.md).
 
 ## Using it
 
-In Helm's **Replay** tab, choose a complete episode, pick 0.25x, 0.5x (default) or 1x in **ON THE ARMS** and press **Replay on
-Minerva**. The receiver is the one chosen in Teleop (Virtual, or Live: the button then reads **Replay LIVE on Minerva** and the
-box names the receiver), and the press starts that session. Then the session's own controls drive it:
-**Idle (I)**, **Enable (E)**, **Engage (T)** (aligns the arms to the episode's first frame, or to where a pause left off, at
-the alignment speed, then plays), **Hold (T)**, **Shutdown (X)**, **Disable (H)** and the pedals. While it runs, the live camera
-feeds show beside the recorded frames, and the recorded frames follow the arms' playback position. Nothing is recorded: task
-recording is refused because a replayed demonstration is not a human demonstration. Speeds above 1x are refused.
+In Helm's **Replay** tab, choose a complete episode. In **ON THE ARMS**, pick a loop if wanted and press **Play on Minerva**
+(Live: **Play LIVE on Minerva**, after the confirmation that the arms hang in the reference pose and the foot switch is in
+reach). That one press starts the session on the receiver chosen in Teleop, and Helm itself steps **Idle (I)**, **Enable (E)**
+and **Engage (T)** (aligning the arms to the frame at the alignment speed), each once the state before it has held 0.4 s, then
+plays. The tab stays on Replay. The speed starts at the one shown under the cameras, at most 1x.
 
-Helm refuses to start unless the episode is complete and its joints cover the receiver's.
+While the arms play the episode shown, the controls under the cameras are the arms' (the bar is outlined):
+
+- **Play / Pause** (Space): Pause stops the episode's clock and the arms hold the frame; Play plays on.
+- **Speed**: 0.1x to 1x, changed as it plays.
+- **Scrubber, timeline, arrow keys, Home and End**: the arms pause and hold, then move to the frame at the alignment speed
+  (Hold, then Engage, as an operator would); while you drag, they follow where you hold it, at most every 150 ms.
+- **Play this on the arms**: with another episode chosen, the running replay switches to it. The episode is read in its own
+  process, off the loop's CPUs; the arms go on as they are meanwhile, then hold and align to its first frame.
+- **Loop**: *Once*, *Loop this episode* (at the end the arms hold, align back to the first frame and play again), or *Loop
+  this session's episodes* (each complete episode of that session in the order recorded, round again). The box counts the
+  rounds. A list's episodes (up to 64) are read ahead in one process of their own: started on a list, the session reads
+  them before it powers the arms (a second or two of "loading the playlist"); chosen while the arms play, they are read
+  then, once. At each episode's end the next comes from memory, with nothing started or read while the arms move: in the
+  replay soaks of 2026-12-21 every stall of the arms' receiver came within 0.25 s of an episode's end, while the next
+  one's reading process ran.
+- **Return (X)**, **Disable (H)** and **Stop session** are in the box; the Teleop keys, the pedals and the foot switch work
+  as ever. Any key of yours ends the one press's own steps.
+
+Nothing is recorded: task recording is refused because a replayed demonstration is not a human demonstration. Helm refuses to
+start unless the episode is complete and its joints cover the receiver's. After a fault the arms are held and nothing plays
+until a new session; live, after Disable a new session is needed too.
 
 ## What it does
 
 - The source (`EpisodeSource` in `src/robot_platform/teleop/episode_source.py`) uses the episode's recorded commands (`qcmd`,
   receiver motor radians) as the loop's target in place of the mapped leaders. It reads the joints by name in the receiver's order
   and refuses an episode missing any.
-- The playback clock runs only while the lifecycle follows (TELEOP). The position between recorded frames is interpolated
-  linearly, never extrapolated. A pause (HOLD) stops the clock.
-- At the end, the last frame holds and the loop disengages to HOLD at that pose; Engage again rewinds to the first frame, aligning
-  back to it first.
-- Nothing new reaches the command path. Every target passes through the lifecycle (alignment speed, joint speed caps), the
-  receiver's limits and the profile's collision mode (off in production), as a leader target does. H, X, the pedals and the foot
-  switch are unchanged. The source never invents a pose.
+- The playback clock runs only while the lifecycle follows (TELEOP) and the replay is not paused. The position between recorded
+  frames is interpolated linearly, never extrapolated. Hold (T) stops the clock too.
+- At the end, the last frame holds and the loop disengages to HOLD at that pose; Engage or Play again rewinds to the first
+  frame, aligning back to it first. With a loop, Helm does that itself.
+- Replay's controls reach the loop as `POST /api/helm/teleop/replay` (`TeleopCore.replay_control`). No move skips the
+  lifecycle: a jump in the episode (a seek, another episode, a loop's next turn) while the arms follow is a Hold, then an
+  Engage, so the arms reach the new frame at the alignment speed. Every target passes through the lifecycle (alignment speed,
+  joint speed caps), the receiver's limits and the profile's collision mode (off in production), as a leader target does.
+  H, X, the pedals and the foot switch are unchanged. The source never invents a pose.
 - The episode is read from `~/minerva/evidence` by Replay's own name check. A session that replays binds no leader link.
+  With the loop on this PC, it is read from Helm's local folders instead: `--episodes`, and in `helm --sim` the
+  simulation's own recordings too, where the button reads **Play on simulated Minerva**
+  ([SIMULATE.md](../getting-started/SIMULATE.md#replaying-simulated-and-generated-runs)). Generated runs replay there
+  the same way, and a simulated episode's cube starts where its recording had it.
 
 ## Rehearsal result (simulation)
 

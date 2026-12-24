@@ -96,6 +96,8 @@ pub fn run(
             shutdown_signal as *const () as libc::sighandler_t,
         );
     }
+    // Before the sockets and buffers it maps, so those are locked too (memory_lock).
+    let memory_lock = crate::memory_lock::lock_memory();
     let clock = Instant::now();
     let io = linux_can::LinuxCan::open(
         &config.buses,
@@ -333,7 +335,8 @@ pub fn run(
         serde_json::json!({"timing": timing, "tx_frames": hardware.tx_frames,
         "rx_frames": hardware.rx_frames, "disable_operation_succeeded": disabled,
         "disable_transmit_attempted": disable_attempted, "mode": config.mode,
-        "hardware_failure": hardware.failure(), "hardware_dropped": hardware.dropped()})
+        "hardware_failure": hardware.failure(), "hardware_dropped": hardware.dropped(),
+        "memory_lock": memory_lock})
     );
     Ok(())
 }

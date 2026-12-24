@@ -139,6 +139,48 @@ sudo install -m 644 ~/minerva/setup/minerva-control-cpus.service /etc/systemd/sy
 
 Both files should print 1.
 
+## Kernel work off the control CPUs
+
+On 2026-12-18 a recording session's command expired mid-task (`command_expired`, 02:15 UTC): one receiver call took
+14.0 ms, and the receiver's own SCHED_FIFO 40 thread missed its 2.5 ms ticks in bursts of two or three, 6-9 ms apart, nine
+times in two and a half minutes. Replay sessions the same evening, which write no episodes, had no late tick (0.19 ms at
+most). Nothing logged in, and the kernel logged nothing.
+
+The cause is the kernel's own work, which the split did not cover:
+
+- Unbound workqueues, the disk write-back among them, may run on every CPU (`/sys/devices/virtual/workqueue/cpumask` was
+  `3f`), and the scheduler placed them on the quiet control CPUs. An episode is 100-320 MB, written to the NVMe drive.
+- The NVMe driver keeps a queue per CPU, so I/O started on CPU 4 or 5 completes on that CPU's queue. Its interrupt
+  thread (`irq/237-nvme0q5`, `irq/238-nvme0q6`; the kernel runs with `nvme.use_threaded_interrupts=1`) runs SCHED_FIFO
+  50, above the receiver's 40 and the loop's 30.
+
+Reproduced with nothing else running: a SCHED_FIFO 40 thread on CPUs 4-5 ticking every 2.5 ms woke at most 0.13 ms late
+for 20 s, then up to 7.2 ms late (three ticks over 4 ms) while `dd` wrote 3 GB to the NVMe drive from CPUs 0-2. Of the
+drive's interrupts in that time, 22,000 were for CPUs 4-5's queues and 1,100 for CPUs 0-2's.
+
+`ops.cpu_partition install` therefore also writes `/usr/local/sbin/minerva-kernel-work` and
+`minerva-kernel-work.service` (root's, enabled at boot). It holds unbound workqueues and every kernel thread not bound to
+a CPU to the background CPUs, and runs the NVMe interrupt threads at SCHED_FIFO 25, below the loop and the receiver, so
+I/O started on a control CPU anyway waits for them rather than stopping them. Install checks both took; `status` reports
+them under `kernel`; `remove` stops the unit, which puts both back.
+
+### The USB host's deferred work
+
+On 2026-12-21, in a replay soak, the receiver tripped twice in three minutes because no drive's reply had reached it for
+30-31 ms, on both buses at once, although it sent to every drive on every 2.5 ms tick: first a held pause (the loop's
+call waited 32 ms for its reply), then `command_expired` and `feedback_stale`, which cut the arms' torque. Both CAN
+adapters and all the cameras sit behind one USB controller (`xhci-hcd:usb1`) whose interrupt lands on CPU 0, and the kernel
+(5.15, `PREEMPT`) finishes their transfers in softirq work there: about 260 million high-priority USB completions on CPU
+0 since boot and a few million on the other CPUs. When that work falls behind, `ksoftirqd/0` does it, at normal
+priority, below the NVMe interrupt threads (SCHED_FIFO 25) and beside the cameras, Helm and a replay's episode reads.
+Since boot it had run 127 s and waited 532 s to run.
+
+The kernel-work unit therefore also runs the background CPUs' `ksoftirqd` threads SCHED_FIFO 26
+(`KERNEL_SOFTIRQ_PRIORITY`): above the NVMe threads and every normal process on CPUs 0-2, below the loop (30) and the
+receiver (40), which keep CPUs 4-5. The head's CPU and the control CPUs keep theirs as the kernel runs them. Install
+checks it took and `status` reports them under `kernel.softirq_threads`; `restore` puts them back to normal priority.
+Installing again over an earlier split updates the unit (one sudo run, no session running).
+
 ## Install, check, undo
 
 ```bash
@@ -152,6 +194,58 @@ release, which the deploy, running as the robot's user, could then not prune. Af
 camera's threads on the background CPUs and the partition in place, and a Start, Idle, Enable hold reports
 `scheduling.loop == ["control_cpus"]`.
 
+## Real-time receiver and loop
+
+At normal priority the arms' receiver still stalled on its own control CPUs. On 2026-12-14 one of its 2.5 ms ticks came
+13.4 ms after the one before, past its 10 ms lateness bound, during an agent session with the arms raised. The loop's
+cycle that waited on it took 17.6 ms, the command expired and the receiver braked the arms. 0.1 s later, while Helm was
+lowering them, an SSH logout from a PC (the agent's driver closing its connection after the fault) stalled the receiver
+again and it stopped itself (`emergency_stop`, torque off): the arms dropped from the ready pose. The same session had
+earlier stalls of 6-8 ms with no login, logout or deep idle around them (c7 stays disabled on CPUs 4-5).
+
+`control.scheduling.prefer_realtime` runs the arms' receiver (every thread, `RECEIVER_PRIORITY` 40) and the loop's own
+thread (`LOOP_PRIORITY` 30) SCHED_FIFO where the robot user may; the loop's later threads and children start at normal
+priority again (`SCHED_RESET_ON_FORK`). Without the limit nothing changes. `ops.realtime` installs the limit where a
+session takes it from: PAM's limits.d. Helm starts each session's loop through its own loopback SSH login, which PAM
+gives the limit, and the receiver is the loop's child, so the next session started holds it and nothing restarts. Run
+once on the Jetson, with no session running:
+
+```bash
+cd ~/minerva/current/src && sudo python3 -B -m robot_platform.ops.realtime install
+python3 -B -m robot_platform.ops.realtime status     # no sudo; during a session it shows the loop's limit
+```
+
+A session's `scheduling.json` evidence (and the receiver's `thread_placement`) then shows `SCHED_FIFO` threads.
+
+### Memory: receivers and loop locked, session logs kept out of the cache
+
+In soak 7 (2026-12-21, the left arm replaying recorded episodes for 4 h) the arms' receiver took one major page
+fault: a page of its own, dropped from RAM while the session's logs filled the page cache, read back from the SD card.
+In that minute Helm saw drive feedback 25.4 ms old, against the receiver's 30 ms feedback timeout, and the receiver's
+log for the 4 h holds one tick of 7.57 ms work, its one missed deadline (0.62 ms at most over the 2 h of soak 6). The
+stall watcher also caught the kernel reclaiming memory directly about 20 times in that soak, with about 6 GB still
+available. The arms' and the head's receivers now lock their pages in RAM at
+their start (`mlockall`, control_core `memory_lock`), before they open their buses, but only where the robot user's
+locked-memory limit is unlimited: under a finite limit, locking later mappings too would make their own allocations
+fail, so they run as before. `ops.realtime install` sets that limit (`memlock unlimited`) beside `rtprio`, and
+`status` shows both for a running session. Each receiver's summary line ends with `memory_lock` ("locked", or why
+not), the session's state has `teleop.scheduling.receiver_memory_locked_kb`, and the head's `scheduling.json` has
+`memory_locked_kb`.
+
+The teleop loop locks its pages under the same limit (`control.scheduling.lock_memory`), each when it is first used
+(`MCL_ONFAULT`) rather than every mapping at once: its libraries' buffers and its threads' stacks map far more than it
+uses. The loop's hints (`teleop.scheduling.loop`) then include `memory_locked`.
+
+The session's own logs were what filled the page cache: `direct-latency.jsonl` and `samples.f32` grow by about 1.9 GB
+an hour with both arms. Their writer thread (`helm.recording`) now has the kernel write each file out and drop it from
+the cache every 8 MB (`POSIX_FADV_DONTNEED`). The call starts the write and drops what is already on the disk, without
+waiting for the write to finish: about 10 ms on Minerva's NVMe, on the writer thread, never the loop's. Written ten
+times as fast as a session writes, 26 MB of 202 MB stayed cached instead of 200 (2026-12-21).
+
+Work started over SSH during a session still logs in and out, and a logout can stall the receiver (above, and a still's
+logout on 2026-10-31): anything driving or watching the robot keeps one connection open for the whole session and
+closes it only once the session has stopped.
+
 ## Remaining uncertainty
 
 - The 15 ms stall seen with the cameras paused is not explained by camera load; the partitioned hold had none, but
@@ -159,5 +253,8 @@ camera's threads on the background CPUs and the partition in place, and a Start,
 - The arms' receiver still missed 7 deadlines (3.5 ms late at most) in the partitioned holds, because it shares two
   cores with the loop's Python process. Real-time priority for it was not tried for the arms.
 - Live task capture runs on the background CPUs with this change, but has not been run that way on the robot.
-- The wrist nodes' `passthrough_mjpg` option would cut their decode and re-encode load; it is not used.
+- The wrist nodes now use `passthrough_mjpg` (2026-12-14): ~3 % of a core each instead of ~43 %.
+- The 6-13 ms receiver stalls with no login nearby: the kernel's disk write-back and NVMe interrupts on the control CPUs
+  ([above](#kernel-work-off-the-control-cpus)), found 2026-12-18. Whether the kernel step removes every such stall on the
+  robot is measured once it is installed.
 - Tests: `tests/unit/test_cpu_partition.py` and `tests/unit/test_cpu_partition_install.py` are in the gate.

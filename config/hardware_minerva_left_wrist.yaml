@@ -21,6 +21,8 @@ camera:
       fps: 30
       compression: JPEG
       quality: 85
+      # The camera's own JPEG goes out as it is: no decode and re-encode (gripper_camera_node).
+      passthrough_mjpg: true
       flip: 'none'
   # v4l2-ctl is not installed on this Jetson yet, so leave controls empty and
   # use the camera's own auto-exposure for now (install v4l-utils to tune).
@@ -29,10 +31,10 @@ camera:
 network:
   device:
     ip: 10.42.0.1
-    hostname: aizee-rover
+    hostname: minerva
     zmq:
-      camera_pub: 'tcp://*:5563' # Minerva left_wrist stream
-      camera_ctrl: 'tcp://*:5573' # runtime V4L2 control REP (unused until v4l-utils installed)
+      camera_pub: 'tcp://127.0.0.1:5563' # Minerva left_wrist stream (loopback-only per ISO 27001 A.8.20)
+      camera_ctrl: 'tcp://127.0.0.1:5573' # runtime V4L2 control REP (loopback-only)
 
 logging:
   level: INFO

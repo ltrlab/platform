@@ -20,6 +20,13 @@ ARMS = export.resolve_joints('left,right')  # Both arms and their grippers, in t
 POSE = [0.05, -0.1, 0.6, 0.0, 0.0, 0.0, 1.0]
 ROLES = ('left_wrist', 'right_wrist', 'head')
 SESSION = 'live-20261022T120000Z'
+# What evaluation.generate's recorder says of an episode.
+GENERATED = {
+    'data_source': 'simulation',
+    'evidence': 'synthetic',
+    'run_id': 'scene-1',
+    'collection_mode': 'scripted_demonstrator',
+}
 
 
 def record(
@@ -33,16 +40,18 @@ def record(
     missing_torque=(),
     roster=ROSTER,
     head_torque=True,
+    metadata=None,
 ):
     """An episode whose row i has qpos[i] = i + j/100 (j: the column in `roster`) and images at level i (mod 250)
     on every camera; effort i - j/100, velocity j/10 and the head's sample 10 ms before the receiver's, except the
     rows in missing_torque, and the head's effort in no row without head_torque (a simulated head reads none).
-    `lifecycle` gives each row's lifecycle state in its task state, as a policy session's capture does."""
+    `lifecycle` gives each row's lifecycle state in its task state, as a policy session's capture does; `metadata`
+    says where the episode came from: the robot, unless it says otherwise."""
     head = {roster.index('head_pan'), roster.index('head_tilt')}
     writer = TaskEpisodeWriter(
         root / session / 'episodes',
         roster,
-        {'data_source': 'real', 'camera_roles': list(ROLES)},
+        dict({'data_source': 'real'}, **(metadata or {}), camera_roles=list(ROLES)),
         hz=15.0,
         max_pending=256,
     )
@@ -55,7 +64,7 @@ def record(
             torques=torques,
             velocities=[j / 10 for j in range(16)],
             head=dict(time=t - 0.01, angles=[0.1, -0.2], camera_pose=POSE),
-            scene_time=None,
+            scene_time=t - times[0] if (metadata or {}).get('data_source') == 'simulation' else None,
             images={role: np.full((6, 8, 3), i % 250, dtype=np.uint8) for role in ROLES},
             camera_times={role: t - 0.02 for role in ROLES},
             task_state={'row': i, **({'lifecycle': lifecycle[i]} if lifecycle else {})},
@@ -133,6 +142,12 @@ def test_a_planned_episode_keeps_its_human_span_and_a_different_roster_is_refuse
     assert len(plans) == 1 and plans[0]['first'] == 2 and plans[0]['last'] == 18  # Policy rows out; terminal row out.
     assert plans[0]['rows'].tolist() == list(range(2, 19))
     assert len(refused) == 1 and 'different joints' in refused[0][1]
+
+
+def test_an_episode_an_agent_drove_is_never_exported_as_a_demonstration(tmp_path):
+    name, path = record(tmp_path, steady(20), authority={i: 'agent' for i in range(20)})
+    with pytest.raises(export.ExportError, match='an agent drove this episode'):
+        export.plan_episode(path, 15)
 
 
 # A policy session at 15 Hz: the policy drives rows 0-44 (3 s); the operator takes over (hold 45-49, aligning to the
@@ -214,6 +229,57 @@ def test_a_policy_episode_exports_each_stretch_as_its_own_episode_saying_who_dro
     assert sidecar['episodes'][0]['trimmed_s'] == pytest.approx(14 / 15, abs=1e-3)
 
 
+def test_a_generated_demonstration_exports_whole_as_the_demonstrators(tmp_path):
+    """The generator's rows say authority 'policy' and no lifecycle state, as a policy session's never would: the
+    demonstrator drove every one. It is exported whole (a policy session's episode without its states is refused), and
+    found as Replay finds it, whether --evidence is the folder the runs are in or one run's own."""
+    made, path = record(
+        tmp_path,
+        steady(30),
+        session='bench-1',
+        authority={i: 'policy' for i in range(30)},
+        metadata=GENERATED,
+        head_torque=False,
+    )
+    for evidence in (tmp_path, tmp_path / 'bench-1'):
+        assert export.plan(evidence, 15) == ([], [])  # Not reviewed.
+        plans, refused = export.plan(evidence, 15, joints=ARMS, include_unreviewed=True)
+        assert not refused and [planned['path'] for planned in plans] == [path.resolve()]
+        assert [(s['first'], s['last'], s['authority']) for s in plans[0]['stretches']] == [(0, 28, 'demonstrator')]
+    dataset, out = Capture(), tmp_path / 'dataset'
+    export.write(plans, out, 'minerva/generated', 15, export.TASK, create=dataset.create)
+    assert (dataset.saved, len(dataset.frames)) == (1, 29)  # The terminal row has no next command.
+    (entry,) = json.loads((out / 'meta' / 'minerva_provenance.json').read_text(encoding='utf-8'))['episodes']
+    assert (entry['source'], entry['authority'], entry['data_source']) == (made, 'demonstrator', 'simulation')
+
+
+def test_only_the_generators_own_episodes_are_taken_for_demonstrations(tmp_path):
+    """A policy's rows in simulation are a policy session's, whatever recorded them, unless the generator did; and the
+    generator's rows are the demonstrator's, not a human's."""
+    rolled, _ = record(
+        tmp_path,
+        steady(30),
+        authority={i: 'policy' for i in range(30)},
+        metadata=dict(GENERATED, collection_mode='helm_policy'),
+    )
+    driven, _ = record(tmp_path, steady(30), metadata=GENERATED)  # Every row a human's.
+    plans, refused = export.plan(tmp_path, 15, include_unreviewed=True)
+    assert not plans
+    reasons = {f'{path.parent.parent.name}/{path.stem}': reason for path, reason in refused}
+    assert 'do not all say their lifecycle state' in reasons[rolled]
+    assert 'no row with a policy-driven valid action' in reasons[driven]
+
+
+def test_the_robots_episodes_and_the_simulations_are_never_mixed(tmp_path):
+    """The same joints, cameras and extras, so nothing else would keep them apart."""
+    generated = {i: 'policy' for i in range(30)}
+    record(tmp_path, steady(30))
+    record(tmp_path, steady(30), session='bench-1', authority=generated, metadata=GENERATED)
+    plans, refused = export.plan(tmp_path, 15, include_unreviewed=True)
+    assert [planned['data_source'] for planned in plans] == ['real'] and len(refused) == 1
+    assert "data_source simulation, and the first episode's is real" in refused[0][1]
+
+
 def test_frames_carry_state_action_cameras_and_task_and_the_sidecar_records_provenance(tmp_path):
     kept, path = record(tmp_path, steady(12))
     Episodes(tmp_path).review(kept, 'keep', 'good')
@@ -272,6 +338,40 @@ def test_frames_carry_state_action_cameras_and_task_and_the_sidecar_records_prov
     assert entry['review']['note'] == 'good' and len(entry['sha256']) == 64
     with pytest.raises(export.ExportError, match='nothing to export'):
         export.write([], tmp_path / 'empty', 'x/y', 15, export.TASK, create=create)
+
+
+def test_each_recording_is_labelled_with_its_own_task_and_task_labels_the_ones_that_named_none(tmp_path):
+    """Helm records the task the operator named with each episode (data.task_text): a dataset of two tasks says each
+    one; a recording that named none (before 2026-12-17) takes --task."""
+    bird = 'put the red bird stuffed animal in the blue bin'
+    named, _ = record(tmp_path, steady(12), metadata={'language_instruction': bird})
+    unnamed, _ = record(tmp_path, steady(12))
+    for kept in (named, unnamed):
+        Episodes(tmp_path).review(kept, 'keep')
+    plans, refused = export.plan(tmp_path, 15)
+    assert not refused and len(plans) == 2
+
+    class Dataset:
+        frames = []
+
+        def add_frame(self, frame):
+            Dataset.frames.append((len(Dataset.saved), frame['task']))
+
+        def save_episode(self):
+            Dataset.saved.append(1)
+
+    Dataset.saved = []
+    out = tmp_path / 'dataset'
+    export.write(plans, out, 'minerva/tasks', 15, 'the task for the rest', create=lambda **options: Dataset())
+    by_episode = {}
+    for episode, task in Dataset.frames:
+        by_episode.setdefault(episode, set()).add(task)
+    sidecar = json.loads((out / 'meta' / 'minerva_provenance.json').read_text(encoding='utf-8'))
+    tasks = {entry['source']: entry['task'] for entry in sidecar['episodes']}
+    assert tasks == {named: bird, unnamed: 'the task for the rest'}
+    order = [entry['source'] for entry in sidecar['episodes']]
+    assert by_episode == {order.index(named): {bird}, order.index(unnamed): {'the task for the rest'}}
+    assert sidecar['task'] == 'the task for the rest' and sidecar['tasks'] == sorted([bird, 'the task for the rest'])
 
 
 def test_the_dry_run_lists_the_plan_without_lerobot(tmp_path):
@@ -391,3 +491,48 @@ def test_the_command_line_takes_the_joints_to_export(tmp_path):
     assert result.returncode == 0 and f'export {kept}: rows 0-28 -> 29 frames' in result.stdout, result.stderr
     result = subprocess.run(command + ['--joints', 'arms'], capture_output=True, text=True, timeout=120, cwd=ROOT)
     assert result.returncode == 2 and 'neither a joint nor a group' in result.stderr
+
+
+def test_agent_outcomes_opt_in_exports_only_logged_successes_and_records_provenance(tmp_path):
+    ok_name, ok_path = record(tmp_path, steady(20), authority={i: 'agent' for i in range(20)}, session='live-agent')
+    bad_name, bad_path = record(
+        tmp_path, steady(20, start=200.0), authority={i: 'agent' for i in range(20)}, session='live-agent'
+    )
+    unlogged_name, _ = record(
+        tmp_path, steady(20, start=400.0), authority={i: 'agent' for i in range(20)}, session='live-agent'
+    )
+    outcomes_file = ok_path.parent.parent / 'agent-episodes.jsonl'
+    outcomes_file.write_text(
+        '\n'.join(
+            [
+                json.dumps({'episode': ok_path.name, 'outcome': 'success', 'driver': 'agent'}),
+                json.dumps({'episode': bad_path.name, 'outcome': 'failure', 'driver': 'agent'}),
+            ]
+        )
+        + '\n',
+        encoding='utf-8',
+    )
+    # Default still refuses all agent episodes.
+    plans_default, refused_default = export.plan(tmp_path, 15, include_unreviewed=True)
+    assert not plans_default and len(refused_default) == 3
+    # Opt-in accepts only logged success, refusing failure and unlogged.
+    plans, refused = export.plan(tmp_path, 15, include_unreviewed=True, include_agent_outcomes=True)
+    assert [p['path'] for p in plans] == [ok_path]
+    assert plans[0]['agent_outcome'] == 'success'
+    assert len(refused) == 2
+    assert all(bad_name.split('/')[-1] in str(p) or unlogged_name.split('/')[-1] in str(p) for p, _ in refused)
+
+
+def test_require_privacy_cleared_enforces_iso_27701_review_attestation(tmp_path):
+    kept, kept_path = record(tmp_path, steady(12))
+    cleared, cleared_path = record(tmp_path, steady(12, start=200.0))
+    episodes = Episodes(tmp_path)
+    episodes.review(kept, 'keep')
+    episodes.review(cleared, 'keep')
+    # Append explicit privacy_cleared attestation on `cleared`.
+    rev_file = cleared_path.parent.parent / 'reviews.jsonl'
+    with rev_file.open('a', encoding='utf-8') as handle:
+        handle.write(json.dumps({'episode': cleared_path.stem, 'verdict': 'keep', 'privacy_cleared': True}) + '\n')
+    plans, refused = export.plan(tmp_path, 15, require_privacy_cleared=True)
+    assert [p['path'] for p in plans] == [cleared_path]
+    assert len(refused) == 1 and 'privacy_cleared' in refused[0][1]

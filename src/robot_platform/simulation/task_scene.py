@@ -8,6 +8,7 @@ No attachments, constraints or scripted success motions are used.
 from __future__ import annotations
 
 import copy
+import functools
 import hashlib
 import json
 import math
@@ -23,7 +24,8 @@ import numpy as np
 from . import room
 from .fiducials import cell_center, grid, white_runs
 from .minerva_sim import ModelPose, SCENE
-from .workcell import APPEARANCE, LEG_HALF, SYNTHETIC, bucket_frame, resolve as resolve_workcell
+from .recorded_scene import cube_pose
+from .workcell import APPEARANCE, LEG_HALF, SYNTHETIC, resolve as resolve_workcell
 
 CAMERAS = ('left_wrist', 'right_wrist', 'head')
 JAW_BODIES = {'right': ('carriage_lwl7b', 'carriage_lwl7b_2'), 'left': ('carriage_lwl7b_3', 'carriage_lwl7b_4')}
@@ -38,6 +40,16 @@ BUCKET_HALF = SYNTHETIC.bucket_inner[0] / 2
 BUCKET_HEIGHT = SYNTHETIC.bucket_height
 PHYSICS_DT = 0.0005
 MAX_SOURCE_GAP_S = 0.25
+# A scene that is only watched, never one recording, takes a longer gap (a busy machine, a stalled loop) as a lapse: it
+# moves the robot to where it is now over this much scene time and goes on.
+LAPSE_CATCH_UP_S = 0.1
+# The penetration audit's shortcut (MinervaTaskScene._clear_of_everything): bounds found clear of the table, bucket and
+# other arm with this much room on every side stay clear while the bodies stay inside them; after bounds that are not,
+# the next check waits this many audits. A speed setting only: the audit's verdicts are the same at any values.
+CLEAR_GROWTH_M = 0.01
+CLEAR_RETRY_AUDITS = 20
+# The simulated neck's geoms (simulation.neck): drawn in every view but the head camera's own, which sits inside them.
+NECK_GROUP = 4
 # The simulated robot has no neck: its head camera is fixed where the real one looks with the neck at zero. Episodes
 # (format 9) still record the head's two axes, at that zero, with no head pose sample or effort (NaN, masked).
 SIMULATED_HEAD = "fixed at the neck's zero: the simulation has no neck; no head pose sample or effort is recorded"
@@ -52,6 +64,37 @@ def with_fixed_head(frame):
     result = dict(frame, q=tuple(frame['q']) + zero, qcmd=tuple(frame['qcmd']) + zero)
     if frame.get('torques') is not None:
         result['torques'] = tuple(frame['torques']) + (float('nan'),) * len(HEAD_AXES)
+    return result
+
+
+SIMULATED_NECK = (
+    "the simulated neck (simulation.neck): the virtual head's raw servo positions, which its harness follows "
+    "exactly, so each is also its command; the head camera's pose from the neck's angles at the head profile's CAD "
+    'mount; no head effort'
+)
+
+
+def with_neck_head(frame):
+    """A rendered frame with the virtual head's reading (`head`: helm.head_teleop.HeadTeleop.sample) and the head
+    camera's pose for it (`head_pose`), for the 16-axis episode writer: the arms' 14 axes, then the head's raw servo
+    positions as the robot records its own (each also the command: the head's harness follows its commands exactly),
+    and its sample: the reading's time, the neck's two CAD angles and the camera's pose. A reading newer than the arms'
+    paired sample, which the writer refuses, goes as no head sample. Head efforts are NaN (masked); the simulation
+    records no velocities, the arms' or the head's."""
+    from robot_platform.data.roster import HEAD_AXES, HEAD_JOINTS
+
+    reading = frame['head']
+    head = tuple(float(reading['position'][motor]) for motor in HEAD_AXES)
+    result = {key: value for key, value in frame.items() if key not in ('head', 'head_pose')}
+    result.update(q=tuple(frame['q']) + head, qcmd=tuple(frame['qcmd']) + head)
+    if frame.get('torques') is not None:
+        result['torques'] = tuple(frame['torques']) + (float('nan'),) * len(HEAD_AXES)
+    if reading['time'] <= frame['source_time']:
+        result['head'] = {
+            'time': float(reading['time']),
+            'angles': [float(reading['angles'][joint]) for joint in HEAD_JOINTS],
+            'camera_pose': [float(v) for v in frame['head_pose']],
+        }
     return result
 
 
@@ -71,6 +114,10 @@ GRIP_SOLREF, GRIP_SOLIMP = (2 * PHYSICS_DT, 1.0), (0.99, 0.999, 0.001)
 FINGER_SLICE, FINGER_NECK = 0.005, 0.8  # m, share
 _FINGER_PIECES = {}  # _finger_pieces by posed finger surface.
 DRIVE_FIELDS = ('inertia', 'friction', 'viscous', 'max_effort')
+# As fast as a driven jaw slides (its drive's 10 rad/s, 9.2 mm a radian, and a little more): how far one may have gone
+# from where it was when its audits are worked out ahead.
+JAW_SPEED_M_S = 0.1
+PENETRATION_M = 0.002  # A robot geom this deep in the table, the bucket or the other arm is a forbidden contact.
 # A fiducial tag is drawn as flat boxes stacked this far apart on the table top: its white label, the black square on
 # that and the code's white cells on top, so the renderer draws each over the one below. A drawing order, not the
 # paper's thickness, which is not modelled.
@@ -177,7 +224,23 @@ def _environment(world, workcell, grip_contact=False):
     turn = w.table_yaw  # The table, its trim and its legs turn about the table's centre (legs placed already).
     tc, ts = math.cos(turn), math.sin(turn)
     inner = (sx / 2 - w.trim_width, sy / 2 - w.trim_width)
-    box('task/table', (cx, cy, top - thick / 2), (inner[0], inner[1], thick / 2), w.color('table'), turn)
+    if w.table_shape == 'round':
+        # A disc: the same contact and friction as the box table's top.
+        environment.append('task/table')
+        ET.SubElement(
+            world,
+            'geom',
+            name='task/table',
+            type='cylinder',
+            pos=_numbers((cx, cy, top - thick / 2)),
+            size=_numbers((sx / 2, thick / 2)),
+            rgba=_numbers(w.color('table')),
+            contype='1',
+            conaffinity='3',
+            friction='1 .005 .0001',
+        )
+    else:
+        box('task/table', (cx, cy, top - thick / 2), (inner[0], inner[1], thick / 2), w.color('table'), turn)
     if w.trim_width:
         # A border strip flush with the top: the x-side strips run the full depth, the y-side strips between them.
         for axis in (0, 1):
@@ -290,6 +353,21 @@ def _fiducials(world, workcell):
             flat(f'cells/{row}/{first}', ((x0 + x1) / 2, y0), ((last - first + 1) * size / 2, size / 2), 3, paper)
 
 
+def _camera_pixels(camera, values):
+    """Give a camera element its pixels: the real camera's intrinsics when the workcell has them, else its fovy."""
+    if values.get('intrinsics'):
+        # The real camera's pixel intrinsics, for the image as published; its fovy follows from them. MuJoCo takes
+        # pixel intrinsics only with a sensor size, of which only the ratio to the focal length matters: 1 um pixels.
+        # MuJoCo's principalpixel is the image centre's offset from the principal point (workcell.head_pinhole).
+        intrinsics = values['intrinsics']
+        camera.set('resolution', ' '.join(str(round(v)) for v in intrinsics['resolution']))
+        camera.set('sensorsize', _numbers(np.multiply(intrinsics['resolution'], 1e-6)))
+        camera.set('focalpixel', _numbers(intrinsics['focalpixel']))
+        camera.set('principalpixel', _numbers(intrinsics['principalpixel']))
+    else:
+        camera.set('fovy', str(values['fovy']))
+
+
 def _drive_body(wrist, side, drive):
     """A gripper's motor as a hinge on its wrist: the rotor's inertia as armature, its friction and damping."""
     body = ET.SubElement(wrist, 'body', name=f'task/{side}_gripper/drive')
@@ -362,8 +440,9 @@ def _finger_pieces(vertices, faces):
     return _FINGER_PIECES[key]
 
 
-def _scene_xml(source, fk_model, fk_data, visual_mode='cad', workcell=SYNTHETIC, drives=None):
-    """Flatten CAD bodies into mocap bodies, preserving local visual/collision geometry.
+def _scene_xml(source, fk_model, fk_data, visual_mode='cad', workcell=SYNTHETIC, drives=None, neck=None):
+    """Flatten CAD bodies into mocap bodies, preserving local visual/collision geometry. With `neck`
+    (simulation.neck.Neck), the neck's links are drawn and the head camera rides on it; without, the XML is as before.
 
     The source's placeholder inertias and joints are deliberately not copied. All
     CAD collision geoms collide with the cube. Robot/environment penetration is
@@ -560,24 +639,52 @@ def _scene_xml(source, fk_model, fk_data, visual_mode='cad', workcell=SYNTHETIC,
             pieces = None
         for side, wrist in WRISTS.items():
             if name == wrist:
-                # The wrist camera's local optical direction follows the tool.
-                ET.SubElement(
-                    flat, 'camera', name=f'{side}_wrist', pos='0 .035 .035', xyaxes='1 0 0 0 .606 .795', fovy='85'
-                )
-    # Head overview is fixed to the unactuated torso, aimed at the workspace; the workcell places it.
+                # The wrist camera's local optical direction follows the tool. A workcell with a calibrated camera
+                # gives its place on this link and its pixels; otherwise a synthetic viewpoint.
+                calibrated = workcell.wrist_cameras.get(side)
+                if calibrated:
+                    wrist_camera = ET.SubElement(
+                        flat,
+                        'camera',
+                        name=f'{side}_wrist',
+                        pos=_numbers(calibrated['pos']),
+                        xyaxes=_numbers(calibrated['xyaxes']),
+                    )
+                    _camera_pixels(wrist_camera, calibrated)
+                else:
+                    ET.SubElement(
+                        flat, 'camera', name=f'{side}_wrist', pos='0 .035 .035', xyaxes='1 0 0 0 .606 .795', fovy='85'
+                    )
     head = workcell.head_camera
-    camera = ET.SubElement(world, 'camera', name='head', pos=_numbers(head['pos']), xyaxes=_numbers(head['xyaxes']))
-    if head.get('intrinsics'):
-        # The real camera's pixel intrinsics, for the image as published; its fovy follows from them. MuJoCo takes
-        # pixel intrinsics only with a sensor size, of which only the ratio to the focal length matters: 1 um pixels.
-        # MuJoCo's principalpixel is the image centre's offset from the principal point (workcell.head_pinhole).
-        intrinsics = head['intrinsics']
-        camera.set('resolution', ' '.join(str(round(v)) for v in intrinsics['resolution']))
-        camera.set('sensorsize', _numbers(np.multiply(intrinsics['resolution'], 1e-6)))
-        camera.set('focalpixel', _numbers(intrinsics['focalpixel']))
-        camera.set('principalpixel', _numbers(intrinsics['principalpixel']))
+    if neck is None:
+        # Head overview is fixed to the unactuated torso, aimed at the workspace; the workcell places it.
+        camera = ET.SubElement(world, 'camera', name='head', pos=_numbers(head['pos']), xyaxes=_numbers(head['xyaxes']))
     else:
-        camera.set('fovy', str(head['fovy']))
+        # The simulated neck (simulation.neck): its links drawn only (no contact), and the head camera riding on it,
+        # posed from the neck's angles (MinervaTaskScene.set_head). The camera's pixels are the workcell's camera's.
+        for link, visuals in neck.visuals.items():
+            body = ET.SubElement(world, 'body', name=f'neck/{link}', mocap='true')
+            for index, (mesh, scale, local) in enumerate(visuals):
+                name = f'neck/{link}/{index}'
+                ET.SubElement(asset, 'mesh', name=name, file=Path(mesh).as_posix(), scale=_numbers(scale))
+                quat = np.empty(4)
+                mujoco.mju_mat2Quat(quat, local[:3, :3].reshape(-1))
+                ET.SubElement(
+                    body,
+                    'geom',
+                    name=f'{name}/visual',
+                    type='mesh',
+                    mesh=name,
+                    pos=_numbers(local[:3, 3]),
+                    quat=_numbers(quat),
+                    group=str(NECK_GROUP),
+                    contype='0',
+                    conaffinity='0',
+                    material=ROBOT_MATERIAL,
+                )
+        mount = ET.SubElement(world, 'body', name='neck/head_camera', mocap='true')
+        camera = ET.SubElement(mount, 'camera', name='head', pos='0 0 0', quat='1 0 0 0')
+    _camera_pixels(camera, head)
     if drives is not None:
         equality = ET.SubElement(root, 'equality')
         actuator = ET.SubElement(root, 'actuator')
@@ -624,6 +731,15 @@ def _scene_xml(source, fk_model, fk_data, visual_mode='cad', workcell=SYNTHETIC,
     return ET.tostring(root, encoding='unicode'), bodies, collision_names, environment
 
 
+@functools.lru_cache(maxsize=1)
+def _fk_model(source, changed):
+    """The robot's own model, which every scene poses its bodies by and none ever writes to: read once a process. It
+    holds the full CAD (2.5 GB to read), and the generator and the evaluation build a scene or more for every layout."""
+    import mujoco
+
+    return mujoco.MjModel.from_xml_path(str(source))
+
+
 class MinervaTaskScene:
     """Single-thread-owned MuJoCo scene. q uses receiver motor coordinates/names."""
 
@@ -639,10 +755,18 @@ class MinervaTaskScene:
         visual_mode='collision_proxy',
         workcell=None,
         grippers=None,
+        neck=None,
+        backdrop=None,
     ):
         """`grippers` ({left_gripper: {inertia, friction, viscous, max_effort, source}, right_gripper: ...}) makes
         the grippers driven: their jaws move under the drive's MIT law (step_driven) and stall on what they hold.
-        Without it every robot body, the jaws included, is posed kinematically (update)."""
+        Without it every robot body, the jaws included, is posed kinematically (update).
+
+        `neck` (simulation.neck.neck_spec) draws the neck and puts the head camera on it, posed by set_head from the
+        neck's angles; without it the head camera is the workcell's, fixed, and the scene is as before.
+
+        `backdrop` (real2sim.backdrop.Backdrop, or a splat map's path) draws the scanned room behind the robot, cube
+        and box in every camera; the table, floor and table tags then collide but are not drawn."""
         import mujoco
 
         if tuple(int(x) for x in mujoco.__version__.split('.')[:2]) < (3, 15):
@@ -659,13 +783,19 @@ class MinervaTaskScene:
         self.width, self.height = int(width), int(height)
         if min(self.width, self.height) <= 0 or self.width > 1280 or self.height > 960:
             raise ValueError('camera dimensions exceed scene framebuffer')
-        self.fk_model = mujoco.MjModel.from_xml_path(str(scene))
+        self.fk_model = _fk_model(self.source, self.source.stat().st_mtime_ns)
         self.fk_data = mujoco.MjData(self.fk_model)
-        self.pose = ModelPose(self.fk_model, joint_map, self.names)
+        self.pose = ModelPose(self.fk_model, joint_map, self.names, self.workcell.joint_zero_offsets)
         self.driven = grippers is not None
+        self.grippers_spec = copy.deepcopy(grippers)
         drives = self._drive_parameters(joint_map, grippers) if self.driven else None
+        from .neck import Neck
+
+        self.neck_spec = None if neck is None else dict(neck)
+        self.neck = None if neck is None else Neck(neck)
+        self._head_angles = {}  # The neck's CAD angles now (set_head); its zero until the head says.
         xml, bodies, collision_names, environment = _scene_xml(
-            scene, self.fk_model, self.fk_data, visual_mode, self.workcell, drives
+            scene, self.fk_model, self.fk_data, visual_mode, self.workcell, drives, self.neck
         )
         self.model = mujoco.MjModel.from_xml_string(xml)
         tone = np.asarray(scene_look(self.workcell)['room_tone'], dtype=float)
@@ -688,6 +818,7 @@ class MinervaTaskScene:
                 qpos=int(self.model.jnt_qposadr[hinge]),
                 dof=int(self.model.jnt_dofadr[hinge]),
                 slides=[(int(self.model.jnt_qposadr[j]), int(self.model.jnt_dofadr[j])) for j in slides],
+                slide=slides[0],  # Both jaws slide along one axis.
                 actuator=self._id('actuator', f'task/{side}_gripper/drive'),
                 wrist=self._id('body', WRISTS[side]),
                 torque=0.0,
@@ -699,6 +830,10 @@ class MinervaTaskScene:
         ]
         self._fk_ids = np.array([p[0] for p in self._body_pairs])
         self._mocap_ids = np.array([p[1] for p in self._body_pairs])
+        self._neck_mocap = {}
+        if self.neck is not None:
+            for link in (*self.neck.links, 'head_camera'):
+                self._neck_mocap[link] = int(self.model.body_mocapid[self._id('body', f'neck/{link}')])
         self.cube_id = self._id('body', 'task/cube')
         self.cube_geom = self._id('geom', 'task/cube/geom')
         self.cube_qadr = int(self.model.jnt_qposadr[self._id('joint', 'task/cube/free')])
@@ -777,7 +912,23 @@ class MinervaTaskScene:
             for side in self._drives
         }
         self._renderer = None
+        if backdrop is not None and not hasattr(backdrop, 'draw'):
+            from robot_platform.real2sim.backdrop import Backdrop
+
+            backdrop = Backdrop(backdrop, self.workcell)
+        self.backdrop = backdrop
+        flat_tags = {t[0] for t in (self.workcell.fiducials or {}).get('tags', ()) if t[5] == 0.0}
+        self._scanned_hidden = np.array(
+            [
+                g
+                for g, n in enumerate(self._geom_names)
+                if (n or '').startswith(('task/floor', 'task/table', 'task/leg/'))
+                or any((n or '').startswith(f'task/fiducial/{t}/') for t in flat_tags)
+            ],
+            dtype=int,
+        )
         self._q = None
+        self._cube_start = None  # Where reset() puts the cube, once told: else the workcell's start.
         self.seed = int(seed)
         workcell = self.workcell
         placeholders = workcell.placeholders()
@@ -807,6 +958,19 @@ class MinervaTaskScene:
             else False,
             'gripper_drives': gripper_drives or None,
             'robot_self_collision': False,
+            **(
+                {
+                    'neck': {
+                        'model_profile': self.neck.spec['model_profile'],
+                        'links': list(self.neck.links),
+                        'drawn_only': True,
+                        'head_camera': f"on the neck's {self.neck.spec['camera']['link']} at the head profile's CAD mount "
+                        f"{self.neck.spec['camera']['origin_m']} m, with the workcell camera's pixels",
+                    }
+                }
+                if self.neck is not None
+                else {}
+            ),
             'robot_environment_response': False,
             'robot_environment_penetration_audit': True,
             'robot_robot_penetration_audit': True,
@@ -839,7 +1003,10 @@ class MinervaTaskScene:
             'contact_parameters_measured': False,
             'sim2real_validated': False,
             'cameras': list(CAMERAS),
-            'camera_calibration': 'synthetic task viewpoints',
+            'camera_calibration': 'wrist cameras placed by the workcell (pinhole: lens distortion not rendered)'
+            if workcell.wrist_cameras
+            else 'synthetic task viewpoints',
+            'joint_zero_offsets_rad': dict(workcell.joint_zero_offsets),
             'visual_mode': visual_mode,
             'visual_geometry': 'source collision meshes' if visual_mode == 'collision_proxy' else 'full CAD visuals',
             'robot_finish': dict(
@@ -849,6 +1016,7 @@ class MinervaTaskScene:
                 key: value if isinstance(value, float) else list(value) for key, value in scene_look(workcell).items()
             },
             'room_backdrop': room.provenance(),
+            **({'scanned_backdrop': self.backdrop.describe()} if self.backdrop is not None else {}),
             'render_shadows': False,
             'render_reflections': False,
             'offscreen_msaa': 0,
@@ -940,6 +1108,69 @@ class MinervaTaskScene:
         self.data.mocap_pos[self._mocap_ids] = self.fk_data.xpos[self._fk_ids]
         self.data.mocap_quat[self._mocap_ids] = self.fk_data.xquat[self._fk_ids]
 
+    def set_head(self, angles):
+        """Pose the simulated neck and the head camera on it at the neck's CAD angles ({neck_z, neck_y}: rad). It only
+        moves what is drawn: the neck has no contact, and the arms and the cube take the same steps with it."""
+        if self.neck is None:
+            raise RuntimeError('this scene has no neck (MinervaTaskScene(neck=...))')
+        self._head_angles = {joint: float(angles[joint]) for joint in self.neck.camera.joints}
+        self._place_neck()
+
+    def _place_neck(self):
+        if self.neck is None:
+            return
+        frames = dict(
+            self.neck.link_poses(self._head_angles),
+            head_camera=self.neck.camera_frame(self._head_angles) @ self._head_mount(),
+        )
+        quat = np.empty(4)
+        for link, mocap in self._neck_mocap.items():
+            frame = frames[link]
+            self.mj.mju_mat2Quat(quat, np.ascontiguousarray(frame[:3, :3]).reshape(-1))
+            self.data.mocap_pos[mocap], self.data.mocap_quat[mocap] = frame[:3, 3], quat
+
+    def _head_mount(self):
+        """The measured head camera's place in the CAD camera's frame (4x4, MuJoCo camera axes): the workcell's head
+        camera pose, taken at the neck angles it names (head_camera['neck_angles']), against the CAD camera there.
+        The identity for a workcell that names none: the camera then sits at the CAD mount."""
+        if getattr(self, '_measured_head_mount', None) is None:
+            head, mount = self.workcell.head_camera, np.eye(4)
+            if head.get('neck_angles'):
+                x, up = np.asarray(head['xyaxes'][:3], dtype=float), np.asarray(head['xyaxes'][3:], dtype=float)
+                x = x / np.linalg.norm(x)
+                up = up - (up @ x) * x
+                up = up / np.linalg.norm(up)
+                measured = np.eye(4)
+                measured[:3, :3], measured[:3, 3] = np.column_stack([x, up, np.cross(x, up)]), head['pos']
+                at = dict(zip(('neck_z', 'neck_y'), head['neck_angles']))
+                mount = np.linalg.inv(self.neck.camera_frame(at)) @ measured
+            self._measured_head_mount = mount
+        return self._measured_head_mount
+
+    def head_camera_pose(self):
+        """The head camera's optical pose [x, y, z, qx, qy, qz, qw] in the robot frame now (the neck's), as the robot's
+        head pose feed gives it; None without a neck."""
+        return None if self.neck is None else self.neck.camera_pose7(self._head_angles)
+
+    def head_sample(self):
+        """The head now as the robot's head pose feed carries it (neck.head_pose.HeadPoseFeed): the neck's joints,
+        the head camera's pose at their zero, their angles and the camera's pose. None without a neck."""
+        if self.neck is None:
+            return None
+        from robot_platform.neck.head_pose import pose7
+
+        joints = list(self.neck.camera.joints)
+        return {
+            'joints': joints,
+            'zero': pose7(self.neck.camera.zero),
+            'angles': [self._head_angles.get(joint, 0.0) for joint in joints],
+            'pose': self.head_camera_pose(),
+        }
+
+    def head_angles(self):
+        """The neck's angles ({joint: rad}) the scene is posed at; empty at the neck's zero before any were set."""
+        return dict(self._head_angles)
+
     def _place_drives(self, q):
         """Set each driven gripper to its motor coordinate in `q` at rest, its jaws where the transmission puts them."""
         for drive in self._drives.values():
@@ -962,10 +1193,18 @@ class MinervaTaskScene:
             for drive in self._drives.values()
         }
 
-    def reset(self, seed=None):
+    def reset(self, seed=None, cube=None):
+        """The scene from its start, the robot where it is. `cube` (recorded_scene.cube_pose) is where the cube starts
+        from now on, at this reset and later ones, instead of at the workcell's own start."""
+        if cube is not None:
+            self._cube_start = cube_pose(cube)
         if seed is not None:
             self.seed = int(seed)
         self.mj.mj_resetData(self.model, self.data)
+        if self._cube_start is not None:
+            address = self.cube_qadr
+            self.data.qpos[address : address + 3] = self._cube_start['position']
+            self.data.qpos[address + 3 : address + 7] = self._cube_start['quaternion']
         self.model.geom_surfacevel[:] = 0.0
         self.run_id = uuid.uuid4().hex
         self.events = []
@@ -980,11 +1219,28 @@ class MinervaTaskScene:
         self._drop_time = 0.0
         self._invalid_contacts = {}
         self._audited_poses = None
+        self._clear_bounds, self._clear_wait = None, 0  # _clear_of_everything
+        self._environment_kept = None  # _environment_bounds
+        self._ahead = getattr(self, '_ahead', None)  # _posed_steps_ahead's own data, kept across resets
         self._contacts = {'left': [], 'right': []}
-        self._contact_names = []
+        self._touched = set()  # The geoms on the cube bearing force (snapshot() names them).
+        w = self.workcell
+        # What _track_contacts compares every physics step, by the expressions it compared before, taken once.
+        self._task_bounds = {
+            'raised_z': w.table_top + w.cube_half + 0.025,
+            'bucket_x': w.bucket_center[0],
+            'bucket_y': w.bucket_center[1],
+            'bucket_cos': math.cos(w.bucket_yaw),
+            'bucket_sin': math.sin(w.bucket_yaw),
+            'inside_x': w.bucket_inner[0] / 2 - min(w.block) / 2,
+            'inside_y': w.bucket_inner[1] / 2 - min(w.block) / 2,
+            'table_top': w.table_top,
+            'inside_top': w.table_top + w.bucket_bottom + max(w.block) / 2 + 0.008,
+        }
         q = self._q if self._q is not None else np.zeros(len(self.names))
         self._pose(q)
         self._place_drives(q)
+        self._place_neck()  # Resetting the data put the neck's bodies back at their XML places.
         self.mj.mj_forward(self.model, self.data)
         self._emit('reset')
         return self.snapshot()
@@ -1007,6 +1263,19 @@ class MinervaTaskScene:
             self.mj.mj_kinematics(self.model, self.data)
         start = self._q if self._q is not None else q
         warning = int(self.data.warning.number.sum())
+        if self._drives:
+            self._posed_steps(start, q, count)
+        else:
+            self._posed_steps_ahead(start, q, count)
+        self._q = q.copy()
+        self.mj.mj_forward(self.model, self.data)
+        if not np.all(np.isfinite(self.data.qpos)) or int(self.data.warning.number.sum()) > warning:
+            raise RuntimeError('MuJoCo numerical warning; episode must be quarantined')
+        self._audit_penetration()
+        return self.snapshot()
+
+    def _posed_steps(self, start, q, count):
+        """update()'s `count` physics steps, the robot posed from `start` to `q` and moved one step at a time."""
         for step in range(count):
             previous = self._geom_poses()
             here = start + (q - start) * ((step + 1) / count)
@@ -1019,18 +1288,186 @@ class MinervaTaskScene:
             if step == 0 or np.any(q != start):
                 self._audit_penetration()
             self._track_contacts()
-        self._q = q.copy()
-        self.mj.mj_forward(self.model, self.data)
-        if not np.all(np.isfinite(self.data.qpos)) or int(self.data.warning.number.sum()) > warning:
-            raise RuntimeError('MuJoCo numerical warning; episode must be quarantined')
-        self._audit_penetration()
-        return self.snapshot()
 
-    def step_driven(self, start, end, commands, dt):
+    def _posed_steps_ahead(self, start, q, count, commands=None):
+        """_posed_steps for a robot that is posed throughout (no driven gripper), with the same values at every step,
+        worked out ahead. Where a posed robot's geoms are at each step does not depend on the physics, so before the
+        steps are taken: every step's pose (as _pose), where that puts the geoms (kinematics on a data of its own), the
+        geoms' surface velocities, all at once (as _surface_velocity, step by step), and every body's bounds over the
+        steps the audit would check. Each physics step then gets the posed robot and surface velocities it got one
+        step at a time. The steps' audits are taken only when those bounds are not clear of everything: bounds inside
+        bounds found clear (_clear_of_everything) would find no pair at any of them. Otherwise the pairs each step's
+        audit would query are worked out ahead too (_audits_ahead): near the table most steps have none, and finding
+        that out at every step cost more than all the physics. scripts/sim/scene_step_cost.py checks every physics
+        step's inputs and results, and the events, against _posed_steps, bit for bit.
+
+        With `commands` the grippers are driven (step_driven): only their jaws' slides are the physics' to move, and
+        what is worked out ahead takes them as they are now. A jaw's surface velocity is its wrist's motion there, and
+        its audits take in everywhere it can slide meanwhile (_jaw_slack)."""
+        mj, ids, mocap = self.mj, self._collision_ids, self._mocap_ids
+        if self._ahead is None:
+            self._ahead = mj.MjData(self.model)
+        ahead, slack = self._ahead, None
+        moving = commands is not None or bool(np.any(q != start))
+        if commands is not None:
+            ahead.qpos[:], slack = self.data.qpos, self._jaw_slack(count)
+        poses = {
+            'mocap_pos': np.empty((count, len(mocap), 3)),
+            'mocap_quat': np.empty((count, len(mocap), 4)),
+            # The geoms before each step (and after the last), as _geom_poses reads them.
+            'geom_pos': np.empty((count + 1, len(ids), 3)),
+            'geom_rot': np.empty((count + 1, len(ids), 9)),
+            'body_pos': np.empty((count, len(self._bodies), 3)),
+            'body_rot': np.empty((count, len(self._bodies), 9)),
+        }
+        poses['geom_pos'][0], poses['geom_rot'][0] = self.data.geom_xpos[ids], self.data.geom_xmat[ids]
+        for step in range(count):
+            here = start + (q - start) * ((step + 1) / count)
+            self.pose.apply(self.fk_data, here)
+            poses['mocap_pos'][step], poses['mocap_quat'][step] = (
+                self.fk_data.xpos[self._fk_ids],
+                self.fk_data.xquat[self._fk_ids],
+            )
+            ahead.mocap_pos[mocap], ahead.mocap_quat[mocap] = poses['mocap_pos'][step], poses['mocap_quat'][step]
+            mj.mj_kinematics(self.model, ahead)
+            poses['geom_pos'][step + 1], poses['geom_rot'][step + 1] = ahead.geom_xpos[ids], ahead.geom_xmat[ids]
+            poses['body_pos'][step], poses['body_rot'][step] = ahead.xpos[self._bodies], ahead.xmat[self._bodies]
+        surface = self._surface_velocities(poses['geom_pos'], poses['geom_rot'])
+        audited = count if moving else 1  # The steps whose audits _posed_steps takes: all while moving, else the first.
+        bounds = self._envelope(poses['body_pos'][:audited], poses['body_rot'][:audited])
+        if slack is not None:
+            room = np.zeros_like(bounds[0])
+            np.maximum.at(room, self._row_body, slack)
+            bounds = (bounds[0] - room, bounds[1] + room)
+        audits = {}
+        if not self._clear_of_everything(*bounds):
+            audits = self._audits_ahead(
+                poses['geom_pos'][: audited + 1], poses['geom_rot'][: audited + 1], bounds, slack
+            )
+        for step in range(count):
+            self.data.mocap_pos[mocap], self.data.mocap_quat[mocap] = (
+                poses['mocap_pos'][step],
+                poses['mocap_quat'][step],
+            )
+            self.model.geom_surfacevel[ids] = surface[step]
+            if commands is not None:
+                self._command_drives(commands)
+            mj.mj_step(self.model, self.data)
+            if step in audits:
+                self._audit_pairs(audits[step])
+            self._track_contacts()
+        # The audits' poses, as the last of them would have kept them.
+        self._audited_poses = np.concatenate((poses['geom_pos'][audited], poses['geom_rot'][audited]), axis=1)
+
+    def _jaw_slack(self, count):
+        """How far each collision geom may be, along each world axis, from where the steps ahead take it to be: a
+        driven jaw slides meanwhile (0 for every other geom)."""
+        slack = np.zeros((len(self._collision_ids), 3))
+        for side, rows in self._jaw_rows.items():
+            slack[rows] = 0.001 + count * PHYSICS_DT * JAW_SPEED_M_S * np.abs(
+                self.data.xaxis[self._drives[side]['slide']]
+            )
+        return slack
+
+    def _audits_ahead(self, position, rotation, bounds, slack=None):
+        """{step: [(robot geom, other geom, event kind)]}: the pairs each step's audit (_audit_penetration) would
+        query, for the collision geoms' poses before the first step and after each ((steps + 1, geoms, 3), (steps + 1,
+        geoms, 9)); a step with none is left out. `bounds`: the bodies' bounds over all those steps (_envelope).
+
+        Only geoms of bodies whose bounds come near something can be in a pair, and of those only pairs whose bounds,
+        swept over the steps, meet; each is then tested at every step as _overlapping tests it: the same pairs, in
+        its order, for geoms that moved since the audit before. With driven jaws, `slack` (_jaw_slack) is taken into
+        their bounds, so pairs that do not meet are queried too: the query's verdict is the same."""
+        ids, environment, body, margin = self._collision_ids, self._environment_ids, self._row_body, 1e-12
+        fixed, fixed_halves = self._environment_bounds()
+        near, hit = self._near_bodies(*bounds, margin)
+        rows = np.flatnonzero((near | hit)[body])
+        if not len(rows):
+            return {}
+        steps, local = len(position) - 1, self.model.geom_aabb[ids[rows]]
+        turn = rotation[1:, rows].reshape(-1, 3, 3)
+        local = np.tile(local, (steps, 1))  # _world_aabbs' arithmetic, over every step at once.
+        shape = (steps, len(rows), 3)
+        centers = (position[1:, rows].reshape(-1, 3) + np.einsum('nij,nj->ni', turn, local[:, :3])).reshape(shape)
+        halves = np.einsum('nij,nj->ni', np.abs(turn), local[:, 3:]).reshape(shape)
+        if slack is not None:
+            halves = halves + slack[rows]
+        low, high = (centers - halves).min(axis=0) - 1e-9, (centers + halves).max(axis=0) + 1e-9
+        # Geoms no deeper in each other than their bounds overlap along any axis are never in the query's 2 mm.
+        meet = margin if slack is None else 1e-6 - PENETRATION_M
+        # The geoms that moved in each step: against the last audit's poses for the first.
+        poses = np.concatenate((position[:, rows], rotation[:, rows]), axis=2)
+        last = np.full(poses.shape[1:], np.nan) if self._audited_poses is None else self._audited_poses[rows]
+        moved = np.any(poses[1:] != np.concatenate((last[None], poses[1:-1])), axis=2)  # All, with no audit before.
+        if slack is not None:
+            moved |= np.any(slack[rows] > 0.0, axis=1)  # A driven jaw may slide in any step.
+        audits = {}
+
+        def add(pairs, meets, kind):
+            for step, k in zip(*(index.tolist() for index in np.nonzero(meets))):
+                audits.setdefault(step, []).append((*pairs[k], kind))
+
+        with_env = near[body[rows]]
+        swept = np.all(
+            (low[:, None] <= (fixed + fixed_halves)[None]) & ((fixed - fixed_halves)[None] <= high[:, None]), axis=2
+        )
+        a, e = np.nonzero(swept & with_env[:, None])
+        if len(a):
+            meets = np.all(np.abs(centers[:, a] - fixed[e]) <= halves[:, a] + fixed_halves[e] + meet, axis=2)
+            pairs = [(int(ids[rows[i]]), int(environment[j])) for i, j in zip(a, e)]
+            add(pairs, meets & moved[:, a], 'forbidden_robot_environment_penetration')
+        place = {int(row): k for k, row in enumerate(rows)}
+        left, right = (
+            np.array([place[int(row)] for row in self._arm_rows[side] if hit[body[row]]], dtype=int)
+            for side in ('left', 'right')
+        )
+        if len(left) and len(right):
+            swept = np.all(
+                (low[left][:, None] <= high[right][None]) & (low[right][None] <= high[left][:, None]), axis=2
+            )
+            i, j = np.nonzero(swept)
+            a, b = left[i], right[j]
+            if len(a):
+                meets = np.all(np.abs(centers[:, a] - centers[:, b]) <= halves[:, a] + halves[:, b] + meet, axis=2)
+                pairs = [(int(ids[rows[m]]), int(ids[rows[n]])) for m, n in zip(a, b)]
+                add(pairs, meets & (moved[:, a] | moved[:, b]), 'forbidden_robot_robot_penetration')
+        return audits
+
+    def _surface_velocities(self, position, rotation):
+        """Every step's surface velocities (steps, geoms, 6) for the geoms' poses before each step and after the last
+        ((steps + 1, geoms, 3), (steps + 1, geoms, 9)): _surface_velocity's arithmetic, element for element, over all
+        the steps at once."""
+        steps, count = len(position) - 1, len(self._collision_ids)
+        now = rotation[1:].reshape(-1, 3, 3)
+        linear = (position[1:] - position[:-1]).reshape(-1, 3) / PHYSICS_DT
+        delta = now @ rotation[:-1].reshape(-1, 3, 3).transpose(0, 2, 1)
+        angular = np.stack(
+            (delta[:, 2, 1] - delta[:, 1, 2], delta[:, 0, 2] - delta[:, 2, 0], delta[:, 1, 0] - delta[:, 0, 1]), axis=1
+        ) / (2 * PHYSICS_DT)
+        surface = np.empty((steps, count, 6))
+        surface[:, :, :3] = np.einsum('nji,nj->ni', now, linear).reshape(steps, count, 3)
+        surface[:, :, 3:] = np.einsum('nji,nj->ni', now, angular).reshape(steps, count, 3)
+        return surface
+
+    def _envelope(self, position, rotation):
+        """The bounds (low, high) holding every collision body's world bounds (_body_world_bounds) at each of the
+        steps whose bodies' poses are given ((steps, bodies, 3), (steps, bodies, 9))."""
+        steps = len(position)
+        turn = rotation.reshape(-1, 3, 3)
+        center, half = (np.tile(value, (steps, 1)) for value in self._body_bounds)
+        center = position.reshape(-1, 3) + np.einsum('nij,nj->ni', turn, center)
+        half = np.einsum('nij,nj->ni', np.abs(turn), half) + 1e-9
+        low, high = (center - half).reshape(steps, -1, 3), (center + half).reshape(steps, -1, 3)
+        return low.min(axis=0), high.max(axis=0)
+
+    def step_driven(self, start, end, commands, dt, *, ahead=False):
         """Advance `dt` with the arms posed from `start` to `end` (receiver motor coordinates) and each driven
         gripper under its drive's MIT law: kp (position - q) + kd (velocity - v) + effort, clipped to the drive's
         torque limit, from `commands` ({motor: the receiver's command dict, or None while the drive is limp}).
-        Returns gripper_state(): where the drives actually are, stalled on whatever the jaws hold."""
+        Returns gripper_state(): where the drives actually are, stalled on whatever the jaws hold.
+
+        `ahead` works out ahead what the arms' motion settles (_posed_steps_ahead), as a live scene needs to keep real
+        time; a recording takes every step as it comes."""
         if not self.driven:
             raise RuntimeError('step_driven needs driven grippers (MinervaTaskScene(grippers=...))')
         start, end = np.asarray(start, dtype=float), np.asarray(end, dtype=float)
@@ -1045,7 +1482,9 @@ class MinervaTaskScene:
         if count < 1 or abs(count * PHYSICS_DT - dt) > 1e-8 or dt > 0.1:
             raise ValueError('a driven step is a whole number of physics steps, at most 0.1 s')
         warning = int(self.data.warning.number.sum())
-        for step in range(count):
+        if ahead:
+            self._posed_steps_ahead(start, end, count, commands)
+        for step in range(0 if ahead else count):
             previous = self._geom_poses()
             wrists = {
                 side: (self.data.xpos[d['wrist']].copy(), self.data.xmat[d['wrist']].reshape(3, 3).copy())
@@ -1054,18 +1493,7 @@ class MinervaTaskScene:
             self._pose(start + (end - start) * ((step + 1) / count))
             self.mj.mj_kinematics(self.model, self.data)
             self._surface_velocity(*previous, wrists=wrists)
-            for drive in self._drives.values():
-                command = commands.get(drive['motor'])
-                torque = 0.0
-                if command is not None:
-                    q, v = self.data.qpos[drive['qpos']], self.data.qvel[drive['dof']]
-                    torque = (
-                        command['kp'] * (command['position'] - q)
-                        + command['kd'] * (command['velocity'] - v)
-                        + command['effort']
-                    )
-                    torque = min(drive['max_effort'], max(-drive['max_effort'], torque))
-                self.data.ctrl[drive['actuator']] = drive['torque'] = torque
+            self._command_drives(commands)
             self.mj.mj_step(self.model, self.data)
             self._audit_penetration()
             self._track_contacts()
@@ -1078,6 +1506,21 @@ class MinervaTaskScene:
             raise RuntimeError('MuJoCo numerical warning; episode must be quarantined')
         self._audit_penetration()
         return state
+
+    def _command_drives(self, commands):
+        """Each driven gripper's torque for the coming physics step, by its drive's MIT law (step_driven)."""
+        for drive in self._drives.values():
+            command = commands.get(drive['motor'])
+            torque = 0.0
+            if command is not None:
+                q, v = self.data.qpos[drive['qpos']], self.data.qvel[drive['dof']]
+                torque = (
+                    command['kp'] * (command['position'] - q)
+                    + command['kd'] * (command['velocity'] - v)
+                    + command['effort']
+                )
+                torque = min(drive['max_effort'], max(-drive['max_effort'], torque))
+            self.data.ctrl[drive['actuator']] = drive['torque'] = torque
 
     def _geom_poses(self):
         return (
@@ -1128,7 +1571,7 @@ class MinervaTaskScene:
         address, dim = contact.efc_address[rows], contact.dim[rows]
         edges = np.where(dim > 1, 2 * (dim - 1), 1) if self._pyramidal else np.ones_like(dim)
         force, efc, active = np.zeros(len(rows)), self.data.efc_force, address >= 0
-        for count in np.unique(edges[active]):
+        for count in set(edges[active].tolist()):  # Each group writes only its own rows: any order gives the same.
             take = active & (edges == count)
             rows_of, total = efc[address[take, None] + np.arange(count)], np.zeros(int(take.sum()))
             for k in range(count):
@@ -1145,16 +1588,16 @@ class MinervaTaskScene:
         rows = rows[self._normal_forces(contact, rows) > 0.001]
         others = np.where(first[rows] == self.cube_geom, second[rows], first[rows])
         jaws = {'left': set(), 'right': set()}
-        for code in np.unique(self._geom_jaw[others]):
-            if code >= 0:
-                side, jaw = self._jaws[code]
-                jaws[side].add(jaw)
+        codes = self._geom_jaw[others]
+        for code in set(codes[codes >= 0].tolist()):
+            side, jaw = self._jaws[code]
+            jaws[side].add(jaw)
         touched = set(others.tolist())
         self._contacts = {side: sorted(value) for side, value in jaws.items()}
-        self._contact_names = sorted({self._geom_names[g] for g in touched})
+        self._touched = touched  # Named for snapshot() only when it is read.
         xyz = self.data.xpos[self.cube_id]
-        w = self.workcell
-        raised = xyz[2] > w.table_top + w.cube_half + 0.025
+        bounds = self._task_bounds
+        raised = xyz[2] > bounds['raised_z']
         grasped = set()
         for side, value in jaws.items():
             self._grasp_time[side] = self._grasp_time[side] + PHYSICS_DT if len(value) == 2 and raised else 0.0
@@ -1176,13 +1619,16 @@ class MinervaTaskScene:
             self.dropped = True
             self._overlap = False
             self._emit('dropped_outside_bucket')
-        along_x, along_y = bucket_frame(w, xyz[0], xyz[1])
+        # bucket_frame, term for term, with the bucket's place and turn taken once (_task_bounds).
+        dx, dy = xyz[0] - bounds['bucket_x'], xyz[1] - bounds['bucket_y']
+        c, s = bounds['bucket_cos'], bounds['bucket_sin']
+        along_x, along_y = c * dx + s * dy, -s * dx + c * dy
         # A block may come to rest on any face: its centre within the inside by its shortest half edge, and no
         # higher than its longest half edge above the bottom (a cube: its half edge either way).
         inside = (
-            abs(along_x) < w.bucket_inner[0] / 2 - min(w.block) / 2
-            and abs(along_y) < w.bucket_inner[1] / 2 - min(w.block) / 2
-            and w.table_top < xyz[2] < w.table_top + w.bucket_bottom + max(w.block) / 2 + 0.008
+            abs(along_x) < bounds['inside_x']
+            and abs(along_y) < bounds['inside_y']
+            and bounds['table_top'] < xyz[2] < bounds['inside_top']
         )
         settled = (
             inside
@@ -1193,39 +1639,68 @@ class MinervaTaskScene:
         self._bucket_time = self._bucket_time + PHYSICS_DT if settled else 0.0
         if self._bucket_time >= 0.25 and not self.bucket_settled:
             self.bucket_settled = True
-            self.success = bool(self.first_gripper and self.handoff and not self.dropped and not self._invalid_contacts)
+            # A 'place' workcell needs no handoff (workcell.TASKS); a handoff there is allowed.
+            passed = self.handoff or self.workcell.task == 'place'
+            self.success = bool(self.first_gripper and passed and not self.dropped and not self._invalid_contacts)
             self._emit('bucket_settled', task_success=self.success)
 
-    def _overlapping(self, margin, moved=None):
-        """[(robot geom, other geom, event kind)] for each pair whose world bounds come within `margin` of each
-        other: every robot collision geom against the table and bucket, and one arm's against the other's. With
-        `moved` (a flag per collision geom), only the pairs with a geom that moved.
-
-        Bounds cull body against body first. A body's bounds hold all of its geoms', so a pair of geoms within
-        `margin` always has its bodies' bounds within it too: the pairs are the same as geom against geom alone."""
-        ids, environment, body = self._collision_ids, self._environment_ids, self._row_body
-        # Each body's world bounds: its own frame's bounds turned by its pose, with room for rounding.
+    def _body_world_bounds(self):
+        """Each collision body's world bounds (low, high): its own frame's bounds turned by its pose, with room for
+        rounding."""
         rotation = self.data.xmat[self._bodies].reshape(-1, 3, 3)
         center, half = self._body_bounds
         center = self.data.xpos[self._bodies] + np.einsum('nij,nj->ni', rotation, center)
         half = np.einsum('nij,nj->ni', np.abs(rotation), half) + 1e-9
-        low, high = center - half, center + half
-        fixed, fixed_halves = _world_aabbs(self.model, self.data, environment)
+        return center - half, center + half
+
+    def _environment_bounds(self):
+        """The table's and bucket's geoms' world bounds (centres, half sizes), as _world_aabbs gives them. They never
+        move, so they are kept, and computed again whenever their poses or their own bounds differ from those they
+        were computed from; bounds found clear of the old ones (_clear_of_everything) are then dropped."""
+        ids = self._environment_ids
+        inputs = (self.data.geom_xpos[ids], self.data.geom_xmat[ids], self.model.geom_aabb[ids])
+        kept = self._environment_kept
+        if kept is None or not all(np.array_equal(old, new) for old, new in zip(kept[0], inputs)):
+            kept = self._environment_kept = (
+                tuple(value.copy() for value in inputs),
+                _world_aabbs(self.model, self.data, ids),
+            )
+            self._clear_bounds = None
+        return kept[1]
+
+    def _near_bodies(self, low, high, margin):
+        """Per collision body, from its world bounds (low, high): whether they come within `margin` of a table or
+        bucket geom's (near), and of a body of the other arm (hit). The arms are posed, so MuJoCo makes no contact
+        between them either."""
+        fixed, fixed_halves = self._environment_bounds()
         near = np.all(
             (low[:, None] <= (fixed + fixed_halves)[None] + margin)
             & ((fixed - fixed_halves)[None] <= high[:, None] + margin),
             axis=2,
         ).any(axis=1)
-        rows = np.flatnonzero(near[body] if moved is None else near[body] & moved)
-        # One arm into the other: the arms are posed, so MuJoCo makes no contact between them either.
         left, right = self._arm_bodies['left'], self._arm_bodies['right']
-        near = np.all(
+        close = np.all(
             (low[left][:, None] <= high[right][None] + margin) & (low[right][None] <= high[left][:, None] + margin),
             axis=2,
         )
         hit = np.zeros(len(self._bodies), dtype=bool)
-        hit[left[near.any(axis=1)]] = True
-        hit[right[near.any(axis=0)]] = True
+        hit[left[close.any(axis=1)]] = True
+        hit[right[close.any(axis=0)]] = True
+        return near, hit
+
+    def _overlapping(self, margin, moved=None, bounds=None):
+        """[(robot geom, other geom, event kind)] for each pair whose world bounds come within `margin` of each
+        other: every robot collision geom against the table and bucket, and one arm's against the other's. With
+        `moved` (a flag per collision geom), only the pairs with a geom that moved. `bounds`: the bodies' world
+        bounds now (_body_world_bounds), when the caller has them.
+
+        Bounds cull body against body first. A body's bounds hold all of its geoms', so a pair of geoms within
+        `margin` always has its bodies' bounds within it too: the pairs are the same as geom against geom alone."""
+        ids, environment, body = self._collision_ids, self._environment_ids, self._row_body
+        low, high = self._body_world_bounds() if bounds is None else bounds
+        fixed, fixed_halves = self._environment_bounds()
+        near, hit = self._near_bodies(low, high, margin)
+        rows = np.flatnonzero(near[body] if moved is None else near[body] & moved)
         left, right = self._arm_rows['left'], self._arm_rows['right']
         left, right = left[hit[body[left]]], right[hit[body[right]]]
         # Geom bounds only for the geoms of bodies that came near something.
@@ -1254,12 +1729,43 @@ class MinervaTaskScene:
             ]
         return pairs
 
+    def _clear_of_everything(self, low, high):
+        """Whether the bounds cull (_overlapping) would find no pair now, shown without running it: every collision
+        body's world bounds (low, high) lie inside the grown bounds (CLEAR_GROWTH_M more on every side) that the last
+        check found clear of the table, the bucket and the other arm, by the cull's own comparisons. Bounds inside
+        bounds that are clear are clear too: each comparison the cull makes keeps its answer.
+
+        When a body leaves its grown bounds, grown bounds around where the bodies are now are checked. A check that
+        is not clear waits CLEAR_RETRY_AUDITS audits before the next; the cull runs meanwhile."""
+        self._environment_bounds()  # Drops the clear bounds if the table's or bucket's bounds changed.
+        clear = self._clear_bounds
+        if clear is not None:
+            if np.all(low >= clear[0]) and np.all(high <= clear[1]):
+                return True
+            self._clear_bounds = None
+        if self._clear_wait > 0:
+            self._clear_wait -= 1
+            return False
+        grown = (low - CLEAR_GROWTH_M, high + CLEAR_GROWTH_M)
+        near, hit = self._near_bodies(*grown, 1e-12)
+        if near.any() or hit.any():
+            self._clear_wait = CLEAR_RETRY_AUDITS
+            return False
+        self._clear_bounds = grown
+        return True
+
     def _audit_penetration(self):
         # MuJoCo does not resolve mocap-vs-world contacts, nor contacts between the posed arms. Bounds cull
         # separated pairs (_overlapping); every overlapping pair with a geom whose pose changed since the last audit
-        # still gets the same exact signed-distance query and verdict. Unchanged poses were audited already.
+        # still gets the same exact signed-distance query and verdict. Unchanged poses were audited already. While
+        # every body stays inside bounds already found clear of everything, the cull would find nothing, and is
+        # not run (_clear_of_everything).
         ids = self._collision_ids
         poses = np.concatenate((self.data.geom_xpos[ids], self.data.geom_xmat[ids]), axis=1)
+        bounds = self._body_world_bounds()
+        if self._clear_of_everything(*bounds):
+            self._audited_poses = poses
+            return
         changed = (
             np.ones(len(poses), dtype=bool)
             if self._audited_poses is None
@@ -1268,12 +1774,16 @@ class MinervaTaskScene:
         self._audited_poses = poses
         if not changed.any():
             return
-        for robot, other, kind in self._overlapping(1e-12, changed):
+        self._audit_pairs(self._overlapping(1e-12, changed, bounds))
+
+    def _audit_pairs(self, pairs):
+        """The exact signed-distance query and verdict for each pair whose bounds overlap now."""
+        for robot, other, kind in pairs:
             key = (robot, other)
             if key in self._invalid_contacts:
                 continue
-            distance = self.mj.mj_geomDistance(self.model, self.data, robot, other, 0.002, None)
-            if distance < -0.002:
+            distance = self.mj.mj_geomDistance(self.model, self.data, robot, other, PENETRATION_M, None)
+            if distance < -PENETRATION_M:
                 names = [self._geom_names[i] for i in key]
                 self._invalid_contacts[key] = names
                 self.success = False
@@ -1287,7 +1797,7 @@ class MinervaTaskScene:
             'cube_position': self.data.xpos[self.cube_id].tolist(),
             'cube_quaternion': self.data.xquat[self.cube_id].tolist(),
             'jaw_contacts': self._contacts,
-            'cube_contacts': self._contact_names,
+            'cube_contacts': sorted({self._geom_names[g] for g in self._touched}),
             'first_gripper': self.first_gripper,
             'handoff': self.handoff,
             'bucket_settled': self.bucket_settled,
@@ -1310,7 +1820,10 @@ class MinervaTaskScene:
 
     @property
     def visual_groups(self):
-        return [1, 0, 0, 1, 0, 0] if self.visual_mode == 'collision_proxy' else [1, 0, 1, 0, 0, 0]
+        groups = [1, 0, 0, 1, 0, 0] if self.visual_mode == 'collision_proxy' else [1, 0, 1, 0, 0, 0]
+        if self.neck is not None:
+            groups[NECK_GROUP] = 1
+        return groups
 
     def render(self, camera_roles=CAMERAS, *, data=None):
         if (
@@ -1320,18 +1833,67 @@ class MinervaTaskScene:
             or not set(camera_roles).issubset(CAMERAS)
         ):
             raise ValueError('render camera roles must be a distinct supported nonempty subset')
-        if self._renderer is None:
-            self._renderer = self.mj.Renderer(self.model, height=self.height, width=self.width)
         data = self.data if data is None else data
         images = {}
+        for name in camera_roles:
+            if self.backdrop is None:
+                self._view(name, data)
+                images[name] = self._renderer.render().copy()
+            else:
+                images[name] = self._render_scanned(name, data)
+        return images, {name: float(data.time) for name in camera_roles}
+
+    def _render_scanned(self, name, data):
+        """Camera `name`'s picture with the scanned room behind MuJoCo's robot, cube and box (real2sim.backdrop):
+        MuJoCo draws without the table, floor and table tags (alpha 0 leaves a geom out of a picture, not out of the
+        physics), its depth decides which of the two each pixel shows."""
+        from robot_platform.real2sim.backdrop import camera_pinhole
+
+        hidden = self._scanned_hidden
+        rgba, material = self.model.geom_rgba[hidden].copy(), self.model.geom_matid[hidden].copy()
+        self.model.geom_rgba[hidden, 3] = 0.0
+        self.model.geom_matid[hidden] = -1
+        try:
+            self._view(name, data)
+            image = self._renderer.render().copy()
+            self._renderer.enable_depth_rendering()
+            try:
+                depth = self._renderer.render().copy()
+            finally:
+                self._renderer.disable_depth_rendering()
+        finally:
+            self.model.geom_rgba[hidden] = rgba
+            self.model.geom_matid[hidden] = material
+        depth[depth >= self.model.vis.map.zfar * self.model.stat.extent * 0.999] = 0.0
+        k, pose = camera_pinhole(self.model, data, name, self.width, self.height)
+        return self.backdrop.draw(name, pose, k, image, depth)
+
+    def render_depth(self, name='head', *, data=None):
+        """What camera `name` sees as render() draws it, as depth: metres along its optical axis (HxW float32), 0
+        where it sees nothing nearer than the far plane (past the room)."""
+        if name not in CAMERAS:
+            raise ValueError(f'no camera {name!r}')
+        data = self.data if data is None else data
+        self._view(name, data)
+        self._renderer.enable_depth_rendering()
+        try:
+            depth = self._renderer.render().copy()
+        finally:
+            self._renderer.disable_depth_rendering()
+        depth[depth >= self.model.vis.map.zfar * self.model.stat.extent * 0.999] = 0.0
+        return depth
+
+    def _view(self, name, data):
+        """The renderer's scene from camera `name`: the scene's visual groups and render flags."""
+        if self._renderer is None:
+            self._renderer = self.mj.Renderer(self.model, height=self.height, width=self.width)
         options = self.mj.MjvOption()
         options.geomgroup[:] = self.visual_groups
-        for name in camera_roles:
-            self._renderer.update_scene(data, camera=name, scene_option=options)
-            for flag, value in RENDER_FLAGS.items():
-                self._renderer.scene.flags[getattr(self.mj.mjtRndFlag, flag)] = value
-            images[name] = self._renderer.render().copy()
-        return images, {name: float(data.time) for name in camera_roles}
+        # The head camera sits inside the neck's camera housing: it sees past it, as the real one does.
+        options.geomgroup[NECK_GROUP] = int(self.neck is not None and name != 'head')
+        self._renderer.update_scene(data, camera=name, scene_option=options)
+        for flag, value in RENDER_FLAGS.items():
+            self._renderer.scene.flags[getattr(self.mj.mjtRndFlag, flag)] = value
 
     def randomize_appearance(self, rng, *, light=0.3, color=0.1, camera_shift=0.01, camera_turn_deg=2.0, cameras=None):
         """Vary what the cameras see, not the physics: the lights' strength (x U[1-light, 1+light]), the workcell's
@@ -1435,9 +1997,22 @@ class SourceTimeline:
         self.previous = float(stamp)
         return duration, interval
 
+    def lapsed(self, stamp):
+        """Whether the source has gone on past what `advance` takes."""
+        return self.previous is not None and math.isfinite(stamp) and stamp - self.previous > MAX_SOURCE_GAP_S + 1e-8
+
+    def resume(self, stamp):
+        """Take up again after a lapse, for a scene nobody is recording: (scene time to spend, the source's)."""
+        interval, self.previous, self.remainder = float(stamp) - self.previous, float(stamp), 0.0
+        return LAPSE_CATCH_UP_S, interval
+
 
 class _ThreadTaskSceneView:
     """Latest-sample mailbox; all scene, renderer and episode work runs off control thread."""
+
+    # Its frames record who drove them (show's authority and lifecycle), as the robot's capture labels its own
+    # (helm.teleop.TeleopCore.task_action): a policy rollout may be recorded.
+    labels = True
 
     def __init__(
         self,
@@ -1456,7 +2031,14 @@ class _ThreadTaskSceneView:
         camera_roles=('right_wrist', 'head'),
         visual_mode='collision_proxy',
         workcell=None,
+        live=None,
+        neck=None,
+        grippers=None,
     ):
+        """`live`: {role: loopback endpoint} where the renderer publishes the cameras' live pictures while someone
+        watches (simulation.live_cameras), or None for none. `neck` (simulation.neck.neck_spec): the scene draws the
+        neck, posed from each sample's head reading, and the episodes record the head as the robot's do. `grippers`
+        (MinervaTaskScene's): the grippers move under each sample's drive commands and stall on what they hold."""
         if rate_hz <= 0 or record_hz <= 0 or record_hz > rate_hz:
             raise ValueError('rates must satisfy 0 < record_hz <= rate_hz')
         if (
@@ -1467,9 +2049,17 @@ class _ThreadTaskSceneView:
         ):
             raise ValueError('capture camera roles must be a distinct supported nonempty subset')
         self.camera_roles = tuple(camera_roles)
+        self.live = dict(live) if live else None
         self._args = (joint_map, tuple(names))
         self._kwargs = dict(
-            scene=scene, seed=seed, width=width, height=height, visual_mode=visual_mode, workcell=workcell
+            scene=scene,
+            seed=seed,
+            width=width,
+            height=height,
+            visual_mode=visual_mode,
+            workcell=workcell,
+            neck=neck,
+            grippers=grippers,
         )
         self.directory = Path(directory)
         self.metadata = copy.deepcopy(metadata or {})
@@ -1478,6 +2068,7 @@ class _ThreadTaskSceneView:
         self._writer = None
         self._latest = None
         self._source_changed_wall = None
+        self._lapses = 0  # Gaps in the source it took while only watched (LAPSE_CATCH_UP_S).
         self._lock = threading.Lock()
         self._commands = queue.Queue(maxsize=16)
         self._stop = threading.Event()
@@ -1494,8 +2085,27 @@ class _ThreadTaskSceneView:
         self._thread = threading.Thread(target=self._run, daemon=True, name='minerva-task-scene')
         self._thread.start()
 
-    def show(self, q, qcmd=None, source_time=None, authority='human', command_valid=True):
-        sample = (tuple(q), None if qcmd is None else tuple(qcmd), source_time, str(authority), command_valid is True)
+    def show(
+        self,
+        q,
+        qcmd=None,
+        source_time=None,
+        authority='human',
+        command_valid=True,
+        head=None,
+        lifecycle=None,
+        drives=None,
+    ):
+        sample = (
+            tuple(q),
+            None if qcmd is None else tuple(qcmd),
+            source_time,
+            str(authority),
+            command_valid is True,
+            head,  # The virtual head's reading (helm.head_teleop.HeadTeleop.sample) with this sample, or None.
+            lifecycle,  # The lifecycle state (helm.teleop._capture_label), recorded in its frames' task state.
+            drives,  # Driven grippers: each drive's command (step_driven's), or None while they are limp.
+        )
         with self._lock:
             if self._latest is None or source_time != self._latest[2]:
                 self._source_changed_wall = time.monotonic()
@@ -1555,8 +2165,11 @@ class _ThreadTaskSceneView:
             from robot_platform.data.task_capture import TaskEpisodeWriter
 
             scene = MinervaTaskScene(*self._args, **self._kwargs)
+            driven = getattr(scene, 'driven', False)
             # Compile/upload render assets before advertising readiness or admitting a recording.
-            renderer = _SceneRenderer(scene, self.camera_roles, directory=self.directory, viewer=self.viewer)
+            renderer = _SceneRenderer(
+                scene, self.camera_roles, directory=self.directory, viewer=self.viewer, live=self.live
+            )
             if not renderer.ready.wait(30):
                 raise RuntimeError('camera renderer initialization timed out')
             if renderer.error:
@@ -1576,7 +2189,7 @@ class _ThreadTaskSceneView:
                 if rendered is not None and not rendered.get('preview'):
                     if writer is None:
                         raise RuntimeError('rendered frame lost its recording owner')
-                    writer.append(**with_fixed_head(rendered))
+                    writer.append(**(with_neck_head(rendered) if rendered.get('head') else with_fixed_head(rendered)))
                     render_pending = False
                     self._publish(
                         recording=writer.status(),
@@ -1599,7 +2212,7 @@ class _ThreadTaskSceneView:
                         if action == 'reset':
                             if writer is not None:
                                 raise ValueError('finish recording before resetting the scene')
-                            scene.reset(payload.get('seed'))
+                            scene.reset(payload.get('seed'), cube=payload.get('cube'))
                             timeline = SourceTimeline()
                         elif action == 'start_record':
                             if writer is not None:
@@ -1621,12 +2234,15 @@ class _ThreadTaskSceneView:
                                 max_source_gap_s=MAX_SOURCE_GAP_S,
                                 language_instruction=payload.get(
                                     'language_instruction',
-                                    'Pick up the cube, pass it to the other gripper, then drop it into the bucket',
+                                    getattr(getattr(scene, 'workcell', None), 'instruction', '')
+                                    or 'Pick up the cube, pass it to the other gripper, then drop it into the bucket',
                                 ),
                             )
                             from robot_platform.data.roster import HEAD_AXES
 
-                            metadata['head'] = SIMULATED_HEAD
+                            metadata['head'] = (
+                                SIMULATED_NECK if getattr(scene, 'neck', None) is not None else SIMULATED_HEAD
+                            )
                             writer = TaskEpisodeWriter(
                                 self.directory, self._args[1] + HEAD_AXES, metadata, hz=self.record_hz
                             )
@@ -1647,6 +2263,8 @@ class _ThreadTaskSceneView:
                     result['state'] = 'complete' if result['ok'] else 'failed'
                     self._publish(last_command=result)
                 if sample is not None:
+                    if getattr(scene, 'neck', None) is not None and sample[5]:
+                        scene.set_head(sample[5]['angles'])  # The neck as the head's latest reading has it.
                     age = time.monotonic() - self._source_changed_wall
                     ready = sample[1] is not None and sample[2] is not None and sample[4] and age <= MAX_SOURCE_GAP_S
                     self._publish(capture_ready=ready)
@@ -1656,7 +2274,11 @@ class _ThreadTaskSceneView:
                         )
                     timing = {'max_source_gap_s': MAX_SOURCE_GAP_S, 'source_interval_s': 0.0, 'physics_interval_s': 0.0}
                     if sample[2] is not None and sample[2] != timeline.previous:
-                        duration, interval = timeline.advance(sample[2])
+                        if writer is None and timeline.lapsed(sample[2]):
+                            duration, interval = timeline.resume(sample[2])
+                            self._lapses += 1  # While only watched, since the scene opened.
+                        else:  # A recording never takes a gap: it fails.
+                            duration, interval = timeline.advance(sample[2])
                         timing.update(source_interval_s=interval, physics_interval_s=duration)
                         target = np.asarray(sample[0], dtype=float)
                         if target.shape != (len(scene.names),) or not np.all(np.isfinite(target)):
@@ -1664,6 +2286,8 @@ class _ThreadTaskSceneView:
                         if interval == 0.0:
                             scene._q = target.copy()
                             scene._pose(target)
+                            if driven:
+                                scene._place_drives(target)
                             scene.mj.mj_forward(scene.model, scene.data)
                         else:
                             initial = scene._q.copy()
@@ -1673,7 +2297,12 @@ class _ThreadTaskSceneView:
                                 count = min(200, steps - completed)
                                 completed += count
                                 here = initial + (target - initial) * (completed / steps)
-                                scene.update(here, count * PHYSICS_DT)
+                                if driven:
+                                    scene.step_driven(scene._q, here, sample[7] or {}, count * PHYSICS_DT, ahead=True)
+                                else:
+                                    scene.update(here, count * PHYSICS_DT)
+                    if self._lapses:
+                        timing['lapses'] = self._lapses
                     self._publish(timing=timing)
                     if writer is not None and sample[2] != last_source and scene.data.time >= next_record - 1e-8:
                         if sample[2] is None or sample[2] == last_source:
@@ -1685,8 +2314,18 @@ class _ThreadTaskSceneView:
                                     qcmd=sample[1],
                                     source_time=sample[2],
                                     scene_time=float(scene.data.time),
-                                    task_state=dict(scene.snapshot(), timing=timing, command_valid=sample[4]),
+                                    task_state=dict(
+                                        scene.snapshot(),
+                                        timing=timing,
+                                        command_valid=sample[4],
+                                        **({'lifecycle': sample[6]} if sample[6] is not None else {}),
+                                    ),
                                     authority=sample[3],
+                                    **(
+                                        {'head': sample[5], 'head_pose': scene.head_camera_pose()}
+                                        if getattr(scene, 'neck', None) is not None and sample[5]
+                                        else {}
+                                    ),
                                 )
                             )
                             render_pending = True
@@ -1702,8 +2341,10 @@ class _ThreadTaskSceneView:
                     self._publish(recording=writer.status(), last_command=dict(pending_stop, ok=True, state='complete'))
                     writer = self._writer = pending_stop = None
                 self._publish(task=scene.snapshot())
-                if self.viewer and writer is None and not render_pending:
-                    renderer.submit(None)  # Bounded exact-state preview; no episode row or pixels copied.
+                if (self.viewer or self.live) and writer is None and not render_pending:
+                    # Bounded exact-state preview for the window and the live pictures; no episode row or pixels
+                    # copied. While recording, the recorded frames serve both.
+                    renderer.submit(None)
                     render_pending = True
                 self._stop.wait(max(0.0, dt - (time.monotonic() - started)))
         except Exception as exc:

@@ -14,12 +14,13 @@ import time
 
 from robot_platform.data.capture_process import ProcessCapture, STATUS_TIMEOUT_S, _read, _write
 from robot_platform.data.roster import ARM_AXES
-from .task_capture import paired_receiver_sample, validate_config
+from .task_capture import paired_receiver_sample, start_task, validate_config
 
 
 # Who drove a frame (data.task_capture's authority, less the simulation's scripted fixture) and the loop's lifecycle
-# states a frame may carry: policy corrections record a policy session's frames as the policy's or as a correction.
-AUTHORITIES = ('human', 'policy', 'correction')
+# states a frame may carry: policy corrections record a policy session's frames as the policy's or as a correction, and
+# an agent session's (helm.agent) are the agent's.
+AUTHORITIES = ('human', 'policy', 'correction', 'agent')
 LIFECYCLE = ('DISABLED', 'IDLE', 'HOLD', 'ENGAGING', 'TELEOP', 'SHUTDOWN', 'FAULT')
 
 
@@ -89,16 +90,17 @@ class LiveTaskCaptureProcess(ProcessCapture):
             ) or (last.get('action') == 'start_record' and last.get('state') == 'failed'):
                 self._record_requested = False
             recording_expected = self._record_requested or recording.get('active')
-        # Latch a transient loss before the latest-only mailbox can overwrite it.
+        # Latch a transient loss before the latest-only mailbox can overwrite it: it ends the episode, not the capture.
+        # The sample still goes to the child, whose view of the receiver then stays current for the next episode.
         if recording_expected and (sample.get('error') or not sample.get('command_valid')):
-            self.abort(sample.get('error') or 'Receiver no longer has active emitted command authority')
-            return
+            self.end_episode(sample.get('error') or 'Receiver no longer has active emitted command authority')
         self.submit(sample, source_time=sample.get('source_time'))
 
     def command(self, action, payload=None):
-        if action not in ('start_record', 'stop_record') or payload:
+        if action not in ('start_record', 'stop_record'):
             raise ValueError('Live capture supports start_record and stop_record only')
-        result = super().command(action)
+        task = start_task(action, payload)  # The operator's words for this episode; the child checks them again.
+        result = super().command(action, {'language_instruction': task} if task else None)
         if action == 'start_record':
             self._record_requested = True
         return result
@@ -130,7 +132,7 @@ def _sample(value):
     ):
         raise ValueError('capture sample command validity disagrees with receiver authority')
     if value.get('authority', 'human') not in AUTHORITIES:
-        raise ValueError('capture sample authority must be human, policy or correction')
+        raise ValueError('capture sample authority must be human, policy, correction or agent')
     if value.get('lifecycle') is not None and value['lifecycle'] not in LIFECYCLE:
         raise ValueError('capture sample lifecycle must be a teleop lifecycle state')
     return value
@@ -200,6 +202,10 @@ def _worker(*, factory=None, input_stream=None, output_stream=None):
                     raise ValueError('capture abort reason must be text')
                 view.abort(packet['abort'])
                 break
+            if packet.get('end_episode') is not None:
+                if not isinstance(packet['end_episode'], str) or not packet['end_episode']:
+                    raise ValueError('an episode end reason must be text')
+                view.end_episode(packet['end_episode'])  # Before this packet's commands: a new start_record follows.
             sample = packet.get('sample')
             if sample is not None:
                 view.receive_sample(_sample(sample))

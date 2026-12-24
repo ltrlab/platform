@@ -34,6 +34,9 @@ DEVICES = ROOT / 'config/devices'
 PLANTS = ('armplant', 'ideal')
 # The documented signed directions the receiver/capture contract uses
 # (tests/contract/test_task_receiver_capture.py); a Helm direction session can replace them.
+# They are this unit's: right J1 measured 2026-09-24 (docs/devices/MINERVA_ARM_DIRECTIONS_20260924.json), right J3 and
+# J4 flipped and all twelve accepted by the operator 2026-09-26 (MINERVA_LIVE_DIRECTION_EDITS_20260926.json).
+DOCUMENTED_ASSET = 'minerva-production-01'
 REVERSED_MOTORS = frozenset({'right_arm_j1', 'right_arm_j3', 'right_arm_j4'})
 
 
@@ -380,24 +383,9 @@ class ArmPlant(_Stack):
     def gripper_drives(self):
         """What a scene's driven grippers need (MinervaTaskScene(grippers=...)): each gripper joint's ArmPlant values
         and the receiver's torque limit for it."""
-        rows = {row['name']: row for row in self.stack['derived']['config']['joints']}
-        nominal = self.receiver.nominal or {}
-        drives = {}
-        for name in self._grippers:
-            spec = next(s for s in self.plant.specs if s['name'] == name)
-            guessed = nominal.get(name) or []
-            drives[name] = dict(
-                inertia=spec['inertia'],
-                friction=spec['friction'],
-                viscous=spec.get('viscous', 0.0),
-                max_effort=float(rows[name]['max_effort']),
-                source=(
-                    'ArmPlant joint values'
-                    + (f' (nominal, unmeasured: {", ".join(guessed)})' if guessed else '')
-                    + "; torque limit: the receiver configuration's max_effort"
-                ),
-            )
-        return drives
+        from robot_platform.simulation.minerva_sim import gripper_drives
+
+        return gripper_drives(self.stack['derived']['config'], self.plant.specs, self.receiver.nominal)
 
     def couple(self, scene):
         """From the next tick on, the scene's driven grippers move the gripper joints: the receiver reads them

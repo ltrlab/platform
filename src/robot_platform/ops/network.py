@@ -8,7 +8,7 @@ sudo, which allows exactly those two to the robot's user).
 
 The modes:
 - Ethernet plugged into a network: its DHCP server answers within DHCP_TIMEOUT_S and Minerva takes the address
-  (wired LAN). Minerva's Wi-Fi client then steps aside: one path on the network at a time, so aizee-rover.local and
+  (wired LAN). Minerva's Wi-Fi client then steps aside: one path on the network at a time, so minerva.local and
   the bridge find the wired address, and no address answers on two interfaces of one subnet.
 - Ethernet plugged into a PC's USB Ethernet adapter: nothing answers, so the port takes 10.42.0.1/24 and hands the
   PC an address (tether). Should more than TETHER_CLIENTS_MAX devices take one, the cable is on a network after
@@ -501,7 +501,7 @@ def install(host=None, source=None, *, psk=None, ask=getpass.getpass, start=True
     if start:
         print(
             "Starting minerva-net. If the Ethernet cable is on a network, Minerva's Wi-Fi steps aside and this "
-            'session may end: reconnect at aizee-rover.local, its wired address, or 10.42.0.1.',
+            'session may end: reconnect at minerva.local, its wired address, or 10.42.0.1.',
             flush=True,
         )
         host.systemctl('restart', UNIT)

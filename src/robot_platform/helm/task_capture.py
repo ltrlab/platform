@@ -16,10 +16,34 @@ import time
 from urllib.parse import urlparse
 
 from robot_platform.transport.wire import unpack_camera
-from robot_platform.data.capture_process import STATUS_TIMEOUT_S
+from robot_platform.data.capture_process import RECORDING_HEALTH, STATUS_TIMEOUT_S
 from robot_platform.data.roster import ARM_AXES, HEAD_AXES, HEAD_JOINTS
+from robot_platform.data.task_text import clean
 
 CAMERAS = ('left_wrist', 'right_wrist', 'head')
+EPISODE_CLOSE_S = 5.0  # A failed episode's partial file closes within this, as a capture's teardown budget.
+START_WAIT_S = 1.0  # A start waits this long for samples that line up, then is refused with the reason.
+
+
+class HeadStale(ValueError):
+    """No head pose sample within the head's age bound (head.max_age_s) of an observation's cutoff."""
+
+
+class CameraLate(ValueError):
+    """No set of frames within the cameras' skew bound yet: one camera's newest frame has fallen behind the others'."""
+
+
+# A frame that finds a camera behind the others waits this many periods past its tick for that camera's next frame.
+# The head D435 delivers a frame up to about 85 ms late a few times an hour (its publisher's own age_ms, 2026-12-23,
+# with every frame published): its newest frame is then about 150 ms older than the wrists', whose 8 cached frames no
+# longer reach back to it, and the episode ended (6 of about 125 episodes that day, the arms holding mid-carry). Two
+# periods keep the gap between recorded frames inside the writer's max_source_gap_s; the export still refuses an
+# episode whose gap passes its own bound.
+CAMERA_WAIT_PERIODS = 2
+
+
+class AdmissionExpired(ValueError):
+    """A receiver sample older than the capture's age bound (max_receiver_age_s) where a frame would be admitted."""
 
 
 def validate_config(value):
@@ -168,7 +192,7 @@ class HeadCache:
                 if cutoff - sample['sampled_at'] > self.config['max_age_s']:
                     break
                 return sample
-        raise ValueError('head: no fresh head pose sample at the observation cutoff (is a live head running?)')
+        raise HeadStale('head: no fresh head pose sample at the observation cutoff (is a live head running?)')
 
     def status(self, now):
         row = self.samples[-1] if self.samples else None
@@ -238,6 +262,21 @@ def recording_images(frames, size):
         if integer_reduce:
             provenance[name]['image_transform']['factor'] = [2, 2]
     return images, provenance
+
+
+def skew_error(candidates, bound):
+    """Why no coherent set exists, naming a camera whose newest frame fell behind the others' (stalling, or dropping
+    off USB: the left wrist 6 s into an episode on 2026-11-08 gave only the bound). `candidates`: each camera's fresh
+    frames, newest first."""
+    newest = {name: rows[0]['sampled_at'] for name, rows in candidates.items()}
+    behind = min(newest, key=newest.get)
+    lag = max(newest.values()) - newest[behind]
+    reason = 'camera publisher timestamp skew exceeds the capture profile'
+    if lag > bound:
+        return (
+            f"{reason}: {behind}'s newest frame is {lag * 1000:.0f} ms older than the others' (stalling, or off USB?)"
+        )
+    return f'{reason}: no frame from each camera within {bound * 1000:.0f} ms of the others'
 
 
 class CameraCache:
@@ -347,7 +386,7 @@ class CameraCache:
             }
             if all(chosen.values()):
                 return chosen
-        raise ValueError('camera publisher timestamp skew exceeds the capture profile')
+        raise CameraLate(skew_error(candidates, self.config['max_camera_skew_s']))
 
     def status(self, now):
         result = {}
@@ -448,7 +487,19 @@ def paired_receiver_sample(result, rows, names, config, *, dropped=0, started_at
         return dict(error=str(exc), received_at=received_at)
 
 
+def start_task(action, payload):
+    """The task a start names ({'language_instruction': the operator's words}, data.task_text), tidied; '' for none.
+    Only a start names one: any other payload is refused."""
+    if not payload:
+        return ''
+    if action != 'start_record' or not isinstance(payload, dict) or set(payload) != {'language_instruction'}:
+        raise ValueError('Only a start of recording names its task ({"language_instruction": text})')
+    return clean(payload['language_instruction'])
+
+
 class LiveTaskCapture:
+    _episode = 0  # Episodes started (set per capture in __init__; the default serves views built without it).
+
     def __init__(
         self,
         directory,
@@ -481,6 +532,8 @@ class LiveTaskCapture:
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._request = 0
+        self._episode = 0  # Each recording's status names its own episode (recording['episode']).
+        self._episode_task = ''  # And the task it records (its language instruction): the operator's words.
         self._state = dict(
             available=False,
             capabilities={'source': 'real', 'contacts': 'unobserved', 'task_success': 'operator_review_required'},
@@ -513,10 +566,18 @@ class LiveTaskCapture:
         self._sample = sample
         writer = getattr(self, '_writer', None)
         if writer is not None and (sample.get('error') or not sample.get('command_valid')):
-            self.abort(sample.get('error') or 'Receiver no longer has active emitted command authority')
+            self.end_episode(sample.get('error') or 'Receiver no longer has active emitted command authority')
+
+    def end_episode(self, reason):
+        """End the episode now recording, never publishing it: its partial file keeps the first reason given. The
+        capture goes on and records the next episode once the receiver, cameras and head are ready again."""
+        with self._lock:
+            writer = self._writer
+        if writer is not None:
+            writer.abort(str(reason))  # Nonblocking; the capture thread then waits for its close (_end_episode).
 
     def abort(self, reason):
-        """Fence publication immediately, including while finish waits on disk, without joining."""
+        """End the capture: fence publication immediately, including while finish waits on disk, without joining."""
         with self._lock:
             self._abort_reason = self._abort_reason or str(reason)
             writer = self._writer
@@ -526,17 +587,18 @@ class LiveTaskCapture:
             writer.abort(self._abort_reason)
 
     def command(self, action, payload=None):
-        if action not in ('start_record', 'stop_record') or payload:
+        if action not in ('start_record', 'stop_record'):
             raise ValueError(
                 'Live capture supports start_record and stop_record; physical scenes are reset by the operator'
             )
+        task = start_task(action, payload)
         with self._lock:
             if self._stop.is_set() or self._state['failed']:
                 raise ValueError(self._state['error'] or 'Task capture is closed')
             self._request += 1
             request = self._request
             try:
-                self._commands.put_nowait((request, action))
+                self._commands.put_nowait((request, action, task))
             except queue.Full as exc:
                 raise ValueError('Task command queue is full') from exc
             self._state['last_command'] = dict(id=request, action=action, state='pending')
@@ -572,7 +634,7 @@ class LiveTaskCapture:
                     and age is not None
                     and 0 <= age <= self.config['max_receiver_age_s']
                 ),
-                recording={key: recording.get(key) for key in ('active', 'error', 'state', 'complete')},
+                recording={key: recording.get(key) for key in RECORDING_HEALTH},
             )
 
     def snapshot(self):
@@ -587,6 +649,7 @@ class LiveTaskCapture:
 
         context = None
         sockets, writer = {}, None
+        waiting = None  # A start asked for before its samples lined up: (request, when it was asked, its task).
         last_sources = None
         next_frame = 0.0
         opened_at = None  # When the episode now recording finished opening, until its first frame.
@@ -631,11 +694,28 @@ class LiveTaskCapture:
                             head.ingest(parts[-1], received_at=received, wall_time=wall)
                         else:
                             cache.ingest(name, parts, received_at=received, wall_time=wall, mapped_at=self.clock())
+                if writer is not None and writer.status().get('error'):
+                    # Ended from outside (end_episode: the receiver lost authority) or by its own writer thread.
+                    writer = self._end_episode(writer)
                 now, sample = self.clock(), self._sample
-                try:
-                    request, action = self._commands.get_nowait()
-                except queue.Empty:
-                    request = action = None
+                if waiting is not None:
+                    request, asked, task = waiting
+                    action, waiting = 'start_record', None
+                else:
+                    asked = now
+                    try:
+                        request, action, task = self._commands.get_nowait()
+                    except queue.Empty:
+                        request = action = None
+                if action == 'start_record' and writer is None and now - asked < START_WAIT_S:
+                    # The arms', cameras' and head's samples line up many times a second, not at every instant: a start
+                    # waits a moment for samples that pass every check below, and is refused, saying why, after it.
+                    try:
+                        self._ready(sample, now, require_commands=True)
+                        cache.select(sample['source_time'])
+                        head.select(sample['source_time'])
+                    except ValueError:
+                        waiting, action = (request, asked, task), None
                 if action is not None:
                     error = None
                     try:
@@ -650,6 +730,8 @@ class LiveTaskCapture:
                                 self.roster,
                                 dict(
                                     self.metadata,
+                                    # The task the operator named in Helm for this episode: its language instruction.
+                                    **({'language_instruction': task} if task else {}),
                                     capture_profile=self.config,
                                     clock='host_monotonic_seconds',
                                     camera_clock='mapped_same_host_unix',
@@ -668,11 +750,14 @@ class LiveTaskCapture:
                             )
                             with self._lock:
                                 self._writer = writer
+                                self._episode += 1
+                                self._episode_task = task
                                 cancelled = self._abort_reason
                             if cancelled:
                                 writer.abort(cancelled)
                                 raise RuntimeError(cancelled)
-                            next_frame, last_sources = 0.0, None
+                            next_frame, last_sources, retry_until, retries = 0.0, None, None, 0
+                            camera_until = None
                             # Opening the episode (an HDF5 file on the Jetson's SD card) can outlast the receiver
                             # sample read before it: the first frame then failed as expired, and so did every
                             # first recording (2026-10-19). The first frame waits for a sample from after the open.
@@ -688,7 +773,7 @@ class LiveTaskCapture:
                                 with self._lock:
                                     self._finalizing = False
                             with self._lock:
-                                self._state['recording'] = writer.status()
+                                self._state['recording'] = self._recording(writer)
                                 self._writer = None
                             writer = None
                     except Exception as exc:
@@ -714,22 +799,90 @@ class LiveTaskCapture:
                     # Waiting for that sample never extends a sample's freshness: none arriving within the
                     # receiver age bound of the open fails here like any stalled receiver.
                     opened_at = None
-                    self._ready(sample, now, require_commands=True)
-                    frames = cache.select(sample['source_time'])
-                    head_sample = head.select(sample['source_time'])
-                    sources = (sample['source_time'], *(frames[n]['publisher_time'] for n in self.camera_roles))
-                    # Wait for a new acquisition from every camera; never relabel a repeated frame as new. Until
-                    # one comes, look again on the next poll (10 ms at most, sooner when a camera publishes), not a
-                    # whole period later: the slowest camera (the head, ~15 fps) then paces a steady rate instead
-                    # of gaps of one and two periods (demo 1, 2026-10-21).
-                    if last_sources is None or all(a > b for a, b in zip(sources, last_sources)):
-                        self._append_frame(writer, sample, frames, head_sample)
-                        last_sources = sources
-                        # The next tick on a grid from the first frame, not a period after this admission: the few
-                        # milliseconds spent noticing each head frame never add up into a skipped one. A grid left
-                        # more than a period behind restarts from now.
-                        period = 1 / self.config['hz']
-                        next_frame = next_frame + period if now - next_frame < period else now + period
+                    period = 1 / self.config['hz']
+                    try:
+                        frames = None  # No set of camera frames for this poll yet.
+                        try:
+                            self._ready(sample, now, require_commands=True)
+                        except AdmissionExpired:
+                            # The newest receiver sample is past its age bound where a frame is due: just after a
+                            # frame expired in its preparation (below), or with this process paused across the tick
+                            # (live 2026-12-22, live-20261222T221024Z: 4 min into a session, six episodes kept, the
+                            # arms' loop on time with no deadline missed), the newer sample can be a poll away. It
+                            # is waited for until a period after the frame was due; no sample is ever admitted past
+                            # the bound. A stalled receiver still ends the episode, then at the latest.
+                            if retry_until is None:
+                                retry_until = (next_frame or now) + period
+                            if now >= retry_until:
+                                raise
+                        else:
+                            try:
+                                frames = cache.select(sample['source_time'])
+                            except CameraLate:
+                                # One camera's newest frame is behind the others' (CAMERA_WAIT_PERIODS): nothing is
+                                # written and no frame is taken past the skew bound; later polls look again, as a
+                                # frame waiting for a new acquisition does. A camera that stays behind (stalled, or
+                                # off USB) still ends the episode, then at the latest.
+                                if camera_until is None:
+                                    camera_until = (next_frame or now) + CAMERA_WAIT_PERIODS * period
+                                if now >= camera_until:
+                                    raise
+                                retries += 1
+                                frames = None
+                        if frames is not None:
+                            try:
+                                head_sample = head.select(sample['source_time'])
+                            except HeadStale:
+                                # The head's newest row is older than its age bound at this sample: its feed paused,
+                                # or this process did and has not read the rows that came meanwhile (live
+                                # 2026-12-22, 38 s into an episode, the head's receiver running and unfaulted: the
+                                # episode failed on that one frame). Nothing is written and no row is taken past its
+                                # bound; later polls pair a newer sample with a fresh row, as a frame waiting for a
+                                # camera does, until a period after the frame was due. A head that stays silent
+                                # still ends the episode, then at the latest.
+                                if retry_until is None:
+                                    retry_until = (next_frame or now) + period
+                                if now >= retry_until:
+                                    raise
+                                retries += 1
+                                head_sample = None
+                            sources = (
+                                sample['source_time'],
+                                *(frames[n]['publisher_time'] for n in self.camera_roles),
+                            )
+                            # Wait for a new acquisition from every camera; never relabel a repeated frame as new.
+                            # Until one comes, look again on the next poll (10 ms at most, sooner when a camera
+                            # publishes), not a whole period later: the slowest camera (the head, ~15 fps) then paces
+                            # a steady rate instead of gaps of one and two periods (demo 1, 2026-10-21).
+                            if head_sample is not None and (
+                                last_sources is None or all(a > b for a, b in zip(sources, last_sources))
+                            ):
+                                try:
+                                    self._append_frame(writer, sample, frames, head_sample, retries=retries)
+                                except AdmissionExpired:
+                                    # The frame's sample aged past the bound while its images were prepared: a pause
+                                    # in this process (1 of 4,899 frames on 2026-12-20, 66 frames into an episode,
+                                    # the arms' loop on time). Nothing was written. Later polls pair a newer sample
+                                    # with the newest frames, as a frame waiting for a camera does, until a period
+                                    # after the frame was due: two periods between frames at most (the export refuses
+                                    # 2.5), and a longer pause still ends the episode.
+                                    if retry_until is None:
+                                        retry_until = (next_frame or now) + period
+                                    if self.clock() >= retry_until:
+                                        raise
+                                    retries += 1
+                                else:
+                                    retry_until, camera_until, retries = None, None, 0
+                                    last_sources = sources
+                                    # The next tick on a grid from the first frame, not a period after this
+                                    # admission: the few milliseconds spent noticing each head frame never add up
+                                    # into a skipped one. A grid left more than a period behind restarts from now.
+                                    next_frame = next_frame + period if now - next_frame < period else now + period
+                    except Exception as exc:
+                        # A stale or missing camera, head or receiver sample ends this episode (never filled in or
+                        # restamped), not the capture: a camera dropping off USB 6 s into an episode (2026-11-08)
+                        # kept every later episode from recording until the session was stopped.
+                        writer = self._end_episode(writer, exc)
                 with self._lock:
                     self._last_progress = self.clock()
                     self._state['available'] = True
@@ -766,16 +919,15 @@ class LiveTaskCapture:
                         else 'waiting for cameras'
                     }
                     if writer is not None:
-                        self._state['recording'] = writer.status()
-                        if self._state['recording'].get('error'):
-                            raise RuntimeError(self._state['recording']['error'])
+                        # A writer error ends the episode at the next pass (_end_episode), not the capture.
+                        self._state['recording'] = self._recording(writer)
         except Exception as exc:
             if writer is not None:
                 writer.abort(str(exc))
             with self._lock:
                 self._state.update(error=str(exc), failed=True)
                 if writer is not None:
-                    self._state['recording'] = writer.status()
+                    self._state['recording'] = self._recording(writer)
         finally:
             if writer is not None and writer.status().get('active'):
                 writer.abort('Session ended before explicit recording completion')
@@ -786,10 +938,41 @@ class LiveTaskCapture:
             with self._lock:
                 self._state['available'] = False
                 self._state['capture_ready'] = False
+                if waiting is not None:
+                    self._state['last_command'] = dict(
+                        id=waiting[0],
+                        action='start_record',
+                        state='failed',
+                        error='The session ended before the recording started',
+                    )
                 if writer is not None:
-                    self._state['recording'] = writer.status()
+                    self._state['recording'] = self._recording(writer)
 
-    def _append_frame(self, writer, sample, frames, head):
+    def _recording(self, writer):
+        """The status of the episode `writer` records: its number in this session and its task."""
+        return dict(writer.status(), episode=self._episode, task=getattr(self, '_episode_task', ''))
+
+    def _end_episode(self, writer, error=None):
+        """The capture thread's end of an episode that failed: abort its writer (its first reason stays), wait for its
+        partial file's close as close() would (bounded; the stall check waits with it, as during finish), then record
+        the next episode when asked. A writer that does not close in time fails the capture, close() waiting again."""
+        writer.abort(str(error) if error is not None else 'Episode ended')
+        with self._lock:
+            self._finalizing = True
+        try:
+            writer.wait_closed(timeout=EPISODE_CLOSE_S)
+        finally:
+            with self._lock:
+                self._finalizing = False
+                self._last_progress = self.clock()
+                self._state['recording'] = self._recording(writer)
+        with self._lock:
+            self._writer = None
+        return None
+
+    def _append_frame(self, writer, sample, frames, head, *, retries=0):
+        """Admit one frame, or raise and write nothing. `retries`: admissions of this frame that expired before it
+        (AdmissionExpired), recorded in its task_state."""
         images, provenance = recording_images(frames, self.config['recording_image_size'])
         # Resizing may take time or overlap an authority-loss notification. Keep
         # the original paired sample and acquisitions; never restamp or replace q.
@@ -797,6 +980,9 @@ class LiveTaskCapture:
         self._ready(sample, now, require_commands=True)
         if self._abort_reason:
             raise ValueError(self._abort_reason)
+        ended = writer.status().get('error')  # The episode ended meanwhile (end_episode: authority lost).
+        if ended:
+            raise ValueError(ended)
         for name, frame in frames.items():
             if not 0 <= now - frame['sampled_at'] <= self.config['max_camera_age_s']:
                 raise ValueError(f'{name}: camera frame expired during recording preprocessing')
@@ -817,6 +1003,7 @@ class LiveTaskCapture:
             camera_times={n: f['sampled_at'] for n, f in frames.items()},
             task_state={
                 'capture_admission_at': now,
+                'admission_retries': retries,
                 'lifecycle': sample.get('lifecycle'),
                 'capture': {k: v for k, v in sample.items() if k not in labels},
                 'head': {
@@ -834,7 +1021,7 @@ class LiveTaskCapture:
         if sample is None or sample.get('error'):
             raise ValueError((sample or {}).get('error') or 'Waiting for complete receiver feedback')
         if not 0 <= now - sample['source_time'] <= self.config['max_receiver_age_s']:
-            raise ValueError('Receiver sample expired before capture')
+            raise AdmissionExpired('Receiver sample expired before capture')
         if require_commands and not sample.get('command_valid'):
             raise ValueError('Receiver has no active emitted command authority')
 
@@ -858,5 +1045,5 @@ class LiveTaskCapture:
         if writer is not None:
             writer.wait_closed(timeout=max(0.0, deadline - time.monotonic()))
             with self._lock:
-                self._state['recording'] = writer.status()
+                self._state['recording'] = self._recording(writer)
                 self._writer = None

@@ -309,3 +309,20 @@ def test_status_view_does_not_rebuild_routes_pose_rows_or_quantiles():
     assert result['state'] == 'TELEOP' and result['position_only'] is True
     assert result['joints'] == [] and result['cycle_ms'] is None
     assert result['manual_tuning_ack']['revision'] == 3 and result['manual_tuning_pending'] is True
+
+
+def test_a_cost_spike_is_forgotten_so_full_views_come_back(monkeypatch):
+    # 2026-12-21: one slow full view raised the admission cost for good and no full view went for the rest of a
+    # replay soak. The spike still counts for VIEW_COST_MEMORY_S, then views go again.
+    clock = Clock()
+    core = Core(clock)
+    core.runtime_view_cost = 0.005
+    commands, views = Commands(core), Views()
+    core.views = views
+    monkeypatch.setattr(teleop, 'time', SimpleNamespace(sleep=clock.sleep))
+    monkeypatch.setattr(teleop, 'VIEW_COST_MEMORY_S', 0.3)
+    teleop.run_loop(commands, views, core)
+    assert len(core.records) == 120
+    full = [n for n, _ in core.full_views if 0 < n < 120]
+    assert len(full) >= 3  # The first, then again each time the spike was forgotten.
+    assert all(b - a >= 25 for a, b in zip(full, full[1:]))  # Never back to back: 0.3 s is 30 cycles.

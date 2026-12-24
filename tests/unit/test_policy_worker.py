@@ -167,3 +167,21 @@ def test_the_cameras_reach_the_policy_as_the_recorder_stores_them_and_stale_ones
         for publisher in publishers.values():
             publisher.close(0)
         context.term()
+
+
+def test_a_worker_says_where_its_policys_demonstrations_began():
+    """For a simulated session to start it from (teleop.policy_source); a policy that does not say gives none."""
+
+    class Started(Doubling):
+        def start_pose(self, context):
+            return np.clip([0.5, 5.0], context.lower, context.upper)
+
+        replan_s = 0.6
+
+    for policy, start, replan in ((Started(), [0.5, 1.0], 0.6), (Doubling(), None, None)):
+        worker = PolicyWorker(policy, NAMES, context=CONTEXT, in_process=True)
+        try:
+            ready = worker.ready(10.0)
+            assert (ready['start_pose'], ready['replan_s']) == (start, replan)  # And how long to follow its answers.
+        finally:
+            worker.close()

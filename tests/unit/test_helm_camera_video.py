@@ -377,21 +377,129 @@ def test_websocket_auth_origin_echo_and_shutdown(helm):
     assert video.closed
 
 
-def test_simulation_cannot_subscribe(helm):
+def test_simulation_streams_its_simulated_cameras_and_touches_no_physical_one(helm):
+    """In simulation `camera_video` is the simulated cameras' relay (helm.cli: camera_video.local_relay); the live
+    stream serves it as it serves the robot's. A still or a camera setting would reach a physical camera: refused."""
     from aiohttp.test_utils import TestClient, TestServer
-    from aiohttp import WSServerHandshakeError
+    from aiohttp import WSMsgType
 
     video = VideoFixture()
 
     async def run():
-        async with TestClient(
-            TestServer(create_app(helm, SimulationLink(), camera_video=video, simulation_only=True, token='secret'))
-        ) as client:
-            with pytest.raises(WSServerHandshakeError) as error:
-                await client.ws_connect('/api/helm/cameras/live?token=secret')
-            assert error.value.status == 422 and not video.viewers
+        app = create_app(helm, SimulationLink(), camera_video=video, simulation_only=True, token='secret')
+        async with TestClient(TestServer(app)) as client:
+            ws = await client.ws_connect('/api/helm/cameras/live?token=secret')
+            message = await ws.receive(timeout=1)
+            assert message.type == WSMsgType.TEXT and video.viewers
+            await ws.send_json({'type': 'heartbeat', 'sequence': 1})
+            while (message := await ws.receive(timeout=1)).type != WSMsgType.BINARY:
+                pass
+            count = struct.unpack('!I', message.data[:4])[0]
+            assert message.data[4 + count :] == JPEG
+            await ws.close()
+            frame = await client.get('/api/helm/cameras/head/frame')
+            assert frame.status == 422 and 'Simulation mode cannot access physical cameras' in await frame.text()
 
     asyncio.run(run())
+
+
+class OverviewVideo(VideoFixture):
+    """The simulated head camera and the overview (simulation.live_cameras)."""
+
+    def snapshot(self):
+        status, frames = super().snapshot()
+        stamp = time.time()
+        frames['overview'] = ({'role': 'overview', 'sequence': 1, 'age_s': 0.02, 'source_timestamp': stamp}, JPEG)
+        return status, frames
+
+
+def test_the_overview_goes_only_to_a_viewer_that_asks_for_it(helm):
+    from aiohttp.test_utils import TestClient, TestServer
+    from aiohttp import WSMsgType
+
+    async def roles_received(client, path):
+        ws = await client.ws_connect(path)
+        await ws.receive(timeout=1)
+        await ws.send_json({'type': 'heartbeat', 'sequence': 1})
+        roles, deadline = set(), time.monotonic() + 1.0
+        while time.monotonic() < deadline:
+            try:
+                message = await ws.receive(timeout=0.3)
+            except asyncio.TimeoutError:
+                break
+            if message.type == WSMsgType.BINARY:
+                count = struct.unpack('!I', message.data[:4])[0]
+                roles.add(json.loads(message.data[4 : 4 + count])['role'])
+        await ws.close()
+        return roles
+
+    async def run():
+        app = create_app(helm, SimulationLink(), camera_video=OverviewVideo(), simulation_only=True, token='secret')
+        async with TestClient(TestServer(app)) as client:
+            assert await roles_received(client, '/api/helm/cameras/live?token=secret') == {'head'}
+            assert await roles_received(client, '/api/helm/cameras/live?token=secret&roles=overview') == {'overview'}
+
+    asyncio.run(run())
+
+
+def test_the_page_aims_the_overview_in_simulation_only(helm):
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from robot_platform.simulation.live_cameras import view_request
+
+    sent = []
+
+    def sim_view(payload):
+        sent.append(view_request(payload))
+        return sent[-1]
+
+    headers = {'X-Helm-Token': 'secret'}
+
+    async def run():
+        app = create_app(helm, SimulationLink(), simulation_only=True, sim_view=sim_view, token='secret')
+        async with TestClient(TestServer(app)) as client:
+            reply = await client.post(
+                '/api/helm/sim/view', json={'azimuth': -30, 'elevation': -120, 'distance': 9}, headers=headers
+            )
+            assert reply.status == 200
+            assert (await reply.json())['view'] == {'azimuth': 330.0, 'elevation': -89.0, 'distance': 6.0} == sent[-1]
+            refused = await client.post('/api/helm/sim/view', json={'azimuth': 'east'}, headers=headers)
+            assert refused.status == 422 and len(sent) == 1
+        async with TestClient(TestServer(create_app(helm, SimulationLink(), token='secret'))) as client:
+            robot = await client.post(
+                '/api/helm/sim/view', json={'azimuth': 0, 'elevation': 0, 'distance': 1}, headers=headers
+            )
+            assert robot.status == 422 and 'only in simulation' in await robot.text()
+
+    asyncio.run(run())
+
+
+def test_the_page_aims_the_sessions_head_simulated_or_not(helm):
+    from types import SimpleNamespace
+
+    from aiohttp.test_utils import TestClient, TestServer
+
+    aimed = []
+    teleop = SimpleNamespace(
+        active=False,
+        head_look=lambda payload: aimed.append(payload) or {'pan': 0.1, 'tilt': -0.5},
+        snapshot=lambda: {},
+        stop=lambda: None,
+    )
+    headers = {'X-Helm-Token': 'secret'}
+
+    async def run():
+        app = create_app(helm, SimulationLink(), simulation_only=True, teleop=teleop, token='secret')
+        async with TestClient(TestServer(app)) as client:
+            assert (await client.post('/api/helm/teleop/head/look', json={'pan': 0.1})).status == 403  # No token.
+            reply = await client.post('/api/helm/teleop/head/look', json={'pan': 0.1}, headers=headers)
+            assert reply.status == 200 and (await reply.json())['look'] == {'pan': 0.1, 'tilt': -0.5}
+        async with TestClient(TestServer(create_app(helm, SimulationLink(), teleop=teleop, token='secret'))) as client:
+            robot = await client.post('/api/helm/teleop/head/look', json={'table': True}, headers=headers)
+            assert robot.status == 200 and (await robot.json())['look'] == {'pan': 0.1, 'tilt': -0.5}
+
+    asyncio.run(run())
+    assert aimed == [{'pan': 0.1}, {'table': True}]
 
 
 def test_slow_websocket_has_bounded_send_and_does_not_block_state(helm, monkeypatch):
@@ -1011,3 +1119,54 @@ def test_the_actual_relay_stamps_the_heads_depth_with_its_pose_while_a_session_r
         camera.close(0)
         feed.close(0)
         context.term()
+
+
+def test_the_robots_relay_keeps_its_folder_off_the_import_path_and_the_users_packages_on(tmp_path):
+    """RUN_WORKER, as Helm on Minerva starts the relay: the script's own folder is not importable (as under -I), its
+    arguments arrive as they would to the script, and the user's site-packages are not switched off (-I switched them
+    off, and Minerva's pyzmq lives there)."""
+    import json as _json
+    import subprocess as _subprocess
+    import sys as _sys
+
+    from robot_platform.helm.camera_video import RUN_WORKER
+
+    folder = tmp_path / 'helm'
+    folder.mkdir()
+    (folder / 'shadowing.py').write_text('raise SystemExit("the worker\'s folder was on the import path")\n')
+    (folder / 'worker.py').write_text(
+        'import importlib.util, json, sys\n'
+        'print(json.dumps({"argv": sys.argv, "name": __name__, "no_user_site": sys.flags.no_user_site,\n'
+        '                  "shadowed": importlib.util.find_spec("shadowing") is not None}))\n'
+    )
+    done = _subprocess.run(
+        [_sys.executable, '-E', '-u', '-c', RUN_WORKER, str(folder / 'worker.py'), '--roles', '{}'],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        cwd=folder,
+    )
+    assert done.returncode == 0, done.stderr
+    said = _json.loads(done.stdout)
+    assert said == {'argv': [str(folder / 'worker.py'), '--roles', '{}'], 'name': '__main__', 'no_user_site': 0,
+                    'shadowed': False}  # fmt: skip
+
+
+def test_helm_on_minerva_runs_the_relay_as_its_own_child_on_the_robots_cameras():
+    # A browser opening the live view on Minerva logged in over loopback SSH, and the login stalled the head until it
+    # faulted mid-recording (2026-12-14): Helm on the robot runs the relay itself, as a simulation does.
+    import json as _json
+    import sys as _sys
+
+    from robot_platform.helm.camera_video import RUN_WORKER, robot_relay
+    from robot_platform.helm.camera_video_worker import HEAD_POSE, ROLES
+
+    command = robot_relay().command
+    # Not -I: Minerva's pyzmq is in the user's site-packages, which -I drops, and the relay exited at once
+    # (2026-12-15). The worker's folder stays off its import path all the same (RUN_WORKER).
+    assert command[0] == _sys.executable and command[1:5] == ['-E', '-u', '-c', RUN_WORKER]
+    assert '-I' not in command and '-s' not in command
+    assert command[5].endswith('camera_video_worker.py')
+    roles = _json.loads(command[command.index('--roles') + 1])
+    assert roles == {role: [port, identity] for role, (port, identity) in ROLES.items()}
+    assert command[command.index('--head-pose') + 1] == HEAD_POSE == 'tcp://127.0.0.1:5596'

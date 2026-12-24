@@ -97,6 +97,53 @@ def test_session_starts_disconnected_with_every_motor_and_seeded_directions(helm
     assert guide['live'] is False and 'NOT CONNECTED' in guide['badge']
 
 
+def test_the_readers_supply_voltages_are_kept_by_drive_with_their_age(helm):
+    assert helm.snapshot()['supply'] == {}
+    first = frame(helm, 1)
+    first['supply'] = {'name': 'left_arm_j1', 'supply_v': 47.83}
+    helm.on_frame(first)
+    helm.test_clock.now += 2.5
+    second = frame(helm, 2)
+    second['supply'] = {'name': 'right_gripper', 'supply_v': 47.61}
+    helm.on_frame(second)
+    helm.test_clock.now += 0.5
+    assert helm.snapshot()['supply'] == {
+        'left_arm_j1': {'volts': 47.83, 'age_s': 3.0},
+        'right_gripper': {'volts': 47.61, 'age_s': 0.5},
+    }
+    # A frame with none, or with one that is not a drive's reading, changes nothing.
+    for sequence, supply in enumerate(
+        (None, {'name': 'not_a_motor', 'supply_v': 48.0}, {'name': 'left_arm_j1', 'supply_v': float('nan')}), 3
+    ):
+        helm.on_frame(dict(frame(helm, sequence), supply=supply))
+    assert set(helm.snapshot()['supply']) == {'left_arm_j1', 'right_gripper'}
+    assert helm.snapshot()['supply']['left_arm_j1']['volts'] == 47.83
+
+
+def test_a_simulation_uses_documented_directions_for_unconfirmed_joints_and_saves_none_of_it(helm, tmp_path):
+    """A fresh runs folder's +1 for every joint mirrored the right arm in helm --sim and in Replay. The folder is a
+    real robot's too, so nothing is saved or marked confirmed, and what the operator set there stays."""
+    from robot_platform.evaluation.plants import documented_directions
+
+    fresh = HelmSession(PROFILE, runs=tmp_path / 'fresh', limits=tmp_path / 'limits.json')
+    try:
+        documented = documented_directions(fresh.steps)
+        saved = fresh.state_path.read_bytes()
+        assert fresh.simulate_directions(documented) == ['right_arm_j1', 'right_arm_j3', 'right_arm_j4']
+        signs = {joint: row['sign'] for joint, row in fresh.mapping.items()}
+        assert signs == {joint: row['sign'] for joint, row in documented.items()}
+        assert not any(row['direction_verified'] for row in fresh.mapping.values())
+        fresh._persist_state()
+        assert fresh.state_path.read_bytes() == saved  # Every joint still +1 and unconfirmed there.
+    finally:
+        fresh.close()
+    # The seeded session confirmed both J1s; a flip here is the operator's, confirmed or not.
+    helm.mapping['right_arm_j3'].update(sign=1)
+    helm.state['preview_edits'] = [{'command': 'flip right_arm_j3'}]
+    assert helm.simulate_directions(documented_directions(helm.steps)) == ['right_arm_j4']
+    assert helm.mapping['right_arm_j3']['sign'] == 1 and helm.mapping['right_arm_j1']['sign'] == -1
+
+
 def test_live_frames_drive_the_model_and_record_limits(helm):
     sweep(helm, 'left_arm_j2', [0.0, -0.6, -0.6, 0.9, 0.9])
     guide = helm.guide()
@@ -367,7 +414,7 @@ def test_link_stops_instead_of_retrying_anything_but_a_clean_dropout(helm, repor
         assert 'Cleanup was not confirmed' in helm.feed['message']
 
 
-def test_an_arm_returns_to_its_reference_only_from_a_pose_confirmed_against_live_readings(tmp_path):
+def test_return_to_zero_is_one_confirmed_press_that_connects_reads_and_returns_both_arms(tmp_path, monkeypatch):
     # The right arm rested with its shoulder swivel 1.22 rad and its wrist 0.58 rad off its reference (2026-09-30).
     from robot_platform.helm.tune import TuneSession
 
@@ -385,46 +432,64 @@ def test_an_arm_returns_to_its_reference_only_from_a_pose_confirmed_against_live
     link = FakeLink()
     resting = {'right_arm_j1': 1.22, 'right_arm_j6': 0.58}
 
+    async def finished(client, headers):
+        for _ in range(100):
+            run = (await (await client.get('/api/helm/state', headers=headers)).json())['arm_return']['run']
+            if run['phase'] != 'running':
+                return run
+            await asyncio.sleep(0.1)
+        pytest.fail('Return to zero did not finish')
+
     async def scenario(client):
+        from robot_platform.helm import arm_return
+
         headers = {'X-Helm-Token': 'secret'}
-        refused = await client.post('/api/helm/tune/return', json={'arm': 'right'}, headers=headers)
-        assert refused.status == 422 and 'Connect to the motors first' in (await refused.json())['error']
-        await client.post('/api/helm/connect', json={}, headers=headers)
+        press = lambda: client.post('/api/helm/arms/return-all', json={'confirm': True}, headers=headers)
+        unconfirmed = await client.post('/api/helm/arms/return-all', json={}, headers=headers)
+        assert unconfirmed.status == 422 and not link.calls
+        # One press, nothing connected: Helm connects the reader itself and waits for its first reading.
+        state = await (await press()).json()
+        assert state['arm_return']['run']['phase'] == 'running' and link.calls == ['connect']
+        again = await press()
+        assert again.status == 422 and 'already returning' in (await again.json())['error']
         helm.link_state('reading', 'live')
         helm.on_frame(frame(helm, 1, resting))
-        clock.now += 1.5  # Between two stopped scans a resting arm's last reading still counts.
-        state = await (await client.post('/api/helm/tune/return', json={'arm': 'right'}, headers=headers)).json()
-        offer = state['tune']['return_offer']
-        assert [row['motor'] for row in offer['joints'] if row['moves']] == ['right_arm_j1', 'right_arm_j6']
-        assert 1.22 / offer['speed'] < offer['seconds'] < (1.22 + 0.58) / offer['speed'] and not started
-        # It moved after it was shown: nothing starts.
-        helm.on_frame(frame(helm, 2, dict(resting, right_arm_j1=1.1)))
-        moved = await client.post('/api/helm/tune/return', json={'arm': 'right', 'confirm': True}, headers=headers)
-        assert moved.status == 422 and 'moved since its pose was shown' in (await moved.json())['error']
-        assert not started and link.running
-        # Shown again and confirmed as it reads: the reader disconnects, then the return starts from that pose.
-        await client.post('/api/helm/tune/return', json={'arm': 'right'}, headers=headers)
-        state = await (
-            await client.post('/api/helm/tune/return', json={'arm': 'right', 'confirm': True}, headers=headers)
-        ).json()
-        assert link.calls == ['connect', 'disconnect'] and len(started) == 1
+        # The left arm reads at zero and does not move; the right returns from where it reads.
+        for _ in range(50):
+            if started:
+                break
+            await asyncio.sleep(0.1)
+        assert len(started) == 1 and link.calls == ['connect', 'disconnect']
         confirm, bundle = started[0]
         assert confirm and bundle['mode'] == 'return' and bundle['arm'] == 'right'
-        assert bundle['start_pose']['right_arm_j1'] == pytest.approx(1.1) and len(bundle['start_pose']) == 7
-        assert tune.mode == 'tune' and state['tune']['return_offer'] is None  # A later start sweeps again.
-        # A reading from a reader that stopped is not moved from.
-        await client.post('/api/helm/connect', json={}, headers=headers)
+        assert bundle['start_pose']['right_arm_j1'] == pytest.approx(1.22) and len(bundle['start_pose']) == 7
+        # Both are read again before Helm says they are at zero: here the right arm has arrived.
+        helm.on_frame(frame(helm, 2, {}))
+        run = await finished(client, headers)
+        assert run['phase'] == 'done' and run['arms'] == {'left': 'already at zero', 'right': 'returned'}
+        assert link.calls == ['connect', 'disconnect', 'connect'] and tune.mode == 'tune'
+        # An arm that did not arrive (stopped on its way) is said to be where it is.
         helm.on_frame(frame(helm, 3, resting))
+        await press()
+        for _ in range(50):
+            if len(started) == 2:
+                break
+            await asyncio.sleep(0.1)
+        helm.on_frame(frame(helm, 4, resting))
+        run = await finished(client, headers)
+        assert run['phase'] == 'failed' and 'right arm is still off its zero pose' in run['message']
+        # No reading arrives: nothing moves, and nobody is told to connect.
+        monkeypatch.setattr(arm_return, 'READ_WAIT_S', 0.3)
         clock.now += 2.5
-        stale = await client.post('/api/helm/tune/return', json={'arm': 'right'}, headers=headers)
-        assert stale.status == 422 and 'Connect to the motors first' in (await stale.json())['error']
+        await press()
+        run = await finished(client, headers)
+        assert run['phase'] == 'failed' and 'gave no reading' in run['message'] and 'Connect' not in run['message']
         # A reading outside its swept range is not moved from.
-        helm.on_frame(frame(helm, 4, {'right_arm_j5': 6.2}))
-        outside = await client.post('/api/helm/tune/return', json={'arm': 'right'}, headers=headers)
-        assert (
-            outside.status == 422
-            and 'Right wrist J5 reads +6.20 rad, outside its swept' in (await outside.json())['error']
-        )
+        helm.on_frame(frame(helm, 5, {'right_arm_j5': 6.2}))
+        await press()
+        run = await finished(client, headers)
+        assert run['phase'] == 'failed' and 'Right wrist J5 reads +6.20 rad, outside its swept' in run['message']
+        assert len(started) == 2
 
     from aiohttp.test_utils import TestClient, TestServer
 

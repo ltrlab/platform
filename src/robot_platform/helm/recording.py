@@ -4,12 +4,20 @@ Writes and flushes only enqueue immutable operations. One worker owns every file
 and preserves their shared FIFO order. Overflow or worker failure is sticky and
 must fault the caller; no operation is silently dropped. ``close`` is the only
 blocking API and must be called only after the motors have been disabled.
+
+The worker also keeps the files out of the page cache as it writes them (CACHE_DROP_BYTES). A session
+with both arms writes about 1.9 GB an hour; left to the kernel, that fills the Jetson's RAM and pushes out pages that
+programs still use, a page of the arms' receiver among them (soak 7, 2026-12-21).
 """
 
 from collections import deque
 import math
+import os
 from pathlib import Path
 import threading
+
+# How much is written to a file before its pages leave the page cache.
+CACHE_DROP_BYTES = 8 * 1024 * 1024
 
 
 class RecordingError(RuntimeError):
@@ -19,6 +27,22 @@ class RecordingError(RuntimeError):
 def _open_file(path, binary):
     path.parent.mkdir(parents=True, exist_ok=True)
     return path.open('ab') if binary else path.open('a', encoding='utf-8')
+
+
+def _drop_cached(handle):
+    """Start writing this file's new pages to the disk and drop the ones already there (Linux; nothing elsewhere).
+
+    POSIX_FADV_DONTNEED does both without waiting for the write to finish, so what one call starts writing, the next
+    one drops. On Minerva's NVMe a call takes this worker about 10 ms (17 ms at most) per 8 MB, and of 202 MB written
+    26 MB stayed cached instead of 200 (2026-12-21). A hint only: a file that cannot take it is recorded as before.
+    """
+    advise = getattr(os, 'posix_fadvise', None)
+    if advise is None:
+        return
+    try:
+        advise(handle.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)  # Length 0: to the end of the file.
+    except (OSError, ValueError, AttributeError):
+        pass
 
 
 class RecordingStream:
@@ -175,7 +199,7 @@ class RecordingWriter:
         self._ready.notify()
 
     def _run(self):
-        handles = {}
+        handles, cached = {}, {}
         try:
             while True:
                 with self._ready:
@@ -190,6 +214,10 @@ class RecordingWriter:
                         written = handles[stream.name].write(data)
                         if written != len(data):
                             raise OSError(f'Short recording write: {written!r} of {len(data)}')
+                        cached[stream.name] = cached.get(stream.name, 0) + len(data)
+                        if cached[stream.name] >= CACHE_DROP_BYTES:
+                            cached[stream.name] = 0
+                            _drop_cached(handles[stream.name])
                     elif operation == 'flush':
                         handles[stream.name].flush()
                     elif operation == 'close':
@@ -240,8 +268,8 @@ class RecordingWriter:
         if self._worker.is_alive():
             with self._ready:
                 self._fail_locked(
-                    f'Recording drain timed out after {timeout:g}s; '
-                    f'{self._chunks} operations / {self._bytes} bytes still pending'
+                    (f'Recording drain timed out after {timeout:g}s; ' if timeout else 'Recording not waited for; ')
+                    + f'{self._chunks} operations / {self._bytes} bytes still pending'
                 )
             raise RecordingError(self._error)
         self.check()

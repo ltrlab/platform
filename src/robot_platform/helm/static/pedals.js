@@ -1,3 +1,5 @@
+import { refusedStart } from './task_view.js';
+
 // Pedals are guarded backend offers, never a browser-side motion sequence.
 export const STATE_MAX_AGE_MS = 750;
 const running = (t) => ['running', 'starting'].includes(t?.phase);
@@ -42,7 +44,9 @@ export function presentation(state, fresh = true) {
       ? "the policy's first action"
       : t.headset
         ? 'the ready pose (a hanging arm rises) and the triggers'
-        : 'the leaders';
+        : t.agent
+          ? 'where the arms are (nothing moves)'
+          : 'the leaders';
   const states = {
     DISABLED: [
       'off',
@@ -53,14 +57,28 @@ export function presentation(state, fresh = true) {
       'off',
     ],
     IDLE: ['off', 'Idle', 'Motors on, zero torque. C: Enable holding.', 'idle'],
-    HOLD: [
-      'hold',
-      t.pedals?.paused ? 'Hold · paused' : 'Hold · enabled',
-      takeover
-        ? `Holding position; motors stay enabled. ${you ? 'You drive' : 'The policy drives'} after Resume.`
-        : 'Holding position; motors stay enabled.',
-      'hold',
-    ],
+    // After a fault the arms are held where the receiver stopped them, never lowered on their own (2026-12-18): the
+    // operator lowers them with Return once the table is out of their path, and a new session follows again.
+    HOLD: t.held_fault
+      ? [
+          'hold',
+          'Hold · after a fault',
+          `${t.held_fault}. Held where they stopped: X returns them once their path is clear (move the table ` +
+            'first), H disables them. A new session follows again.',
+          'hold',
+        ]
+      : // Helm held following arms itself (a camera dropped, the leaders went quiet, a late command...): say why
+        // here, not only in the message line under the keys (2026-12-19: the card read "Hold · enabled").
+        t.hold_reason && !t.pedals?.paused
+        ? ['hold', `Hold · ${t.hold_reason.cause}`, t.hold_reason.detail, 'hold']
+        : [
+            'hold',
+            t.pedals?.paused ? 'Hold · paused' : 'Hold · enabled',
+            takeover
+              ? `Holding position; motors stay enabled. ${you ? 'You drive' : 'The policy drives'} after Resume.`
+              : 'Holding position; motors stay enabled.',
+            'hold',
+          ],
     ENGAGING: ['engaging', 'Engaging · aligning', `Aligning to ${followed}. Waiting for reported Teleop.`, 'align'],
     TELEOP: t.replay
       ? ['teleop', 'Replay · following', 'Following the recorded episode. B pauses in Hold.', 'teleop']
@@ -82,7 +100,9 @@ export function presentation(state, fresh = true) {
             ]
           : t.headset
             ? ['teleop', 'Headset · following', 'A held grip drags its arm. B/Y or pedal B pauses in Hold.', 'teleop']
-            : ['teleop', 'Teleop · following', 'Following both leaders. B pauses in Hold.', 'teleop'],
+            : t.agent
+              ? ['teleop', 'Agent · driving', 'The agent drives the arms. Pedal B or T pauses in Hold.', 'teleop']
+              : ['teleop', 'Teleop · following', 'Following both leaders. B pauses in Hold.', 'teleop'],
     SHUTDOWN: [
       'shutdown',
       'Shutdown · returning',
@@ -103,21 +123,26 @@ export function recordingLabel(task) {
   task = task || {}; // Helm reports task: null until a recording task is set up.
   const r = task.recording || {},
     cmd = task.last_command || {};
-  if (r.error || task.error || ['failed', 'aborted'].includes(r.state)) return 'Recording incomplete';
+  if (task.failed) return 'Recording stopped';
   if (cmd.state === 'pending') {
-    if (cmd.action === 'stop_record') return 'Finishing recording…';
+    if (cmd.action === 'stop_record') return 'Saving…';
     if (cmd.action === 'start_record') return 'Starting recording…';
   }
-  if (r.state === 'finishing') return 'Finishing recording…';
+  if (r.state === 'finishing') return 'Saving…';
   if (r.active || r.state === 'recording') return 'Recording';
-  if (r.complete === true) return 'Complete · saved';
+  if (refusedStart(task)) return 'Recording did not start';
+  if (r.error || ['failed', 'aborted'].includes(r.state)) return 'Last episode failed';
+  // The episode before, never the one a press just asked for: "Complete · saved" read as that one (2026-12-17).
+  if (r.complete === true) return 'Not recording · last episode saved';
   return 'Not recording';
 }
-// The recording indicator's mode: off, starting, recording, finishing (saving), saved or failed.
+// The recording indicator's mode: off, starting, recording, finishing (saving), saved, refused (it did not start) or
+// failed.
 export function recordingMode(task) {
   task = task || {};
   const r = task.recording || {},
     cmd = task.last_command || {};
+  if (!r.active && refusedStart(task)) return 'refused';
   if (r.error || task.error || ['failed', 'aborted'].includes(r.state)) return 'failed';
   if (cmd.state === 'pending' && cmd.action === 'stop_record') return 'finishing';
   if (cmd.state === 'pending' && cmd.action === 'start_record') return 'starting';
@@ -274,7 +299,13 @@ export class PedalControls {
       this.onChange?.();
       return;
     }
-    if (!this.offer(pedal).enabled) return;
+    const offer = this.offer(pedal);
+    if (!offer.enabled) {
+      // A press that cannot act says why: a pedal has no button to look at.
+      if (this.state?.teleop?.phase === 'running' && context.tab === 'teleop' && !context.hidden && !context.confirming)
+        this.onError?.(`Pedal ${pedal.toUpperCase()}: ${offer.reason}`);
+      return;
+    }
     event.preventDefault();
     void this.press(pedal);
   }
@@ -284,7 +315,10 @@ export class PedalControls {
   // Do not clear held keys on blur/visibility: reconnecting must not reinterpret a held pedal.
 }
 
-// Response order and worker time both matter: a delayed green snapshot cannot replace a fault.
+// Response order and worker time both matter: a delayed green snapshot cannot replace a fault. The loop itself may
+// clear one (a late command paused the arms, or they are held after a fault: helm/teleop.py _pause), and only a status
+// it sent after the fault's says so: before 2026-12-19 the page refused every later status of that session, froze on
+// the fault and went stale ("Connection lost") until a reload.
 export class StateOrder {
   constructor() {
     this.requestId = 0;
@@ -300,8 +334,12 @@ export class StateOrder {
     const faulted = !!(t?.fault || t?.recording_fault || t?.phase === 'fault' || t?.state === 'FAULT');
     if (session && session === this.session) {
       if (Number.isFinite(status) && status < this.statusAt) return false;
-      // Parent-side failure can retain the last worker timestamp. It still latches until a new session.
-      if (this.faulted && running(t) && !faulted) return false;
+      // Parent-side failure can retain the last worker timestamp: a green status no newer than the fault's never
+      // replaces it.
+      if (this.faulted && running(t) && !faulted) {
+        if (!(Number.isFinite(status) && status > this.statusAt)) return false;
+        this.faulted = false; // The loop cleared it itself.
+      }
     } else this.faulted = false;
     this.faulted = this.faulted || faulted;
     this.requestId = requestId;

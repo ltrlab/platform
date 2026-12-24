@@ -346,6 +346,46 @@ def test_the_headset_logs_in_back_to_its_page_and_another_device_cannot_take_the
         session.close()
 
 
+def test_a_headset_logs_in_and_takes_control_of_a_simulation_and_reaches_no_physical_robot(tmp_path):
+    """helm --sim with --access (a Quest over Wi-Fi): logging in, taking and giving back control and logging out work,
+    as on the robot; the robot's cameras and the remote video link stay refused."""
+    from aiohttp import ClientSession
+    from aiohttp.test_utils import TestClient, TestServer
+
+    save_password(tmp_path / 'access.json', 'minerva-helm')
+    access = Access(tmp_path / 'access.json')
+    quest = access.login('minerva-helm', device='Quest headset', address='192.0.2.60')
+    session = HelmSession(PROFILE, runs=tmp_path / 'runs', limits=tmp_path / 'limits.json')
+    headers = {'X-Helm-Token': 'secret'}
+
+    async def run():
+        app = create_app(session, Link(), teleop=Teleop(), token='secret', access=access, simulation_only=True)
+        async with TestClient(TestServer(app)) as client:
+            async with ClientSession(cookies={'helm_session': quest}) as on_quest:
+
+                async def post(path, payload=None):
+                    return await on_quest.post(client.make_url(path), json=payload or {}, headers=headers)
+
+                view_only = await post('/api/helm/teleop/key', {'key': 'I'})
+                assert view_only.status == 403  # Not in control yet.
+                claimed = await post('/api/helm/control/claim')
+                assert claimed.status == 200
+                assert (await claimed.json())['access']['holder']['device'] == 'Quest headset'
+                assert (await post('/api/helm/control/release')).status == 200
+                assert (await post('/api/helm/control/claim')).status == 200
+                for physical in ('/api/helm/cameras/head', '/api/helm/xr/remote'):
+                    refused = await post(physical)
+                    assert refused.status == 422, physical
+                    assert 'Simulation mode cannot operate' in await refused.text()
+                assert (await post('/api/helm/logout')).status == 200
+                assert (await post('/api/helm/control/claim')).status == 401  # Logged out.
+
+    try:
+        asyncio.run(run())
+    finally:
+        session.close()
+
+
 def controller(p=(0.1, 1.2, -0.4), q=(0.0, 0.0, 0.0, 1.0), grip=0.0, trigger=0.0, **more):
     return dict({'p': list(p), 'q': list(q), 'grip': grip, 'trigger': trigger}, **more)
 

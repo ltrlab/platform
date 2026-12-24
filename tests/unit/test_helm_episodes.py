@@ -247,6 +247,16 @@ class Teleop:
     def stop(self):
         pass
 
+    def head_reference(self):
+        # Minerva's head reference as saved on 2026-12-13: the pan turns against its servo.
+        return {
+            'id': 'head-test',
+            'motors': [
+                {'name': 'head_pan', 'joint': 'neck_z', 'sign': -1, 'raw_reference_rad': 3.1400586728019073},
+                {'name': 'head_tilt', 'joint': 'neck_y', 'sign': 1, 'raw_reference_rad': 3.141592653589793},
+            ],
+        }
+
 
 class Link:
     running = False
@@ -278,6 +288,11 @@ def test_the_api_lists_serves_and_caches_episodes_and_waits_for_a_recording(root
             session, name = complete['id'].split('/')
             data = await (await client.get(f'/api/helm/episodes/{session}/{name}')).json()
             assert data['summary']['frames'] == 12 and len(data['series']['t']) == 12
+            # The head's columns pose the 3D model's neck as the head's setup maps them (Replay left it still).
+            pan, tilt = data['model_mapping']['head_pan'], data['model_mapping']['head_tilt']
+            assert (pan['joint'], pan['scale'], tilt['joint'], tilt['scale']) == ('neck_z', -1.0, 'neck_y', 1.0)
+            assert pan['scale'] * 3.4800586728019073 + pan['offset'] == pytest.approx(-0.34)  # Turned 0.34 rad.
+            assert tilt['scale'] * 2.891592653589793 + tilt['offset'] == pytest.approx(-0.25)  # Nodded down 0.25.
             frame = await client.get(f'/api/helm/episodes/{session}/{name}/frame/4/right_wrist')
             assert frame.status == 200 and frame.content_type == 'image/jpeg'
             assert 'immutable' in frame.headers['Cache-Control']
@@ -458,3 +473,107 @@ def test_the_worker_lists_the_exported_policies_beside_the_episodes(root, tmp_pa
         asyncio.run(scenario())
     finally:
         library.close()
+
+
+def test_the_simulations_and_generated_runs_are_listed_beside_the_robots(root, tmp_path):
+    """Several roots (helm --sim: the simulation's own recordings, then --episodes): sessions below each, and a root
+    that is itself one session (a generated run's folder, whose workers' copies inside are not looked at)."""
+    sim = tmp_path / 'minerva-production-01-sim'
+    record(sim / 'sim-20261208T201500Z' / 'episodes', 4)
+    generated = tmp_path / 'bench-120'
+    record(generated / 'episodes', 3)
+    record(generated / 'w0' / 'episodes', 3)  # A worker's copy (generate_parallel.py): inside a run, not listed.
+    episodes = Episodes([sim, generated, root, sim])  # A root given twice is read once.
+    listed = episodes.list()
+    assert {entry['session'] for entry in listed} == {
+        'sim-20261208T201500Z',
+        'bench-120',
+        'live-20261020T235949Z',
+        'live-20261021T004507Z',
+    }
+    assert len(listed) == 5 and episodes.root == sim.resolve()  # The policies are beside the first root.
+    assert {(entry['data_source'], entry['collection_mode']) for entry in listed} == {('real', None)}
+    generated_episode = next(entry['id'] for entry in listed if entry['session'] == 'bench-120')
+    assert episodes.summary(generated_episode)['frames'] == 3
+    assert resolve_episode([sim, generated], generated_episode).parent == (generated / 'episodes').resolve()
+    episodes.review(generated_episode, 'discard', 'reviewed in the simulation')
+    assert episodes.reviews(generated)[generated_episode.split('/')[1]]['verdict'] == 'discard'
+    # Two folders of one name: an episode's name would not say which, so neither is read.
+    (tmp_path / 'elsewhere').mkdir()
+    record(tmp_path / 'elsewhere' / 'bench-120' / 'episodes', 2)
+    with pytest.raises(ValueError, match='Two episode folders are named bench-120'):
+        Episodes([generated, tmp_path / 'elsewhere']).list()
+    with pytest.raises(ValueError, match='Two episode folders are named bench-120'):
+        resolve_episode([generated, tmp_path / 'elsewhere'], generated_episode)
+    episodes.close()
+
+
+def test_a_local_worker_reads_every_root_it_is_given(root, tmp_path):
+    generated = tmp_path / 'bench-7'
+    record(generated / 'episodes', 3)
+    library = EpisodeLibrary(local_transport([root, generated]))
+    try:
+        listed = library.listing()
+        assert listed['error'] is None and len(listed['episodes']) == 4
+        episode = next(entry['id'] for entry in listed['episodes'] if entry['session'] == 'bench-7')
+        assert jpeg_level(library.frame(episode, 2, 'head')) == pytest.approx(LEVEL['head'] + 2, abs=2)
+    finally:
+        library.close()
+
+
+def test_in_simulation_replay_reviews_episodes_and_lists_policies(reviewed, helm):
+    """helm --sim: Keep or Discard is a line beside the episode on this PC, and policy mode's list answers: no robot in
+    either."""
+    from aiohttp.test_utils import TestClient, TestServer
+
+    root, (complete, _partial) = reviewed
+    library = EpisodeLibrary(local_transport([root]))
+    session, name = complete.split('/')
+    headers = {'X-Helm-Token': 'secret'}
+
+    async def scenario():
+        app = create_app(helm, Link(), teleop=Teleop(), token='secret', episodes=library, simulation_only=True)
+        async with TestClient(TestServer(app)) as client:
+            await client.get('/api/helm/episodes')
+            kept = await client.post(
+                f'/api/helm/episodes/{session}/{name}/review', json={'verdict': 'discard'}, headers=headers
+            )
+            assert kept.status == 200, await kept.text()
+            policies = await client.get('/api/helm/policies')
+            listed = await policies.json()
+            assert policies.status == 200 and listed['error'] is None and isinstance(listed['policies'], list)
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        library.close()
+    assert Episodes(root).reviews(root / session)[name]['verdict'] == 'discard'
+
+
+def test_a_simulated_helm_maps_the_head_from_its_nominal_reference(tmp_path):
+    """With no head set up, the simulation's head is the nominal one (neck.head.virtual_reference), as its sessions
+    run it; a robot's Helm with no head set up maps none."""
+    from types import SimpleNamespace
+
+    from robot_platform.helm.teleop import TeleopSession
+    from robot_platform.neck import head
+
+    session = HelmSession(PROFILE, runs=tmp_path / 'runs', limits=tmp_path / 'limits.json')
+    try:
+        teleop = TeleopSession(
+            session,
+            ROOT / 'config/devices/minerva-teleop.json',
+            runs=tmp_path / 'runs',
+            leaders=SimpleNamespace(saved=None, missing=lambda routes: []),
+            simulation={'viewer': False},
+        )
+        reference = teleop.head_reference()
+        assert reference['id'] == 'virtual-head'
+        mapping = head.model_mapping(reference)
+        assert mapping['head_tilt']['scale'] * reference['motors'][1]['raw_reference_rad'] + mapping['head_tilt'][
+            'offset'
+        ] == pytest.approx(0.0)  # The reference reading is the neck's zero.
+        teleop.simulation = None
+        assert teleop.head_reference() is None
+    finally:
+        session.close()

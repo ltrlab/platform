@@ -46,6 +46,8 @@ Details that matter:
 - **The head.** H cuts the head's torque at once in any state. X returns it to its reference and then to where it rested
   (never dropped from straight ahead), then disables it. A servo holds its last goal and the head has **no command
   watchdog**: if its receiver stops, it keeps its pose with torque on ([neck](../robots/minerva/NECK_FEETECH.md)).
+  Its receiver reads a servo once more when a reply is missed; two missed in a row fault it, and its torque goes at
+  once, wherever the head is.
 - **The foot switch** is the only way to remove motor power without software. After one press with the motors on, the
   right gripper reported overcurrent and right J1 left Run mode, most likely from the power cut itself. Helm then faults
   the session; stop it and run Minerva Check before the next start. Pressing it does not stop the head. The device log
@@ -56,7 +58,7 @@ Details that matter:
 
 | Lost | What happens | Where it is done |
 |---|---|---|
-| A leader's samples (unplugged leader, bridge, PC or link) | After about 80 ms (eight cycles at 100 Hz) following stops and the arms **hold** the measured pose, torque on: "Leader input lost; holding measured pose until Engage". Press T to follow again. | `TeleopLifecycle` in `src/robot_platform/teleop/lifecycle.py`; `source_misses` in `helm/teleop.py` |
+| A leader's samples (unplugged leader, bridge, PC or link) | A cycle without a sample keeps the last command, pulled back toward any joint it leads by more than that joint's lead (as following does every cycle), never pushed on; a joint further off than one cycle's travel faults. After about 80 ms (eight cycles at 100 Hz) following stops and the arms **hold** the measured pose, torque on: "Leader input lost; holding measured pose until Engage". Press T to follow again. | `TeleopLifecycle` in `src/robot_platform/teleop/lifecycle.py`; `source_misses` in `helm/teleop.py` |
 | The operator's browser (tab closed, device asleep, Wi-Fi gone) | **Nothing stops.** The session runs in a loop process on the Jetson that does not depend on the page. Another logged-in device can press H or X. | `run_loop` and `edge.BEAT_S` beat from Helm, not the browser |
 | Helm itself (service stopped, restarted, crashed) | The loop ends the session as if Helm closed it: an enabled arm is lowered to the reference, then disabled. A silent Helm is detected after 5 s. A deploy does not restart Helm while a session runs. | `helm/edge.py` (`SILENCE_S`), `TeleopCore.land` |
 | The loop (it stops sending commands) | The receiver's command and lease timers expire (`command_ms` 30 ms, `lease_ms` 150 ms in the production profile) and it brakes the arm to a **hold**. | `Controller::tick_inner` in `rust/control_core/src/lib.rs` |
@@ -69,10 +71,19 @@ Details that matter:
 
 ### Trips
 
-A trip is the receiver stopping itself. In the running release a trip while the arm is held brakes the arm to a hold that
-keeps its gravity feed-forward (it does not cut torque), revokes the session's lease, and Helm then takes the arm back
-where it is held, **lowers it to the reference and disables it**. The reason stays on screen
-([Troubleshooting](TROUBLESHOOTING.md#reading-a-trip)). The checks that trip it, from `limit_error`, the tracking check
+A trip is the receiver stopping itself. A trip while the arm is held or following brakes the arm to a hold that keeps its
+gravity feed-forward (it does not cut torque) and revokes the session's lease. Helm then takes the arm back where the
+receiver holds it and **holds it there; it never lowers it on its own** (2026-12-18: lowered to the reference, both arms
+came down onto the table). The reason stays on screen ([Troubleshooting](TROUBLESHOOTING.md#reading-a-trip)):
+
+- After a late cycle (`command_expired`, `collision_expired`), a joint over its speed (`sustained_speed`) or a camera
+  dropping off USB, the fault clears and Engage (T) follows again.
+- After any other trip the arms hold (`Hold · after a fault`) and Engage needs a new session. Move the table out of their
+  path, then Return (X) lowers them to the reference and disables them; H disables them where they are (they go limp).
+- Helm re-arms at most three times a minute (`PAUSE_ATTEMPTS`, `PAUSE_WINDOW_S`), counting every kind; past that the
+  receiver holds the arms itself. So it does when a gripper stopped answering and was set aside: Helm holds no arm
+  without its gripper. Return (X) then lowers the arm (without the gripper), H disables it, Stop session lowers it first.
+- A trip during Return (X) goes on lowering the arm, as asked. Stop session lowers held arms first, as from any hold. The checks that trip it, from `limit_error`, the tracking check
 and the collision box in `rust/control_core/src/lib.rs`: a joint past a limit, over its allowed speed, effort or
 temperature, further from its command than its tracking bound, or outside its collision box. Grippers are exempt from the
 tracking check. The collision box is not active in the production profile.
@@ -80,14 +91,8 @@ tracking check. The collision box is not active in the production profile.
 Torque is cut at once, not held, for: invalid feedback, every drive silent, a drive's own fault, an adapter failure, an
 emergency stop, or the receiver's own loop running late.
 
-**Trip hold (merged, not deployed).** The merged code (`_trip_hold_due` in `src/robot_platform/helm/teleop.py`) holds the arms
-after a `sustained_speed` trip instead of lowering them, so a joint that lurches is not followed by a long return. T
-follows again. Three such pauses within a minute, counting camera pauses, are lowered as any other fault. The release on the
-robot (`20261105T040341Z-fc68d9d`) predates it and still lowers after every trip.
-
-**Camera drop pause (in the running release).** If a camera drops off USB, the arms stop following and hold. A late-cycle trip
-within 10 s of the drop also holds rather than lowers. Engage (T) follows again. This is the same limit of three pauses in a
-minute (`CAMERA_PAUSE_S`, `PAUSE_ATTEMPTS`, `PAUSE_WINDOW_S`).
+**Camera drop pause.** If a camera drops off USB, the arms stop following and hold, and the message names the camera
+(`CAMERA_PAUSE_S`). Engage (T) follows again once it is back.
 
 ### UPS low battery
 
@@ -121,7 +126,8 @@ date.
 - **Gripper force.** A grip is bounded only by the gripper motor's effort limit in the profile (14 Nm) and its gain: a stalled
   grasp holds about the hold gain times the command's lead, up to roughly 10 Nm with the current gains (2 Nm/rad over a 5.1 rad
   lead). Grippers are exempt from the tracking trip and do not release on a stop. A long grasp heats the motor toward the
-  70 C limit. A hold after a recording failure may remove a grip squeeze; object retention is not qualified.
+  70 C limit. A hold after a recording failure may remove a grip squeeze; object retention is not qualified through it, nor
+  through the hold after a failed episode or a camera drop.
 - **Head limits.** The head follows the headset inside its saved limits and a saved shoulder-clearance floor; live sessions
   take the head only once that clearance is saved. It follows at most 0.7 rad/s. Beyond that nothing protects the head, and
   its servos' own overheat alarm is the last guard.
@@ -132,7 +138,10 @@ date.
   completed VR arm session.
 - **Lift and base.** The `lift` joint is in the robot definition but inactive: no receiver, no motion. There is no powered base.
 - **Policy and Replay.** Both drive the arms through the same lifecycle, limits and stops as the leaders do, and nothing
-  more. Replay at most 1x; policy mode runs only a trained checkpoint or `hold_still`. [Status](../STATUS.md) says how far each has run
+  more. Replay at most 1x; policy mode runs only a trained checkpoint or `hold_still`. Replay's one press powers, holds and
+  engages the arms itself after the live confirmation, and a seek, another episode or a loop's next turn always holds the arms
+  first, then engages them to the new frame at the alignment speed; an operator key ends the one press, and a fault or a held
+  fault stops all of it. [Status](../STATUS.md) says how far each has run
   on the robot.
 
 ## Before every session

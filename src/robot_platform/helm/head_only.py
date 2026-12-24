@@ -31,9 +31,9 @@ ALLOWED = {
 CYCLE_HISTORY = 100
 STATES = {
     'IDLE': 'torque off. Enable (E) holds the head where it is.',
-    'HOLD': 'holding. Engage (T) raises it slowly toward the headset, then follows it.',
-    'ENGAGING': 'aligning to the headset.',
-    'TELEOP': 'following the headset. T holds it; Return (X) takes it back to its reference, then down to '
+    'HOLD': 'holding. Engage (T) raises it slowly toward the headset, or where it is aimed here, then follows it.',
+    'ENGAGING': 'aligning to the headset, or to where it is aimed here.',
+    'TELEOP': 'following the headset, or looking where it is aimed here. T holds it; Return (X) takes it back to its reference, then down to '
     'where it rested.',
     'SHUTDOWN': 'returning to its zero, then disabling.',
 }
@@ -166,6 +166,14 @@ class HeadOnlyCore:
     def head_pose(self, yaw, pitch):
         """The headset's latest yaw and pitch (helm.xr), as the loop received it."""
         self.head.pose(yaw, pitch)
+
+    def head_look(self, request):
+        """The operator's aim from Helm, for when no headset steers the head (HeadTeleop.aim)."""
+        if self.head.session is None:
+            raise ValueError('The head is still starting')
+        if self.fault:
+            raise ValueError(f'The head faulted: {self.fault}')
+        return self.head.aim(request)
 
     # -- closing -------------------------------------------------------------------------------
 

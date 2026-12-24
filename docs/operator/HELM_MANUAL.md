@@ -30,7 +30,7 @@ service, the bridge and the password are installed is in [Install the Jetson](..
 **Stop**
 
 1. **T** to hold. **X** to return to the reference and disable; wait until the Phase reads Off/Disabled.
-2. Stop recording first if one is running, and wait for Complete.
+2. Finish recording first if one is running, and wait for Saved.
 3. **Stop session**, then **Disconnect** if you want the arms' reader off.
 4. Switch the motors' power off. Helm keeps running; there is nothing to shut down on the Jetson for a normal day. (The docs do
    not give a Jetson power-off procedure; a UPS low-battery shutdown is automatic and described in [Safety](SAFETY.md).)
@@ -46,8 +46,8 @@ service, the bridge and the password are installed is in [Install the Jetson](..
   12 hours from its last use and a Helm restart (a deploy) logs every device out.
 - **Control:** only the device in control starts, moves or changes anything. Others see **View only · Take control**; pressing
   it twice (it asks "Take control from ...?") takes control. Any logged-in device can always press **H** or **X**.
-- **Touch consoles:** Settings → Display & touch has *Touch mode* (larger controls), *Look* (RetroUI or Original) and
-  *Day and night*, saved in that browser.
+- **Touch consoles:** Settings → Display & touch has *Touch mode* (larger controls) and *Day and night*, saved in that
+  browser.
 
 ## The header
 
@@ -183,7 +183,7 @@ position commands, **collision checking off**.
 
 | Row | Options |
 |---|---|
-| **Receiver** | **Virtual** (no motors move). **Live**: **Left**, **Right**, **Both**, or **Head** (the head alone, steered by the headset; the arms are left as they are). Live needs the wired route and the loop on the Jetson. |
+| **Receiver** | **Virtual** (no motors move). **Live**: **Left**, **Right**, **Both**, or **Head** (the head alone, steered by the headset or the Head card; the arms are left as they are). Live needs the wired route and the loop on the Jetson. |
 | **Mode** | **Direct** (drive and record, pedal A), **Calibrate** (camera stills, nothing recorded), **Policy** (a trained policy drives) |
 | **Input** | **GELLO** (the leaders) or **Headset** (the Quest's controllers drag the grippers; not recorded) |
 
@@ -211,8 +211,8 @@ is needed. Keys work anywhere on the page. The phase bar above shows **Off, Idle
 shows Phase, Receiver, Cycle, Collision (off) and Control. In touch mode a border shows the state: blue Hold, flashing green
 Engaging, solid green Teleop, flashing yellow Shutdown, red fault.
 
-**Pedals.** Three keys A, B, C (a USB pedal, or the keys). Each is offered for 750 ms; the Teleop panel shows what each does now.
-They are not an emergency stop.
+**Pedals.** Three keys A, B, C (a USB pedal, or the keys). Each is offered for 750 ms, renewed halfway; the Teleop panel shows
+what each does now, and a press that cannot act says why under them. They are not an emergency stop.
 
 | Pedal | Does |
 |---|---|
@@ -222,6 +222,10 @@ They are not an emergency stop.
 
 Settings → Pedals has **Test pedals** (counts A, B, C; sends nothing to Minerva; only while no session runs). Keys are ignored
 while typing in a field. Pedals ran on the robot (they are deployed and used with the recording flow).
+
+**Steady arms** (Off, Light, Strong) takes out of your commands the shake that sets Minerva's arms wobbling (3 to 4.5 Hz). The arms
+then follow a little later: 17 ms on Light, 43 ms on Strong. A change starts once the arms hold (T), and is kept for later
+sessions. Keep one level for a whole set of demonstrations. What the wobble is: [arm wobble](../robots/minerva/ARM_WOBBLE.md).
 
 **How the arms follow.** Each joint's route says which leader channel drives it and its sign; **Flip** reverses a route and
 **Looks right** marks it verified (both need the follower held, not engaged). An arm joint scales from the leader zero, which
@@ -241,9 +245,13 @@ pulls closed. Settings → Grippers sets *Maximum trigger force* (200 mA is the 
 Details: [gripper force feedback](../robots/minerva/GRIPPER_FORCE_FEEDBACK.md).
 
 **When something is lost** and **trips**: see [Safety](SAFETY.md) and [Troubleshooting](TROUBLESHOOTING.md). In short: leaders
-lost, the arms hold; the receiver trips, the arms hold then Helm lowers and disables them; a camera drops off USB, the arms
-pause; a drive goes quiet, the arm holds on the others. **Trip hold** (the arms hold instead of lowering after a joint-speed
-trip) is merged but not on the robot yet.
+lost, the arms hold; the receiver trips, Helm takes the arms back where the receiver braked them and holds them there, and
+never lowers them on its own; a camera drops off USB, the arms pause; a drive goes quiet, the arm holds on the others. After
+a late cycle, a joint-speed trip or a camera dropping out, Engage (T) follows again. After any other trip the banner reads
+**Hold · after a fault**: move the table out of the arms' path, then **X** lowers them; **H** disables them (limp); a new
+session follows again. When Helm holds following arms itself, the banner says why: **Hold · camera dropped**, **leader
+input lost**, **late command**, **speed trip**, **head fault**, **episode failed**, **new zero**, **replay finished**, or
+held from the headset or by the agent. **Hold · paused** and **Hold · enabled** are your own holds.
 
 **Live · Both** drives all 14 motors from one receiver. With collision off, nothing keeps the hands apart: keep the leaders'
 paths clear. First powered teleop was 2026-09-27, both arms 2026-10-09, and a 12-minute two-arm session with the head on
@@ -261,15 +269,25 @@ session start (**Apply for next session**, **Revert edits**, **Restore profile d
 
 The neck is two Feetech servos on their own receiver; **Head** appears in the Teleop panel while a session drives it. A
 teleop session runs the head with the arms and uses the same keys. The head follows the headset while its latest pose is at most
-0.2 s old, holds its last target until that pose is a second old, then returns to its zero; without a headset it holds at zero.
-It follows at most 0.7 rad/s inside its limits and shoulder clearance.
+0.2 s old, holds its last target until that pose is a second old, then looks where the Head card aims it (straight ahead until
+you aim it). It follows at most 0.7 rad/s inside its limits and shoulder clearance.
+
+**Pose it without a headset**, as when the leaders drive the arms: the Head card's **Pan** and **Tilt** sliders aim it, **Look at
+the table** aims it at the table where the measured workcell has it (a start: set it finely with the sliders and the head camera's
+picture), and **Straight ahead** levels it. Hold the arms first (T, or pedal B), so you can let go of the leaders: the head moves
+while the arms hold, at 0.3 rad/s at most, and stays there when you engage again. It moves while the arms follow too. Limp (Idle),
+it goes there once it is engaged. The aim is kept for every later session, so the head camera sees the same view in each; check the
+picture before recording. An episode locks it. Return (X) takes the head back to its rest as always. To pose the head
+with the arms' motors off, choose the receiver **Live: Head**.
 
 To steer it: on the Quest's browser open `https://<robot-address>:8760/xr` (accept the certificate, log in), look straight
 ahead and level and press Start head tracking. The head follows once the session is engaged (T). A trigger pull, a thumbstick
 click or **Zero headset** (Head card, Settings → Headset) makes where the headset looks the head's straight ahead. The headset
 shows the head camera, optionally as a 3D picture from its depth, the model, and the wrist cameras on the model's wrists;
 A or X opens a ring of controls. Settings → Headset lists the links and *Preview in the 3D view*. One headset steers at a time.
-It needs a login, not control. **X** returns the head to its rest. See [neck](../robots/minerva/NECK_FEETECH.md) and
+It needs a login, not control. **X** returns the head to its rest. If the head faults, the arms hold and the Head card shows
+why; while they hold, **Restart head** re-arms a head its receiver stopped where it holds it, and Engage (T) follows with it
+([troubleshooting](TROUBLESHOOTING.md)). See [neck](../robots/minerva/NECK_FEETECH.md) and
 [headset 3D](../architecture/HEADSET_3D_PLAN.md) for detail, and [the headset on a slow link](REMOTE_HEADSET.md) for `/xr?remote`.
 
 **Headset as input.** With **Input: Headset** the Quest's controllers drive the arms. Engage (T) raises a hanging arm to a
@@ -296,10 +314,21 @@ splat map of the room. Stills have been taken live (first on 2026-11-02); no doc
 
 ## Recording
 
-**Mode: Direct** shows the task card (**Set up task**, **Record episode**, **Stop recording**, and **Reset simulated scene** in
-simulation). Full procedure: [task workflow](HELM_TASK_WORKFLOW.md). In short: set up the task, start the session, Idle,
-Enable, Engage; **A** or **Record episode** starts, again finishes. Wait for **Complete** before Shutdown. Recording needs
-all three cameras (left wrist, right wrist, head) fresh and the head's pose feed live, and refuses without a live head.
+**Mode: Direct** shows the Recording card: one button, **Record**, which turns into **Finish recording** (**Set up task** and
+**Reset simulated scene** in simulation only). Full procedure: [task workflow](HELM_TASK_WORKFLOW.md). In short: choose **Live**
+and **Both**, start the session, Idle, Enable (and Engage to follow); **A** or **Record** starts, again finishes. There is no
+setup step on the robot, and when Record cannot act the card says why. A start waits up to a second for the arms', cameras' and
+head's samples to line up, and says why if they do not. Wait for **Saved** before Shutdown. Recording needs all three cameras
+(left wrist, right wrist, head) fresh and the head's pose feed live, and refuses without a live head. A failed episode keeps
+its partial file and its reason; the arms hold once, Engage follows again and Record starts the next episode.
+
+**Task.** The card's **Task** box says what the demonstrations do, in your own words: type it and press **Use** (or Enter). It
+is any text up to 200 characters, never a list to choose from; the tasks you named before are offered back as you type. Each
+episode records the task named when it starts, as its language instruction, and the export labels its frames with it. Change
+it between episodes at any time, in or out of a session: an episode recording keeps the task it started with, and the card says
+which task this episode and the next record. Helm keeps it on the robot (`<asset>-teleop/recording-task.json` under the runs
+folder) for every later session. With no task named, episodes are saved without one (the simulator records its cube handoff).
+
 Episodes are HDF5 files under the receiver session folder (`~/minerva/evidence/live-<time>/episodes/`). Recording is
 [episode format 9](../data/EPISODE_FORMAT.md): 16 axes. **Format 9 has never run on the robot**; the running release recorded
 format 8 (14 axes, no torque), with one real demonstration at the last count.
@@ -311,14 +340,23 @@ back with all three cameras, the model posed at the playhead, a scrubber and a j
 Space plays or pauses, the arrow keys step a frame (Shift: one second), speeds from the selector. Replay waits while a
 recording runs. **Keep**, **Discard** and **Clear** set the training verdict, with an optional note.
 
-**Replay on Minerva** drives the arms from the selected episode: choose 0.25x, 0.5x or 1x and press **Replay on Minerva**, which
-starts a session. Engage (T) aligns to the first frame, then plays the recorded commands; T holds; X lowers. Nothing is
-recorded and faster than 1x is refused. See [live replay](LIVE_REPLAY.md).
+**ON THE ARMS** plays the selected episode on the arms in one press: **Play on Minerva** (live: **Play LIVE on Minerva**, after
+its confirmation) starts a session, and Helm itself powers the arms (Idle), holds them (Enable) and engages them (Engage), each
+once the one before has held. While the arms play the episode shown, the controls under the cameras are theirs: Play/Pause
+(Pause holds the frame), the speed (0.1x to 1x, as it plays), the scrubber and timeline (the arms hold, then move to the frame
+at the alignment speed), the arrow keys. **Play this on the arms** switches the running replay to another episode shown;
+**Loop** repeats the episode or plays its session's episodes in turn. Return (X), Disable (H) and Stop session sit in the box,
+and the Teleop keys, pedals and foot switch work as ever. Nothing is recorded. See [live replay](LIVE_REPLAY.md).
 
 ## Policy mode
 
 **Mode: Policy** runs a trained policy that drives the arms in a session with the leaders connected. Choose it in the policy card
 and press Start. See [policy mode](POLICY_MODE.md); it drives 14 axes, takes a policy's joints by name and refuses any other set.
+
+The **Agent** input hands the arms to an AI agent through Helm's MCP endpoint, after you Enable (E): it engages, moves
+in small checked steps, looks through the cameras and records, its frames labelled `agent`. Hold, Return, Disable and
+the foot switch stay yours. Its card's switch lets the agent start live sessions and enable the motors itself, until you
+switch it off. See [an AI agent at the controls](AGENT_MCP.md).
 
 ## Tune
 
@@ -343,9 +381,16 @@ continues. If the receiver trips anyway it brakes the arm to a hold; the sweep t
 reference and disables it. After three trips while lowering the arm is left held: support it, then **H**.
 
 **Finish (X)** returns the joint under test to its reference, then disables. **Disable (H)** removes torque at once (Helm asks
-first). **Return to reference** brings an arm that rests off its reference (moved while limp) back, slowly and together along
-one straight joint-space line: the 3D view shows the arm as its drives read it; press it, compare the model with the real arm
-and confirm; Helm refuses stale readings or ones outside the swept range, and the arm is disabled at the reference.
+first).
+
+**Return to zero** (Teleop, under Start session; `helm/arm_return.py`) brings both arms back to their zero pose when
+they rest off it (moved while limp; a live start refuses an arm more than 0.1 rad from it). One button, one confirmation:
+Helm connects and reads the arms itself, returns the left arm and then the right, each slowly and together along one
+straight joint-space line, disables them, and reads both again before it says they are at zero. An arm already there does
+not move. Helm refuses stale readings or ones outside the swept range and says which joint; the line beside the button
+shows which arm is in hand and how it ended. It runs on the sweep's loop, so not beside a sweep or a session. The head
+returns to its own reference when a session ends. With the agent's grant the agent may return an arm too
+(`return_arm`: [an AI agent at the controls](AGENT_MCP.md)).
 
 **What it chooses**, per joint, with reasons on its card: the stiffest stiffness that holds quietly (torque ripple at rest at
 most 0.1 Nm), steps with at most 10 % overshoot, within half the tracking bound under load; the damping with the quickest
@@ -368,7 +413,7 @@ categories (limits, braking guards, the full profile, bindings), then **Network*
   camera service restarts. A preview drops frames on a slow link rather than closing.
 - **Network:** how Minerva is connected (wired, tether, Wi-Fi) and **Turn the access point on** (the access point `minerva`
   puts devices on Minerva's own Wi-Fi). Not while a session holds the motors.
-- **Display & touch:** *Look*, *Touchscreen layout*, *Day and night*, and the 3D telemetry options (position, torque,
+- **Display & touch:** *Touchscreen layout*, *Day and night*, and the 3D telemetry options (position, torque,
   temperature, direction arrows) with **Reset display preferences**.
 
 ## Files on the robot
@@ -378,7 +423,7 @@ categories (limits, braking guards, the full profile, bindings), then **Network*
 | `~/minerva/helm/logs/helm.log` | What Helm prints |
 | `~/minerva/helm/operator/` | Limits, servo calibration, leader ranges, head files, the arms' reference |
 | `~/minerva/helm/runs/` | Helm's sessions and evidence |
-| `~/minerva/evidence/live-<time>/` | A live session: `samples.f32`, `events.jsonl`, `live-<bus>-last.json`, `episodes/` |
+| `~/minerva/evidence/live-<time>/` | A live session: `samples.f32`, `direct-latency.jsonl` (each cycle's record), `events.jsonl`, `live-<bus>-last.json`, `episodes/`. The two record files stop at 16 GiB together, about 8.7 hours of both arms counting Idle (`recording_full` in `events.jsonl`); events go on. |
 | `~/minerva/helm/calibration/<run>/` | Camera calibration stills and solves |
 | `~/minerva/releases/`, `~/minerva/current` | Deployed releases |
 

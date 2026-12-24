@@ -7,6 +7,10 @@
 //! limits, and a stall long enough for the client's command or lease to expire still brakes the head to a hold
 //! with its torque kept (Controller::tick). Stopping cut its torque instead and dropped the head mid-session over
 //! one 15.2 ms tick (2026-11-03).
+//!
+//! Whatever ends the service (its client closing it, a signal, an error or a panic), a head it still holds is parked
+//! before the torque goes (FeetechHardware::park): the pan to where the head rested when its session began, then the
+//! tilt down, slowly. A head faulted mid-session and held straight ahead fell when it was disabled there (2026-12-14).
 use crate::{
     feetech::{sim, FeetechHardware, SerialPort},
     hardware::{Hardware, HardwareError, JointFeedback},
@@ -168,9 +172,14 @@ struct Output<'a> {
     /// Bus requests sent and replies received.
     tx_frames: u64,
     rx_frames: u64,
+    /// State reads asked again after a missed or garbled reply, and why the last one was (feetech::read_states).
+    read_retries: u64,
+    last_retried: Option<&'a str>,
     timing: &'a Timing,
     /// Per servo, its temperature readings taken and held back (feetech::TemperatureCheck).
     temperatures: &'a [crate::feetech::TemperatureCheck],
+    /// Per servo, its newest and lowest input voltage and its most load (feetech::SupplyCheck).
+    supplies: &'a [crate::feetech::SupplyCheck],
     observations: [u8; 0],
     recent: Vec<&'a [f64]>,
     recent_dropped: u64,
@@ -191,6 +200,8 @@ pub fn run(
             shutdown_signal as *const () as libc::sighandler_t,
         );
     }
+    // Before the port and buffers it maps, so those are locked too (memory_lock).
+    crate::memory_lock::lock_memory();
     match config.mode {
         HeadMode::VirtualBus => {
             let servos = config
@@ -212,6 +223,8 @@ pub fn run(
                 .map_err(|e| format!("head servo identity: {e}"))?;
             if transmit {
                 hardware.configure_reference(config.reference_positions.clone())?;
+                // An error or a panic ending the service parks the head before its torque goes, as its end does.
+                hardware.park_on_drop = true;
             }
             serve(config, hardware, run_seconds)
         }
@@ -353,8 +366,11 @@ fn serve<P: SerialPort>(
                         reference: hardware.reference_status(),
                         tx_frames: hardware.requests,
                         rx_frames: hardware.replies,
+                        read_retries: hardware.read_retries,
+                        last_retried: hardware.last_retried.as_deref(),
                         timing: &timing,
                         temperatures: hardware.temperatures(),
+                        supplies: hardware.supplies(),
                         observations: [],
                         recent,
                         recent_dropped,
@@ -395,13 +411,21 @@ fn serve<P: SerialPort>(
         }
         std::thread::sleep(scheduled.saturating_duration_since(Instant::now()));
     }
+    // Down to where it rests before its torque goes (FeetechHardware::park): never dropped from where it was held,
+    // whatever ended the service (its client closing, a signal, the end of a timed run).
+    let parked = hardware.park(
+        Duration::from_micros(config.period_us),
+        config.mode != HeadMode::VirtualBus,
+    );
     let disabled = hardware.disable().is_ok();
     println!(
         "{}",
         serde_json::json!({"timing": timing, "requests": hardware.requests, "replies": hardware.replies,
-        "disable_operation_succeeded": disabled, "mode": config.mode,
+        "parked": parked, "disable_operation_succeeded": disabled, "mode": config.mode,
         "hardware_failure": hardware.failure(), "hardware_dropped": hardware.dropped(),
-        "temperatures": hardware.temperatures()})
+        "temperatures": hardware.temperatures(), "supplies": hardware.supplies(),
+        "read_retries": hardware.read_retries, "last_retried": hardware.last_retried,
+        "memory_lock": crate::memory_lock::status()})
     );
     Ok(())
 }

@@ -3,8 +3,10 @@
 The robot asks for the latest leader pair with a fresh random challenge and the
 operator PC answers from its latest USB sample (`sample_reply`). Source age plus
 the whole round trip bounds each sample's age without comparing clocks, as in
-the loopback bridge. UDP keeps a late or lost reply to one skipped sample, never
-a wedged socket.
+the loopback bridge. UDP keeps a lost reply to one skipped sample, never a wedged
+socket. A reply too late for its own cycle is used by the next one while its
+sample is still fresh, so a link slower than one cycle's wait is followed a
+little later instead of not at all.
 
 Every datagram carries an HMAC-SHA256 tag under a per-session key handed over
 the SSH session that starts the robot's loop, so no other host can inject
@@ -30,6 +32,9 @@ from .openrb import LeaderSampleSkipped
 TAG = 32
 MAX_DATAGRAM = 4096
 HELLO_S = 1.0
+# A reply that missed its own cycle is used only with this much of the sample's permitted age left: the loop still has
+# to map it, and drops a target that would go stale within its own cycle (TeleopCore._leader_target).
+LATE_MARGIN_S = 0.015
 
 
 def seal(key, body):
@@ -196,10 +201,12 @@ class LeaderLinkServer:
 
 
 class LeaderLinkInput(LeaderSnapshotClient):
-    """Robot side: one fresh authenticated leader pair per poll, or LeaderSampleSkipped when late.
+    """Robot side: one fresh authenticated leader pair per poll, or LeaderSampleSkipped without one.
 
-    Refused, lost or late replies are timing only (the lifecycle holds after a few);
-    a wrong epoch, roster, sequence or an error from the PC faults the input.
+    A poll waits at most `timeout_s` for its own reply. Without it, the newest reply to an earlier poll is used if its
+    sample is newer than the last one used and still well inside `max_age_s`, counted from when that earlier request
+    was sent. Refused, lost or stale replies are timing only (the lifecycle holds after a few); a wrong epoch, roster,
+    sequence or an error from the PC faults the input.
     """
 
     def __init__(self, key, profile, *, bind=('0.0.0.0', 0), timeout_s=0.02, clock=time.perf_counter):
@@ -210,7 +217,8 @@ class LeaderLinkInput(LeaderSnapshotClient):
         self.socket.bind(bind)
         self.address = self.socket.getsockname()
         self.peer = None
-        self.late = 0
+        self.late = self.used_late = 0  # Polls that got nothing in time, and polls an earlier request's reply served.
+        self._asked = {}  # Nonce to when it was sent: requests whose reply may still be used.
 
     def wait_for_pc(self, timeout_s=10.0):
         """Learn the PC's address from its signed hello."""
@@ -233,16 +241,19 @@ class LeaderLinkInput(LeaderSnapshotClient):
     def _exchange(self, request):
         if self.peer is None:
             raise LeaderSampleSkipped('Waiting for the leader PC')
+        asked = self.clock()
+        self._asked = {nonce: at for nonce, at in self._asked.items() if asked - at < self.max_age_s}
+        self._asked[request['nonce']] = asked
         try:
             self.socket.send(seal(self.key, pack_msg(request)))
         except OSError as exc:
             raise LeaderSampleSkipped(f'Leader PC unreachable: {exc}') from exc
-        deadline = self.clock() + self.timeout_s
+        deadline = asked + self.timeout_s
+        newest = None  # (when it was asked for, the reply) of the newest usable reply to an earlier request.
         while True:
             remaining = deadline - self.clock()
             if remaining <= 0:
-                self.late += 1
-                raise LeaderSampleSkipped(f'No leader reply within {self.timeout_s * 1000:.0f} ms')
+                break
             self.socket.settimeout(remaining)
             try:
                 packet = self.socket.recv(MAX_DATAGRAM)
@@ -251,13 +262,41 @@ class LeaderLinkInput(LeaderSnapshotClient):
             except OSError as exc:  # For example ICMP port unreachable: the PC side stopped.
                 raise LeaderSampleSkipped(f'Leader PC unreachable: {exc}') from exc
             reply = unseal(self.key, packet)
-            if reply is None or reply.get('type') == 'hello' or reply.get('nonce') != request['nonce']:
-                continue  # A hello, a stranger, or a late reply to an earlier request.
-            if 'skipped' in reply:
-                raise LeaderSampleSkipped(f'Leader PC: {reply["skipped"]}')
+            nonce = None if reply is None or reply.get('type') == 'hello' else reply.get('nonce')
+            sent = self._asked.pop(nonce, None) if isinstance(nonce, str) else None
+            if sent is None:
+                continue  # A hello, a stranger, a second copy, or a reply to a request no longer worth answering.
             if 'error' in reply:
                 raise RuntimeError(f'Leader PC: {reply["error"]}')
-            return reply
+            if nonce == request['nonce']:
+                if 'skipped' in reply:
+                    raise LeaderSampleSkipped(f'Leader PC: {reply["skipped"]}')
+                self._asked.clear()  # Whatever was asked before this can only be older.
+                return reply
+            if 'skipped' not in reply and (newest is None or sent > newest[0]) and self._still_useful(reply, sent):
+                newest = sent, reply
+        if newest is None:
+            self.late += 1
+            raise LeaderSampleSkipped(f'No leader reply within {self.timeout_s * 1000:.0f} ms')
+        sent, reply = newest
+        self.used_late += 1
+        self._asked = {nonce: at for nonce, at in self._asked.items() if at > sent}
+        self.waited_s = asked - sent
+        return dict(reply, nonce=request['nonce'])  # Already matched, above, to the request it answers.
+
+    def _still_useful(self, reply, sent):
+        """Whether a reply to an earlier request still brings something: every leader ahead of the sample last used
+        (requests can overtake each other on the way) and fresh enough to map. A malformed one is left to `poll`."""
+        try:
+            for name, row in reply['leaders'].items():
+                if self.clock() - sent + row['age_s'] >= self.max_age_s - LATE_MARGIN_S:
+                    return False
+                previous = self.previous.get(name)
+                if previous and not 0 < (row['sequence'] - previous.sequence) & 0xFFFFFFFF < 0x80000000:
+                    return False
+        except (KeyError, TypeError, AttributeError):
+            pass
+        return True
 
     def close(self):
         self.socket.close()

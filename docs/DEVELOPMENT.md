@@ -24,6 +24,15 @@ only slows. Mark a test `serial` for that reason only, never to hide a race betw
 The workers run one BLAS thread each (numpy's and scipy's OpenBLAS otherwise reserve memory for
 every CPU thread, 1.4 GB a process on a 22-thread laptop, which ran 11 workers out of memory),
 and a worker that crashes fails the run at once, naming its test.
+The parallel phase hands its work out heaviest first: `tests/conftest.py` orders the units of
+work (a file, or one test of a file it splits) by `tests/gate_durations.json`, and xdist's own
+reorder, which sorted them by their number of tests and sent the longest one-test units out last
+while the other workers idled, is off. A unit the table does not know counts as a typical one.
+Refresh the table now and then from a passing run:
+`python scripts/gate_time_study.py --durations RUN`; an old table still orders well. The
+parallel phase also writes down which files hold the `serial` tests and how many
+(`serial-files.json` in the run folder); the serial phase collects only those files, not every
+test to deselect most of them, and the gate fails unless it ran exactly that many.
 Other suites remain available through this environment's `python -m pytest`;
 the focused gate does not claim to cover learning, full UI behavior, Linux services or hardware.
 Node checks all shipped browser modules. ARM64 release inputs are mandatory even

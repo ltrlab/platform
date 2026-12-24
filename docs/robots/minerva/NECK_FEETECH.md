@@ -48,6 +48,15 @@ zero.
   (`feetech::TemperatureCheck`) holds back a reading more than 5 °C from the last one taken until 5 readings in
   a row (50 ms) agree with it, so a real rise still reaches the limit; the servo's own overheat alarm still faults
   at once. The service's status and exit summary (`live-head.log`) count what it held back (`temperatures`).
+- **A missed reply:** a state read with a reply missing or garbled is sent again at once, in the same tick
+  (`FeetechHardware::read_states`); the servos hold their last goal meanwhile, and the longer tick is counted, never a
+  stop. A second miss in a row faults the head's receiver, which cuts both servos' torque at once, as one miss did
+  before: on 2026-12-20 the tilt missed one reply while Return lifted the head to its reference, and the head fell from
+  about 14° below level onto its rest at 56° (its receiver's speed check tripped at 2.1 rad/s on the way); the pan
+  missed one on 2026-11-03 and on 2026-11-08. The status and exit summary (`live-head.log`) count the reads asked again
+  and why the last one was (`read_retries`, `last_retried`); a fault says how many of the read's bytes arrived (none of
+  a servo's own: it was silent; some: a garbled reply); and `supplies` gives each servo's newest and lowest input
+  voltage and its most load, so a sag or a brown-out shows.
 - **Sources:**
   - LeRobot v0.4.0 [`tables.py`](https://github.com/huggingface/lerobot/blob/v0.4.0/src/lerobot/motors/feetech/tables.py)
     and [`feetech.py`](https://github.com/huggingface/lerobot/blob/v0.4.0/src/lerobot/motors/feetech/feetech.py)
@@ -129,8 +138,15 @@ position and an engage phase. A live head session or jog starts where it rests:
 - Just before the head's receiver starts, Helm reads the servos limp (`neck.head.read_rest`). The receiver's start
   check then takes that pose (`service_config(start=...)`, tolerance 0.05 rad, the head still) in place of the
   reference. A reading more than 0.1 rad outside the saved limits starts nothing.
+- Where it rests can lie past its saved range, on what it droops against: Minerva's tilt rests at 2.1384 rad, past the
+  2.1552 its saved range gave the receiver (2026-12-13), and the receiver trips on a joint outside its range even
+  disabled, so no session started. In teleop the receiver's range on that side now reaches 0.02 rad past the rest
+  (`neck.head.include_rest`, on the live and the virtual head); the head's targets still keep to its usable range,
+  so Enable lifts it to the edge of that range, Engage raises it on, and Return ends at that edge before the torque
+  goes: nothing is commanded into what it rests on. A virtual head given a `rest_pose` past its range rehearses this.
 - Engage raises it: the jog's first move takes each joint from where it rests to its reference at 0.15 rad/s; in
-  teleop, Enable holds it where it rests and Engage (T) steps it toward the headset at the alignment speed.
+  teleop, Enable holds it where it rests (at the edge of its usable range, if it rests past it) and Engage (T) steps
+  it toward the headset at the alignment speed.
 - Return (X), the end of a jog, a stopped jog and a session's close take it back to its reference first, then down
   to where it rested (inside its usable range and clear of the shoulder), then disable it: it is never dropped from
   straight ahead. Each stage is a straight move toward or away from straight ahead, so neither crosses the shoulder
@@ -162,6 +178,17 @@ arms' speed caps, alignment and braking near the ends apply. It cycles every 40 
   reader thread do the pipe's work). The child moves itself, and so its service, to the background CPUs before it
   builds the head, and cycles it there on its own 40 ms grid (`HeadLoop`). A fault there, or the child dying,
   holds the arms as an inline head's fault does. A virtual head answers at once and cycles on the arms' ticks.
+- **A fresh offer for each command:** a command's lifetime (100 ms, `command_ms`) counts from the receiver's offer it
+  carries. Each head cycle takes a fresh offer just before its command (`DirectLifecycleSession(fresh_offers=True)`):
+  two exchanges a cycle, each a tick of the service. With the offer in the reply before, a period had already gone
+  from the lifetime when the command was sent, and a cycle could start only about 20 ms late, less the service's tick
+  jitter: on 2026-11-08 a hold about 8 ms late faulted ("command_expired · wrong_owner") with the service's ticks up
+  to 13.46 ms late. Against a model of the service's ticks (`tests/contract/test_head_margin.py`), a hold now keeps
+  its command 44 ms late and following 34 ms (its target's 100 ms age bounds the command from when it was sampled,
+  before the offer); the lifetime itself is unchanged.
+- **Its timings:** each cycle records how late it started against its slot, how long its offer and its command
+  waited for the service, its exchanges, the receiver's time, and the head thread's CPU time and preemptions (Linux).
+  A fault record (`fault-<UTC>.json`) keeps the last 250 (10 s).
 - **Why a process, not a thread:** on a thread the head shared the arms' interpreter.
   - First, the head's thread ran on the control CPUs beside the arms' loop and receiver. The arms' worst cycles got
     slower: exchanges up to 10.6 ms (2-3 ms alone), and a command came within 2 ms of expiring.
@@ -183,7 +210,11 @@ arms' speed caps, alignment and braking near the ends apply. It cycles every 40 
 
   Without a headset, the head holds at its zero.
 - **Faults hold both:**
-  - a head fault makes the arms disengage, with a notice;
+  - a head fault makes the arms disengage, with a notice. With the arms holding, **Restart head** on the Head card
+    (`POST /api/helm/teleop/head/restart`, in control) re-arms a head its receiver stopped and still holds, where it
+    holds it, as the arms are re-armed after a trip: the head holds (HOLD) and Engage (T) follows with it. A receiver
+    that faulted or cut the head's torque refuses, and the head stays faulted, saying why. It is never offered while
+    the arms follow, return or have faulted themselves;
   - an arms fault sends a powered head back as Return (X) does, to its reference, then down to where it rested,
     and disables it there; the session closes only once it has. H disables it at once.
 - **Start-up:** a head that fails to start shows as a head fault, and the arms run on.
@@ -213,7 +244,20 @@ arms' speed caps, alignment and braking near the ends apply. It cycles every 40 
 - **The Head card,** under the gripper card, says:
   - what the head does: its state, whether it follows the headset, holds or sits at its zero, or its fault;
   - whether a headset tracks: its name, rate, yaw and pitch;
-  - without a headset, the address of the headset page.
+  - without a headset, the address of the headset page, or that the sliders aim the head.
+- **Posed from Helm** (2026-12-16; `HeadTeleop.aim`, `POST /api/helm/teleop/head/look`): the card's sliders aim the head for
+  when no headset steers it, in place of its zero.
+  - While the arms hold, an aim engages the head alone (`posing`). The operator's hands are off the leaders then, and arms that
+    followed would follow the leaders as they sank. A headset does not steer it until the arms go on; their next action (T, X, H)
+    takes the head with them.
+  - It goes at its alignment speed (0.3 rad/s), whatever the arms do, inside its usable range and clear of the shoulder.
+  - A limp head is never raised by an aim: it goes there at the next Engage. An aim is refused while an episode records and while
+    the head has a fault.
+  - Helm keeps the last aim (`<runs>/<asset>-teleop/head-aim.json`, the neck's CAD angles) and gives it to every later session
+    but a simulated one, which starts at its own table.
+  - Look at the table takes the head profile's `table_look`: the angles that look at the measured workcell's table
+    (`simulation.workcell.head_camera_target`). Robot releases leave the workcell file out, so the angles are written in
+    the profile, and a test compares them with it. Its table and camera poses are partly placeholders: a start, not an aim.
 - **Inside the headset** (`static/xr_scene.js`, three.js, passthrough where the headset has it. The status line, the
   status panel and the bar described below have given way to a ring of controls on A or X, and the wrist pictures sit
   on the model's wrists: [HEADSET_3D_PLAN.md](../../architecture/HEADSET_3D_PLAN.md), "The ring of controls"):
@@ -361,6 +405,22 @@ end; there the tools need the release.
 - Shutdown (X) brings each joint to its zero (the reference pose: straight ahead, level) at the shutdown speed, then
   disables once it settles. The assembled head does not rest at its zero without torque (it droops), so Shutdown ends
   where the head rested when the session began (see "Where the head rests").
+
+**A held head is never disabled where it is held.** Every way a session ends lowers it first:
+
+1. **The session's end and Return (X):** the head goes back to its reference, then down to where it rested, and is
+   disabled there.
+2. **A faulted head:** when its process closes (`helm.head_teleop.land`), the head is re-armed where its receiver
+   holds it, asked again for up to 5 s while the receiver brakes or a re-arm comes late, and lowered as in 1.
+   `HeadTeleop.close` sends its own disable only when the head reads at its rest.
+3. **The service itself:** whatever ends it (its client closing it, a signal, an error or a panic), `head_controller`
+   parks a head it still holds before the torque goes (`FeetechHardware::park`): the pan to its rest, then the tilt
+   down, at 0.5 rad/s, at most 4 s each. Its receiver is given 15 s to end before it is killed. A killed service
+   leaves the servos holding their last goal, since they keep no watchdog.
+
+On 2026-12-14 a head that faulted mid-session (a late cycle) was disabled straight ahead when its session closed, and
+fell onto its rest. Disable (H) still cuts the torque at once, and so does losing the head's 12 V or a servo's own
+fault: nothing lowers it then.
 
 ## What is proven and what is not
 

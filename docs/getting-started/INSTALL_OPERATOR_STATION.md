@@ -49,8 +49,7 @@ python -m robot_platform.ops.helm_robot bridge
 ```
 
 This writes `build/gello-bridge/gello-bridge-<commit>.zip`. Copy it to the station and unpack
-`scripts/install_gello_bridge.ps1` from it (or use the same commit's checkout). Then, as the operator and **not** as
-administrator:
+`scripts/install_gello_bridge.ps1` from it (or use the same commit's checkout). Then, as the operator:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File install_gello_bridge.ps1 -Package gello-bridge-<commit>.zip
@@ -64,11 +63,33 @@ The installer:
 3. makes the bridge's SSH key once, `%LOCALAPPDATA%\Minerva\keys\gello_bridge_ed25519`, readable only by you;
 4. writes `Run-GelloBridge.ps1`, which restarts the bridge five seconds after it exits;
 5. registers the task `Minerva-GELLO-Bridge`: no window, from startup, run as you (S4U), and started again within a
-   minute if it is not running. A reinstall ends any older bridge and moves the task to the new package. The log is
-   `%LOCALAPPDATA%\Minerva\logs\gello-bridge.log`.
+   minute if it is not running. A reinstall ends any older bridge and moves the task to the new package, but not
+   while a session uses the leaders. Only an administrator may do this step, so Windows asks for permission once;
+   refused, the bridge stays as it was. The log is `%LOCALAPPDATA%\Minerva\logs\gello-bridge.log`;
+6. puts the bridge's icon in the notification area, now and from each logon, and **GELLO bridge** in the Start menu.
+
+### The icon
+
+The bridge starts with the PC, before anyone logs in, and Windows shows no icon for such a program. The icon is a
+program of its own (`teleop.gello_tray`) that reads what the bridge reports in `%LOCALAPPDATA%\Minerva\run`. Windows may
+put a new icon behind the taskbar's arrow: drag it out to keep it in sight.
+
+| Icon | The bridge |
+| --- | --- |
+| Green bridge | Connected to Minerva; no session uses the leaders |
+| Blue bridge | A teleop session is driving with the leaders |
+| Amber, broken bridge | Looking for Minerva, connected over Wi-Fi, or the leaders could not be opened: the menu says which |
+| Gray bars | Paused |
+| Red cross | Not running |
+
+Click it for the menu: what the bridge is doing, **Open Helm**, **Reconnect now** (Minerva moved, or just started),
+**Pause** and **Resume** (to let another program use the leaders), and the log. The bridge refuses to reconnect or pause
+while a session uses the leaders. A pause ends when the bridge or the PC starts again. Closing the icon leaves the
+bridge running; the Start menu brings it back, and Settings > Apps > Startup stops it from starting at logon.
+Cable or Wi-Fi is Helm's to say: an older Helm on Minerva does not, and the icon then says only that it is connected.
 
 `-Robot auto` is the default: the bridge tries `10.42.0.1` (the tether or the access point), then the addresses Helm
-last reported, then `aizee-rover.local`, then the profile's address, and the first that answers and proves to be the
+last reported, then `minerva.local`, then the profile's address, and the first that answers and proves to be the
 robot wins ([MINERVA_NETWORK.md](../architecture/MINERVA_NETWORK.md#the-gello-bridge)). `-Robot <address>` fixes one.
 
 The installer prints the bridge's public key. The key does nothing yet: authorize it on the Jetson, for Helm's relay

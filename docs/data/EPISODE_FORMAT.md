@@ -53,8 +53,8 @@ motor's sign, scale and offset onto its URDF joint. `head_pan` drives `neck_z` a
 | `observations/images/<role>` | `[T, H, W, 3]` uint8 | RGB per camera role, as stored (the live profile reduces 640×480 to 320×240). |
 | `actions` | `[T, 16]` float32 | The next frame's `qcmd`; the last row repeats its own. |
 | `action_valid` | `[T]` bool | False on the last row and before any change of authority. |
-| `authority` | `[T]` string | `human`, `policy`, `correction` or `scripted_fixture`. |
-| `task_state` | `[T]` string | JSON per frame: camera, receiver and head provenance, task events. |
+| `authority` | `[T]` string | `human`, `policy`, `correction`, `agent` (an AI agent drove it through Helm's MCP endpoint, `helm.agent`) or `scripted_fixture`. |
+| `task_state` | `[T]` string | JSON per frame: camera, receiver and head provenance, task events. Live frames also carry `capture_admission_at` and `admission_retries` (tries of that frame whose sample expired while its images were prepared). |
 | `timestamps/telem` | `[T]` float64 | The paired receiver sample's source time, s. Strictly increasing. |
 | `timestamps/head` | `[T]` float64 | The head sample's time, in the same clock. Never later than `timestamps/telem`. |
 | `timestamps/head_valid` | `[T]` bool | True where the frame has a head sample. |
@@ -71,7 +71,10 @@ motor's sign, scale and offset onto its URDF joint. `head_pan` drives `neck_z` a
 - **Simulation.** Generated episodes carry the arms' effort from the simulated receiver (masks true for columns 0-13).
   The head has no effort, velocity or pose sample: those are NaN with their masks false, and the neck's `qpos`/`qcmd`
   columns are 0 (`metadata.head` says so). Because the head columns are masked, the exporter leaves out all three
-  format 9 extras for a dataset made of them.
+  format 9 extras for a dataset made of them. Helm `--sim` episodes with the simulated neck
+  ([MINERVA_TASK_SCENE.md](../simulation/MINERVA_TASK_SCENE.md)) record the virtual head instead: its raw servo
+  positions as `qpos` and `qcmd`, and a head sample (time, `neck_angles`, `head_camera_pose`) on every frame whose
+  reading is not newer than the arms'. Its effort and velocity stay NaN and masked.
 
 ### The head sample
 
@@ -101,7 +104,7 @@ mount. The arms are not moved by this; recording the head adds no work to the ar
 | `camera_roles` | JSON list of the recorded cameras. |
 | `data_source` | `real` or `simulation`. |
 | `metadata_json` | Capture profile, joint map, calibration and camera provenance. |
-| `language_instruction` | The task text, or empty. |
+| `language_instruction` | The task, in the words the operator typed in Helm's **Task** box when the episode started; the generator's or the simulated scene's task in simulation; empty when none was named. |
 | `collected_at` | ISO 8601 UTC. |
 | `complete`, `frame_count` | Set when the episode is finished. A `.partial.hdf5` was never finished. |
 | `capture_eligible` | Capture's own checks passed. A scripted fixture never is. |
@@ -122,7 +125,8 @@ mount. The arms are not moved by this; recording the head adds no work to the ar
 
 ## First live check of format 9
 
-Format 9 has passed offline tests only. Before relying on it, record once on the robot and check the following.
+The 18 episodes recorded on 2026-12-20 pass step 5's checks of the file, apart from how plausible the neck's effort is,
+which nobody has looked at. Steps 6 and 7 are not on record. The whole check:
 
 1. Start a session with both arms and the head live. The head's teleop publishes the pose feed that capture needs.
 2. In Helm's task panel, wait for the three cameras and the head to be fresh. The phase reads "ready for recording".

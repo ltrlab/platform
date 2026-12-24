@@ -1,11 +1,16 @@
 """Episode reader for Helm's Replay. Source is delivered over pinned SSH, not installed.
 
 Run as `python3 -u -c <this source> [--root DIR]` on the robot (Helm's EpisodeLibrary sends it, as it sends
-the camera relay), or locally with --root for episodes on this computer. Depends only on h5py, numpy, Pillow
-and msgpack. It never writes an episode file and never opens a file outside its root. Its one write is a review:
-a line appended to the session's reviews.jsonl (Keep or Discard for training; the latest line per episode wins).
-It also lists the exported policies in the `policies` directory beside its root (~/minerva/policies on the robot),
-reading only their minerva_policy.json. It serves framed requests on stdin:
+the camera relay), or locally with one --root or more for episodes on this computer. Depends only on h5py, numpy,
+Pillow and msgpack. It never writes an episode file and never opens a file outside its roots. Its one write is a
+review: a line appended to the session's reviews.jsonl (Keep or Discard for training; the latest line per episode
+wins). It also lists the exported policies in the `policies` directory beside its first root (~/minerva/policies on
+the robot), reading only their minerva_policy.json.
+
+A session is a folder holding an `episodes` folder: below a root (the robot's live-<UTC>, Helm's simulation's
+sim-<UTC>), or a root itself (a generated run's folder, `python -m robot_platform.evaluation generate --out`). Its
+name is the episode's first part, so two sessions of one name in different roots are refused. It serves framed
+requests on stdin:
 
     request  {'id': n, 'op': 'list'}
              {'id': n, 'op': 'summary' | 'series', 'episode': '<session>/<name>'}
@@ -33,7 +38,8 @@ VERSION = 1
 MAX_REQUEST = 64 * 1024
 IDLE_EXIT_S = 600.0
 OPEN_FILES = 2
-SESSION_RE = re.compile(r'^live-\d{8}T\d{6}Z$')
+# A session folder's name: the robot's live-<UTC>, the simulation's sim-<UTC>, or a generated run's folder.
+SESSION_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
 NAME_RE = re.compile(r'^task_episode_[0-9a-f]{32}(\.partial)?$')
 REVIEWS = 'reviews.jsonl'
 POLICY_META = 'minerva_policy.json'  # Beside an exported policy's policy.pt (data/lerobot_policy.py).
@@ -43,15 +49,57 @@ MAX_NOTE = 300
 PARTITION = '/etc/minerva/cpu-partition.json'
 
 
-def resolve_episode(root, episode):
-    """The file of `episode` ('<session>/<name>') below `root`; a ValueError for anything else."""
+def _roots(roots):
+    """`roots` (one folder or several) as resolved paths, each once, in order."""
+    roots = [roots] if isinstance(roots, (str, os.PathLike)) else list(roots)
+    return list(dict.fromkeys(Path(root).expanduser().resolve() for root in roots))
+
+
+def sessions(roots):
+    """{session name: its folder} for the sessions in `roots`: a root holding an `episodes` folder is one session (a
+    generated run's folder; its subfolders are not looked at), else each subfolder holding one is. A ValueError where
+    two folders have one name: an episode's name would not say which it is."""
+    found = {}
+    for root in _roots(roots):
+        if (root / 'episodes').is_dir():
+            folders = [root]
+        elif root.is_dir():
+            folders = sorted(folder for folder in root.iterdir() if (folder / 'episodes').is_dir())
+        else:
+            folders = []
+        for folder in folders:
+            if not SESSION_RE.match(folder.name):
+                continue
+            if found.setdefault(folder.name, folder) != folder:
+                raise ValueError(
+                    f'Two episode folders are named {folder.name}: {found[folder.name]} and {folder}; rename one'
+                )
+    return found
+
+
+def _session(roots, session):
+    """The folder of the session named `session` (a SESSION_RE name) in `roots`, or None: only the folders that could
+    be it are looked at, so a request costs no listing."""
+    found = []
+    for root in _roots(roots):
+        folder = root if (root / 'episodes').is_dir() else root / session
+        if folder.name == session and (folder / 'episodes').is_dir() and folder not in found:
+            found.append(folder)
+    if len(found) > 1:
+        raise ValueError(f'Two episode folders are named {session}: {found[0]} and {found[1]}; rename one')
+    return found[0] if found else None
+
+
+def resolve_episode(roots, episode):
+    """The file of `episode` ('<session>/<name>') in `roots` (sessions); a ValueError for anything else."""
     if not isinstance(episode, str) or episode.count('/') != 1:
         raise ValueError('An episode is named <session>/<name>')
     session, name = episode.split('/')
     if not SESSION_RE.match(session) or not NAME_RE.match(name):
         raise ValueError(f'Not an episode name: {episode!r}')
-    path = (root / session / 'episodes' / (name + '.hdf5')).resolve()
-    if root not in path.parents or not path.is_file():
+    folder = _session(roots, session)
+    path = None if folder is None else (folder / 'episodes' / (name + '.hdf5')).resolve()
+    if path is None or folder not in path.parents or not path.is_file():
         raise ValueError(f'No such episode: {episode}')
     return path
 
@@ -71,10 +119,12 @@ def _roles(attrs):
 
 
 class Episodes:
-    """The episodes below one root, with a few files kept open and per-file facts cached by size and mtime."""
+    """The episodes in one root or several (sessions), with a few files kept open and per-file facts cached by size
+    and mtime. `root` is the first: the policies are beside it."""
 
-    def __init__(self, root):
-        self.root = Path(root).expanduser().resolve()
+    def __init__(self, roots):
+        self.roots = _roots(roots)
+        self.root = self.roots[0]
         self._open = OrderedDict()
         self._facts = {}
         self._reviews = {}  # A session's reviews by file size and mtime.
@@ -110,7 +160,7 @@ class Episodes:
         reviews.jsonl, flushed to disk. The episode file is never touched."""
         from datetime import datetime, timezone
 
-        path = resolve_episode(self.root, episode)
+        path = resolve_episode(self.roots, episode)
         if verdict not in (*VERDICTS, None):
             raise ValueError('A review is keep, discard, or none to clear it')
         if not isinstance(note, str) or len(note) > MAX_NOTE:
@@ -137,7 +187,7 @@ class Episodes:
     def file(self, episode):
         import h5py
 
-        path = resolve_episode(self.root, episode)
+        path = resolve_episode(self.roots, episode)
         stat = path.stat()
         key = (stat.st_size, stat.st_mtime_ns)
         held = self._open.pop(path, None)
@@ -157,11 +207,7 @@ class Episodes:
 
     def list(self):
         episodes = []
-        if not self.root.is_dir():
-            return episodes
-        for session in self.root.iterdir():
-            if not SESSION_RE.match(session.name) or not (session / 'episodes').is_dir():
-                continue
+        for session in sessions(self.roots).values():
             reviews = self.reviews(session)
             for path in (session / 'episodes').glob('task_episode_*.hdf5'):
                 name = path.name[: -len('.hdf5')]
@@ -199,16 +245,32 @@ class Episodes:
                     frames = int(telem.shape[0])
                     if frames > 1:
                         duration = float(telem[frames - 1] - telem[0])
+                try:
+                    metadata = json.loads(_text(attrs.get('metadata_json', '{}')))
+                except (TypeError, ValueError):
+                    metadata = {}
                 return dict(
                     complete=bool(_text(attrs.get('complete', False))),
                     frames=frames,
                     duration=duration,
                     collected_at=_text(attrs.get('collected_at')),
                     roles=_roles(attrs),
+                    # Where it came from: the robot ('real'), or a simulation, by Helm ('human') or generated.
+                    data_source=_text(attrs.get('data_source')),
+                    collection_mode=metadata.get('collection_mode') if isinstance(metadata, dict) else None,
                     error=None,
                 )
         except Exception as exc:  # noqa: BLE001 - a damaged or locked file is listed, with the reason.
-            return dict(complete=False, frames=0, duration=None, collected_at=None, roles=[], error=str(exc)[:200])
+            return dict(
+                complete=False,
+                frames=0,
+                duration=None,
+                collected_at=None,
+                roles=[],
+                data_source=None,
+                collection_mode=None,
+                error=str(exc)[:200],
+            )
 
     def summary(self, episode):
         f = self.file(episode)
@@ -316,10 +378,10 @@ def _read_exactly(stream, size):
     return data
 
 
-def serve(root, stdin, stdout, *, idle_exit_s=IDLE_EXIT_S):
+def serve(roots, stdin, stdout, *, idle_exit_s=IDLE_EXIT_S):
     import msgpack
 
-    episodes = Episodes(root)
+    episodes = Episodes(roots)
     last = [time.monotonic()]
     done = threading.Event()
 
@@ -369,9 +431,46 @@ def serve(root, stdin, stdout, *, idle_exit_s=IDLE_EXIT_S):
         episodes.close()
 
 
+REMOTE_POLICY_KIND = 'minerva_remote_policy'
+
+
+def _check_remote_meta(meta):
+    """Self-contained check of a remote LAN policy's minerva_policy.json (no package imports: sent over SSH)."""
+    import math
+    from urllib.parse import urlparse
+
+    if meta.get('schema') != 1:
+        raise ValueError('Not a schema 1 remote policy')
+    endpoint = str(meta.get('endpoint') or '').strip()
+    parsed = urlparse(endpoint)
+    if (
+        parsed.scheme != 'tcp'
+        or not parsed.hostname
+        or parsed.port is None
+        or not (1 <= parsed.port <= 65535)
+        or parsed.path
+        or parsed.query
+        or parsed.username
+    ):
+        raise ValueError('Invalid remote policy endpoint; expected tcp://<host>:<port>')
+    policy_type = meta.get('policy_type')
+    if not isinstance(policy_type, str) or not policy_type.strip():
+        raise ValueError('A remote policy names its policy_type')
+    joints, roles = meta.get('joints'), meta.get('camera_roles')
+    fps = meta.get('fps')
+    if not isinstance(joints, list) or not joints or len(set(joints)) != len(joints):
+        raise ValueError('A remote policy names each joint once')
+    if not isinstance(roles, list) or len(set(roles)) != len(roles):
+        raise ValueError('A remote policy names its cameras once each')
+    if type(fps) not in (int, float) or not math.isfinite(fps) or fps <= 0:
+        raise ValueError('A remote policy says its chunk rate (fps)')
+    task = ' '.join(str(meta.get('task') or '').split())
+    return endpoint, policy_type.strip(), float(fps), task or None
+
+
 def list_policies(directory):
-    """The exported policies in `directory` (one per subdirectory with a minerva_policy.json), newest first: what
-    Helm offers for policy mode. A description that cannot be read is listed with its error."""
+    """The exported or remote policies in `directory` (one per subdirectory with a minerva_policy.json), newest first:
+    what Helm offers for policy mode. A description that cannot be read is listed with its error."""
     directory = Path(directory)
     if not directory.is_dir():
         return []
@@ -385,16 +484,34 @@ def list_policies(directory):
             if meta_path.stat().st_size > MAX_POLICY_META:
                 raise ValueError('its description is too large')
             meta = json.loads(meta_path.read_text(encoding='utf-8'))
-            model = path / 'policy.pt'
-            row.update(
-                {
-                    key: meta.get(key)
-                    for key in ('policy_type', 'fps', 'camera_roles', 'chunk_size', 'checkpoint_sha256')
-                },
-                joints=len(meta.get('joints') or []),
-                size_mb=round(model.stat().st_size / 1e6, 1) if model.is_file() else None,
-                error=None if model.is_file() else 'policy.pt is missing',
-            )
+            if meta.get('kind') == REMOTE_POLICY_KIND:
+                endpoint, policy_type, fps, task = _check_remote_meta(meta)
+                row.update(
+                    kind=REMOTE_POLICY_KIND,
+                    spec=f'remote:{path}',
+                    policy_type=policy_type,
+                    fps=fps,
+                    camera_roles=meta.get('camera_roles'),
+                    chunk_size=meta.get('chunk_size'),
+                    checkpoint_sha256=meta.get('checkpoint_sha256'),
+                    endpoint=endpoint,
+                    task=task,
+                    joints=len(meta.get('joints') or []),
+                    size_mb=None,
+                    error=None,
+                )
+            else:
+                model = path / 'policy.pt'
+                row.update(
+                    {
+                        key: meta.get(key)
+                        for key in ('policy_type', 'fps', 'camera_roles', 'chunk_size', 'checkpoint_sha256')
+                    },
+                    task=meta.get('task') or None,
+                    joints=len(meta.get('joints') or []),
+                    size_mb=round(model.stat().st_size / 1e6, 1) if model.is_file() else None,
+                    error=None if model.is_file() else 'policy.pt is missing',
+                )
         except (OSError, ValueError) as exc:
             row['error'] = str(exc)[:200] or type(exc).__name__
         rows.append(row)
@@ -402,12 +519,10 @@ def list_policies(directory):
 
 
 def main(argv):
-    root = Path.home() / 'minerva' / 'evidence'
-    if '--root' in argv:
-        root = Path(argv[argv.index('--root') + 1])
+    roots = [Path(argv[k + 1]) for k, arg in enumerate(argv[:-1]) if arg == '--root']
     if '--no-background' not in argv:
         background()
-    serve(root, sys.stdin.buffer, sys.stdout.buffer)
+    serve(roots or Path.home() / 'minerva' / 'evidence', sys.stdin.buffer, sys.stdout.buffer)
 
 
 if __name__ == '__main__':

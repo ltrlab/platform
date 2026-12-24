@@ -24,6 +24,7 @@ import math
 from pathlib import Path
 
 KIND = 'minerva_torchscript_policy'
+REPLAN_LIMIT_S = 1.0  # Helm follows no chunk older than this (teleop.policy_source, max_age_s).
 EXPORT_TOLERANCE_RAD = 1e-3  # GPU kernels of the traced graph differ from LeRobot's by ~1e-4 rad.
 
 
@@ -48,7 +49,27 @@ def validate_meta(meta):
         raise ValueError('An exported policy takes RGB images of one size (3, H, W)')
     if type(fps) not in (int, float) or not math.isfinite(fps) or fps <= 0:
         raise ValueError('An exported policy says its chunk rate (fps)')
+    start = meta.get('start_pose')
+    if start is not None and (
+        not isinstance(start, list)
+        or len(start) != len(joints)
+        or not all(type(v) in (int, float) and math.isfinite(v) for v in start)
+    ):
+        raise ValueError("An exported policy's start pose is a position for each of its joints")
+    replan = meta.get('replan_s')
+    if replan is not None and (type(replan) not in (int, float) or not 0 < replan < REPLAN_LIMIT_S):
+        raise ValueError(f'An exported policy is followed for less than {REPLAN_LIMIT_S:g} s before it is asked again')
     return meta
+
+
+def typical_start(starts):
+    """The demonstration start pose nearest all the others (`starts`: one row of joint positions each): a pose one
+    really began at. Their mean can be one none did: a wrist turned either way round, half a turn from both."""
+    import numpy as np
+
+    starts = np.asarray(starts, dtype=float)
+    distances = np.abs(starts[:, None] - starts[None]).sum(axis=2).sum(axis=1)
+    return [float(v) for v in starts[int(distances.argmin())]]
 
 
 def torchscript_runner(path, device=None):
@@ -84,6 +105,10 @@ class ExportedPolicy:
         self.joints, self.camera_roles = tuple(self.meta['joints']), tuple(self.meta['camera_roles'])
         self.action_dt = 1.0 / float(self.meta['fps'])
         self.image_shape = tuple(self.meta['image_shape_chw'][1:]) + (3,)
+        # How long each chunk is followed before the next is asked for: Helm takes it in seconds, the harness in rows.
+        self.replan_s = self.meta.get('replan_s')
+        if self.replan_s is not None:
+            self.execute_steps = max(1, round(self.replan_s / self.action_dt))
         self.name = f'lerobot:{self.meta.get("policy_type", "policy")}:{self.path.name}'
         self._run = runner(self.path / 'policy.pt', device)
         # reset matches the receiver's joints to these by name: positions into the policy's order, the chunk back out.
@@ -114,6 +139,17 @@ class ExportedPolicy:
             )
         self._to_policy = [names.index(joint) for joint in self.joints]
         self._to_receiver = [self.joints.index(name) for name in names]
+
+    def start_pose(self, context):
+        """Where an evaluation's trial starts this policy (evaluation.runner): where its demonstrations began
+        (`start_pose`, train_policy.py's `package`), within the receiver's limits and after `reset`. None, the
+        receiver's own start, for a policy whose description gives none."""
+        import numpy as np
+
+        pose = self.meta.get('start_pose')
+        if pose is None:
+            return None
+        return np.clip(np.asarray(pose, dtype=float)[self._to_receiver], context.lower, context.upper)
 
     def __call__(self, observation):
         import numpy as np
@@ -153,6 +189,7 @@ class ExportedPolicy:
                     'camera_roles',
                     'image_shape_chw',
                     'chunk_size',
+                    'replan_s',
                     'checkpoint_sha256',
                     'traced_max_abs_error',
                 )

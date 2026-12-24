@@ -91,6 +91,23 @@ def test_the_keys_drive_the_head_alone_and_it_follows_the_headset(rig):
     assert core.fault is None
 
 
+def test_the_head_alone_is_posed_from_helm_without_a_headset(rig):
+    core, clock = rig
+    run(core, clock, 0.2, 'I')
+    run(core, clock, 0.2, 'E')
+    assert core.head_look({'pan': 0.15, 'tilt': -0.4}) == pytest.approx({'pan': 0.15, 'tilt': -0.4})
+    run(core, clock, 3.0)
+    joints = lambda: core.view()['head']['joints']  # noqa: E731
+    assert joints() == pytest.approx({'neck_z': 0.15, 'neck_y': -0.4}, abs=0.01)
+    run(core, clock, 0.2, 'T')  # T holds it there.
+    assert core.head.state == 'HOLD' and not core.head.posing
+    assert joints() == pytest.approx({'neck_z': 0.15, 'neck_y': -0.4}, abs=0.01)
+    core.fault = 'test'
+    with pytest.raises(ValueError, match='The head faulted'):
+        core.head_look({'pan': 0.0})
+    core.fault = None
+
+
 def test_a_key_not_available_is_said_never_sent(rig):
     core, clock = rig
     run(core, clock, 0.1, 'E')  # Enable before Idle: the lifecycle would refuse it, and that faults the head.

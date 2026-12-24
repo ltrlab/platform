@@ -3,6 +3,7 @@ guarded lifecycle in place of the leaders. Engage aligns to the first frame, the
 commands, the end holds, and Engage again replays from the start."""
 
 import math
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -39,11 +40,11 @@ class Clock:
         return self.now
 
 
-def write_episode(root, names, home, *, seconds=1.5, hz=15.0):
+def write_episode(root, names, home, *, seconds=1.5, hz=15.0, session=SESSION):
     """Each moving joint sways out from its reference and back over the episode; the others, and the neck, hold."""
     roster = (*names, 'head_pan', 'head_tilt')  # An episode records the whole robot; a replay drives the arms by name.
     writer = TaskEpisodeWriter(
-        root / SESSION / 'episodes', roster, {'data_source': 'real', 'camera_roles': ['head']}, hz=hz, max_pending=64
+        root / session / 'episodes', roster, {'data_source': 'real', 'camera_roles': ['head']}, hz=hz, max_pending=64
     )
     for i in range(int(seconds * hz) + 1):
         t = i / hz
@@ -59,7 +60,7 @@ def write_episode(root, names, home, *, seconds=1.5, hz=15.0):
             authority='human',
         )
     path = Path(writer.finish())
-    return f'{SESSION}/{path.name[: -len(".hdf5")]}'
+    return f'{session}/{path.name[: -len(".hdf5")]}'
 
 
 # The guarded profile, and the direct profile with Motor tuning that Minerva's terminal runs (its lifecycle takes
@@ -174,3 +175,197 @@ def test_engage_after_the_end_replays_from_the_start_and_a_replay_is_never_recor
     finally:
         core.task_capture = None
     run(core, clock, 'X', until=lambda c: state(c) == 'DISABLED')  # Return lowers the arms as in teleop.
+
+
+def test_a_replay_reads_its_episode_from_whichever_of_helms_folders_holds_it(replay, tmp_path):
+    """helm --sim gives the loop several folders (the simulation's own recordings, then --episodes): the episode is
+    read from the one holding it, here a generated run's own folder."""
+    episode = write_episode(tmp_path, replay.names, replay.home, seconds=1.0, session='bench-3')
+    before = replay.core.source_spec
+    try:
+        replay.core.source_spec = dict(before, root=[str(tmp_path / 'sim'), str(tmp_path / 'bench-3')], episode=episode)
+        source = replay.core._open_source(replay.names)
+        assert source.duration == pytest.approx(1.0) and len(source.times) == 16
+    finally:
+        replay.core.source_spec = before
+
+
+# Replay's controls (helm.static.replay; TeleopCore.replay_control), on the direct profile Minerva runs: one press plays,
+# the clock pauses and changes speed as it plays, a seek and another episode reach the arms at the alignment speed, and
+# a loop plays on. Every move still goes through the lifecycle and the receiver.
+
+
+@pytest.fixture
+def transport(tmp_path):
+    helm = HelmSession(
+        DEVICES / 'minerva-joint-calibration.json',
+        runs=tmp_path / 'runs',
+        limits=DEVICES / 'minerva-production-01-joint-limits.json',
+        seed=SEED,
+    )
+    session = TeleopSession(
+        helm,
+        DEVICES / PROFILES[1],
+        runs=tmp_path / 'runs',
+        leaders=SimpleNamespace(saved=None, missing=lambda routes: []),
+    )
+    session.manual.accept(
+        [
+            dict(row, follow=True, travel_rad=None, speed=template['bounds']['speed'][1])
+            for row, template in zip(session.manual.active, session.manual.rows)
+        ]
+    )
+    probe = write_episode(tmp_path, NAMES, {name: 0.0 for name in NAMES})
+    clock = Clock()
+    spec = {'kind': 'episode', 'episode': probe, 'speed': 1.0, 'play': True, 'root': str(tmp_path)}
+    core = TeleopCore(dict(session._bundle(), source=spec), clock=clock)
+    core.build()
+    names = [joint['name'] for joint in core.derived['config']['joints']]
+    home = {row['motor']: row['home'] for row in core.derived['report']}
+    episode = write_episode(tmp_path, names, home, seconds=3.0)
+    other = write_episode(
+        tmp_path, names, {n: q + 0.04 for n, q in home.items()}, seconds=2.0, session=SESSION[:-2] + '1Z'
+    )
+    core.source_spec = dict(core.source_spec, episode=episode)
+    core.source = core._open_source(names)
+    yield SimpleNamespace(core=core, clock=clock, names=names, home=home, episode=episode, other=other)
+    core.close()
+    helm.close()
+
+
+def state(core):
+    return core.session.lifecycle.state
+
+
+def near(core, positions, names, tolerance=0.02):
+    at = measured(core)
+    return all(abs(at[n] - q) < tolerance for n, q in zip(names, positions))
+
+
+def test_one_press_powers_holds_engages_and_plays(transport):
+    core, clock = transport.core, transport.clock
+    seen = []
+    run(core, clock, until=lambda c: seen.append(state(c)) or state(c) == 'TELEOP', limit=2000)
+    assert [s for i, s in enumerate(seen) if i == 0 or s != seen[i - 1]] == [
+        'DISABLED',
+        'IDLE',
+        'HOLD',
+        'ENGAGING',
+        'TELEOP',
+    ]  # No key pressed: Idle, Enable and Engage in turn, each once the one before had held.
+    assert near(core, core.source.position_at(0.0), transport.names)
+    run(core, clock, seconds=0.5)
+    assert core.source.t == pytest.approx(0.5, abs=0.03) and not core.status_view()['replay']['starting']
+
+
+def test_a_pause_holds_the_frame_and_play_goes_on_at_the_speed_set_while_paused(transport):
+    core, clock = transport.core, transport.clock
+    run(core, clock, until=lambda c: state(c) == 'TELEOP', limit=2000)
+    run(core, clock, seconds=0.6)
+    view = core.replay_control({'action': 'pause'})
+    assert view['paused'] is True
+    t = core.source.t
+    run(core, clock, seconds=0.5)
+    assert core.source.t == t and state(core) == 'TELEOP'  # Paused, not held: the arms keep the frame.
+    assert near(core, core.source.position_at(t), transport.names)
+    core.replay_control({'action': 'speed', 'speed': 0.25})
+    core.replay_control({'action': 'play'})
+    run(core, clock, seconds=0.8)
+    assert core.source.t - t == pytest.approx(0.2, abs=0.02)
+    assert core.status_view()['replay']['speed'] == 0.25
+
+
+def test_a_seek_holds_the_arms_then_engages_them_to_the_new_frame_at_the_alignment_speed(transport):
+    core, clock = transport.core, transport.clock
+    run(core, clock, until=lambda c: state(c) == 'TELEOP', limit=2000)
+    run(core, clock, seconds=0.3)
+    seen = []
+    core.replay_control({'action': 'seek', 'time_s': 1.5})  # Mid-swing: left J1 out by its peak 0.12 rad.
+    run(core, clock, until=lambda c: seen.append(state(c)) or (len(seen) > 3 and state(c) == 'TELEOP'), limit=2000)
+    assert [s for i, s in enumerate(seen) if i == 0 or s != seen[i - 1]] == ['HOLD', 'ENGAGING', 'TELEOP']
+    assert core.source.paused and core.source.t == 1.5
+    assert near(core, core.source.position_at(1.5), transport.names)
+    core.replay_control({'action': 'play'})
+    run(core, clock, seconds=0.4)
+    assert core.source.t == pytest.approx(1.9, abs=0.03)
+
+
+def test_another_episode_is_read_off_the_loop_and_the_arms_align_to_its_first_frame(transport):
+    core, clock = transport.core, transport.clock
+    run(core, clock, until=lambda c: state(c) == 'TELEOP', limit=2000)
+    run(core, clock, seconds=0.3)
+    view = core.replay_control({'action': 'episode', 'episode': transport.other})
+    assert view['loading'] == transport.other
+    deadline = time.monotonic() + 30.0
+    while core.source_spec['episode'] != transport.other and time.monotonic() < deadline:
+        run(core, clock, seconds=0.05)  # The arms go on following the first while the second is read.
+    assert core.source_spec['episode'] == transport.other, core.status_view()['replay']
+    run(core, clock, until=lambda c: state(c) == 'TELEOP' and not c._replay['engage'], limit=2000)
+    assert core.source.episode == transport.other and core.source.t < 0.05
+    run(core, clock, seconds=0.2)
+    assert near(core, core.source.position_at(core.source.t), transport.names, 0.03)
+    with pytest.raises(ValueError, match='session>/<name'):
+        core.replay_control({'action': 'episode', 'episode': '../evidence'})
+
+
+def test_a_loop_plays_the_episode_again_and_a_list_moves_on_to_the_next(transport):
+    core, clock = transport.core, transport.clock
+    core.replay_control({'action': 'loop', 'loop': 'episode'})
+    core.replay_control({'action': 'speed', 'speed': 1.0})
+    run(core, clock, until=lambda c: c._replay['loops'] == 1, limit=2000)
+    run(core, clock, until=lambda c: state(c) == 'TELEOP' and c.source.t > 0.2, limit=2000)
+    assert not core.source.finished and core.status_view()['replay']['loops'] == 1
+    core.replay_control({'action': 'loop', 'loop': 'list', 'playlist': [transport.episode, transport.other]})
+    deadline = time.monotonic() + 30.0
+    while core.source_spec['episode'] != transport.other and time.monotonic() < deadline:
+        run(core, clock, seconds=0.05)
+    assert core.source_spec['episode'] == transport.other
+    run(core, clock, until=lambda c: state(c) == 'TELEOP' and c.source.t > 0.2, limit=2000)
+    assert core.source.episode == transport.other and core.fault is None
+
+
+def test_a_list_reads_its_episodes_ahead_and_takes_each_from_memory(transport, monkeypatch):
+    # 2026-12-21: every stall of the arms' receiver in the replay soaks came within 0.25 s of an episode's end, while
+    # the next one's reading process ran. A list's episodes are read ahead in one process; at each end the next comes
+    # from memory and nothing is started or read.
+    core, clock = transport.core, transport.clock
+    run(core, clock, until=lambda c: state(c) == 'TELEOP', limit=2000)
+    core.replay_control({'action': 'loop', 'loop': 'list', 'playlist': [transport.episode, transport.other]})
+    deadline = time.monotonic() + 30.0
+    while not {transport.episode, transport.other} <= set(core._replay['cache']) and time.monotonic() < deadline:
+        run(core, clock, seconds=0.05)
+    assert {transport.episode, transport.other} <= set(core._replay['cache']), core._replay
+    reads = []
+    monkeypatch.setattr(core, '_replay_read', lambda name, play: reads.append(name))
+    run(core, clock, until=lambda c: c.source_spec['episode'] == transport.other, limit=4000)
+    run(core, clock, until=lambda c: c.source_spec['episode'] == transport.episode, limit=4000)
+    run(core, clock, until=lambda c: state(c) == 'TELEOP' and c.source.t > 0.2, limit=2000)
+    assert reads == [] and core._replay['loops'] == 1 and core.fault is None
+    assert near(core, core.source.position_at(core.source.t), transport.names, 0.03)
+
+
+def test_a_session_started_on_a_list_reads_it_before_the_arms_are_powered(transport):
+    core, clock = transport.core, transport.clock
+    core.source_spec = dict(core.source_spec, episode=transport.episode, loop='list')
+    core._replay.update(loop='list', playlist=[transport.episode, transport.other])
+    core.source = core._open_source(transport.names)  # As build opens it.
+    assert core.status_view()['replay']['loading'] == 'the playlist'
+    seen = []
+    deadline = time.monotonic() + 30.0
+    while core._replay['loading'] is not None and time.monotonic() < deadline:
+        seen.append(state(core))  # While the playlist is still being read.
+        run(core, clock, seconds=0.01)
+    assert seen and set(seen) == {'DISABLED'} and transport.other in core._replay['cache']  # Nothing powered.
+    run(core, clock, until=lambda c: state(c) == 'TELEOP', limit=2000)
+    assert core.source.episode == transport.episode
+
+
+def test_an_operator_key_takes_over_from_the_one_press_and_return_still_lowers(transport):
+    core, clock = transport.core, transport.clock
+    run(core, clock, until=lambda c: state(c) == 'IDLE', limit=2000)
+    run(core, clock, 'E', until=lambda c: state(c) == 'HOLD')
+    run(core, clock, seconds=1.0)
+    assert state(core) == 'HOLD' and not core.status_view()['replay']['starting']  # Yours now: no engage of its own.
+    core.replay_control({'action': 'play'})
+    run(core, clock, until=lambda c: state(c) == 'TELEOP', limit=2000)
+    run(core, clock, 'X', until=lambda c: state(c) == 'DISABLED', limit=4000)  # Return lowers the arms as ever.

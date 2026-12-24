@@ -56,8 +56,10 @@ When the receiver stops itself, the Teleop message reads like:
 
 `LIVE LEFT ARM FAULT · Receiver stopping: limit_violation (Left J4 moving at X rad/s for three readings, over the Y rad/s allowed there) · <detail>`
 
-then either "The receiver braked the arm to a hold; lowering to the reference, then disabling...", or "PAUSED ... taking it
-back there...", or "The receiver stopped itself ... Stop the session and start it again". The first word after `Receiver` is
+then either "PAUSED ... taking it back there..." (a late cycle, a joint over its speed, a camera dropping out: T follows
+again), "FAULT ... taking it back there..." (any other trip: the arms hold, T needs a new session), or "The receiver
+stopped itself ... Stop the session and start it again" (torque was cut). Helm never lowers the arms on its own after a
+trip ([Safety](SAFETY.md#trips)). The first word after `Receiver` is
 the state (`stopping`, `stopped`, `faulted`), the second the receiver's **reason**, the parenthesis its own account of the
 joint and reading. The reasons you will see:
 
@@ -66,7 +68,7 @@ joint and reading. The reasons you will see:
 | `limit_violation` | A joint broke a check. The parenthesis names it: `at ... below its lower limit`, `above its upper limit`, `moving at ... rad/s, over three times the ... allowed there` (`speed`), `... for three readings, over the ... allowed there` (`sustained_speed`), `torque ... over its ... Nm limit` (`effort`), `at ... C, over its ... C limit` (`temperature`) |
 | `tracking_error` | `<joint> ... rad from its command, over its ... bound`: the joint could not follow, or is blocked or caught |
 | `collision_violation` / `collision_expired` | Collision box (not used in the production profile) |
-| `command_expired` | No fresh command reached the receiver in its window (30 ms in production): the loop stalled. See [late cycles](#late-cycles-and-command_expired) |
+| `command_expired` | No fresh command reached the receiver in its window (30 ms in production): the loop or the receiver stalled. The arms hold where braked; T follows again. See [late cycles](#late-cycles-and-command_expired) |
 | `lease_expired` | The loop's ownership lapsed (150 ms in production): the loop stopped or stalled |
 | `feedback_stale` | `<joint> silent for N ms (limit M ms)`: one drive stopped answering; the receiver holds the arm on the others. `every drive silent` cuts torque |
 | `feedback_invalid` | `<joint> sent invalid feedback` or `feedback went backwards`: torque is cut |
@@ -80,15 +82,26 @@ not the last.
 
 | Banner | Meaning |
 |---|---|
-| `LIVE BOTH ARMS PAUSED ... The receiver braked the arm to a hold; taking it back there...` | A camera dropped off USB, or (in a release with trip hold) a joint was too fast. The arms hold; **T** follows again. Three within a minute are lowered. |
+| `LIVE BOTH ARMS PAUSED ... The receiver braked the arm to a hold; taking it back there...` | A late cycle (`command_expired`), a camera dropped off USB, or a joint was too fast. The arms hold; **T** follows again. |
+| `HOLD · HELD AFTER A FAULT: <fault>` (banner: **Hold · after a fault**) | Any other trip. The arms hold where the receiver stopped them; nothing lowers them on its own. Move the table out of their path, then **X** lowers them to the reference and disables them; **H** disables them where they are (limp). Engage needs a new session. |
+| `The receiver stopped the arms 3 times in a minute ... and holds them where they stopped` | Helm re-armed three times in a minute. The receiver holds the arms itself: once their path is clear, **X** lowers them; support them, then **H** disables them; Stop session lowers them first. |
 | `... dropped off USB. The arms hold: Engage (T) follows again once it is back.` | Reseat the camera cable. See [Cameras](#cameras). |
 | `waiting to re-arm it (feedback_stale)` / `If it stays held, support the arm, then press H to disable it (it goes limp).` | The receiver holds the arm but cannot re-arm yet. Support the arm and press H if it persists. |
-| `... stopped answering and is set aside. ` | A gripper went quiet; the arm is lowered without it. |
-| `<fault> · The arms hold: Engage (T) follows again without the head; stop the session to start the head again.` | The head faulted (a servo alarm, lost feedback, its process). The arms hold. |
-| `Leader input lost; holding measured pose until Engage` | The leader samples stopped for 80 ms. Check the bridge, the leaders' USB and the link, then **T**. |
+| `[X] Nothing to lower: the receiver no longer holds the arm` | X was pressed after a fault, but the receiver has cut the arm's torque (H, or it stopped itself), so there is nothing to lower. Stop the session and start it again. |
+| `... stopped answering and is set aside. ... press X to lower it` | A gripper went quiet. Helm holds no arm without its gripper, so the receiver holds the arm on its other drives. Move the table out of its path, then **X** lowers it without the gripper; **H** disables it (limp). Power-cycle the motors before the next session. |
+| `<fault> · The arms hold: Engage (T) follows again without the head. Restart head (the Head card) re-arms it where its receiver holds it, while the arms hold.` | The head faulted (a late cycle, a servo alarm, lost feedback, its process). The arms hold. With the arms holding, **Restart head** re-arms a head its receiver stopped and still holds (`command_expired`, `lease_expired`), and Engage (T) follows with it. Its fault record (`fault-<UTC>.json` in the head's `live-head-*` evidence) keeps the last 250 cycles' timings. |
+| `Head receiver faulted: hardware_fault` with `<servo>: no reply to the state read (...), and again when read once more` in `live-head.log` | A head servo missed two replies in a row (one is read again at once), and its receiver cut the head's torque: the head drops onto its rest. `live-head.log` gives each servo's lowest voltage and most load (`supplies`) and how often a read was asked again (`read_retries`). Check that servo's cable and plug and the head's 12 V supply. |
+| `The head did not restart: <why>. The arms hold: ...` | Its receiver faulted or cut the head's torque, or is still braking it (try again). Support the head and stop the session to start it again. |
+| `Measured pose exceeds the holding lead bound` | A joint is further from its command than its lead allows: while the arms hold (something pushed the arm, or it dropped), or, while following on a cycle without a leader sample, by more than one cycle's travel. The arms are held after it (Hold · after a fault). Look for what the arm met; a new session follows again. |
+| `Leader input lost; holding measured pose until Engage` | The leader samples stopped for 80 ms. Check the bridge, the leaders' USB and the link, then **T**. If it comes back after every Engage, the leaders' computer is too slow to reach: connect it by cable, not Wi-Fi. |
 | `Disable could not be confirmed: ... Use the foot switch; the session remains faulted.` | The software Disable did not confirm. Use the foot switch. |
 | `Lowering stopped: ... Stop the session and start it again.` | The lowering failed. Support the arm, **H**. |
-| `RECORDING FAILED · <reason> · ...` | A camera, the disk or the writer failed. The arms hold, following is locked. H disables; X or Stop session returns to the reference. Restart the session. |
+| `Episode failed: <reason>. Its partial file is kept. ...` | A camera stalled or dropped (the reason names it), the data went stale, or the writer or disk failed during that episode. `Receiver sample expired before capture` with the arms' loop on time is a pause in the capture process longer than a frame period: a shorter one is paired again and the episode records on. The arms hold once; T follows again and Record starts the next episode when every camera is fresh. A camera that keeps failing: reseat its USB cable. |
+| `It did not start: <reason>. Press Record again.` | For a second after the press, the samples of the arms, the cameras and the head never lined up; the reason names what was missing. Press Record (or pedal A) again. If it repeats, look at that camera, or at the head. |
+| `The press was stale: ... Press it again` | What the pedal does changed as you pressed it, or the page's state was more than 0.75 s old (a slow link). Press again. |
+| `Recording stopped: <reason>. ... Stop the session and start it again to record.` | The capture process stopped. The session goes on without recording; restart it to record. Its `capture-worker-*.stderr.log` is beside the episodes. |
+| `RECORDING FAILED · <reason> · ...` | The session's own evidence log (samples, events) failed, usually the disk. The arms hold, following is locked. H disables; X or Stop session returns to the reference. Restart the session. |
+| `Nothing to set up on the robot: ...` | There is no setup step on the robot (a page from an older Helm still shows the button). Start a session on Live and Both and press Record. |
 | `<name> left Run mode while driven (it rebooted, or its own watchdog disabled it)` | That motor lost power or its watchdog fired. Support the arm, press H, power-cycle. |
 | `Helm went silent for 5 s` (in the evidence) | Helm stopped or restarted during a session; the loop lowered and disabled the arm. |
 | `Minerva's UPS battery is critical ...` | The UPS is shutting the Jetson down. Plug in the charger. |
@@ -100,9 +113,15 @@ a motor's identity differs or CAN cleanup was not confirmed.
 
 ### Late cycles and `command_expired`
 
-The loop must send a command every 10 ms. A stall of tens of milliseconds expires the command and the receiver stops the arm.
-Known causes in the record: a camera dropping off USB (a hotplug burst on every CPU), a login or logout on the Jetson during
-teleop (Helm's own helpers avoid it), heavy work on the control CPUs (4-5), deep CPU idle states (c7, switched off by the
+The loop must send a command every 10 ms. A stall of tens of milliseconds expires the command and the receiver stops the arm;
+Helm holds it there and T follows again. Known causes in the record: the kernel's disk write-back running on the control
+CPUs while an episode is written (2026-12-18; `ops.cpu_partition install` keeps it off them, see
+[CPU split](../architecture/JETSON_CPU_SPLIT.md#kernel-work-off-the-control-cpus)), the USB host's deferred work waiting
+on CPU 0 so that no drive's reply arrives for 30 ms on either bus (2026-12-21: the receiver reports `feedback_stale` for
+a left joint after `command_expired`; the same install runs it real-time, see
+[the USB host's deferred work](../architecture/JETSON_CPU_SPLIT.md#the-usb-hosts-deferred-work)), a camera dropping off USB (a hotplug
+burst on every CPU), a login or logout on the Jetson during teleop (Helm's own helpers avoid it; so must any work over SSH,
+including copying files off it), heavy work on the control CPUs (4-5), deep CPU idle states (c7, switched off by the
 CPU-partition unit), a loose camera cable. Check `journalctl -k` for `usb ... disconnect`, the camera services, and that
 nothing else is using the control CPUs ([CPU split](../architecture/JETSON_CPU_SPLIT.md)). The loop writes any cycle that
 started more than 40 ms after the last to `slow-cycles.jsonl` in a sweep's folder.
@@ -136,7 +155,7 @@ Helm's cameras: left wrist (port 5563), right wrist (5565), head (5564), all on 
 
 - The page will not load or says to log in: open `https://<robot-address>:8760/xr`, accept the certificate, log in. A Helm
   restart ends the login.
-- The head does not move: the session must be engaged (T) and the head included (a head fault shows in the Head card). Press
+- The head does not move: the session must be engaged (T), or the arms hold while the Head card aims it, and the head included (a head fault shows in the Head card). Press
   **Start head tracking** after looking straight ahead; **Zero headset** re-centres.
 - The picture is nearly still on a hotspot or the internet: use `/xr?remote` ([remote headset](REMOTE_HEADSET.md)). If the
   button beside Start says "Use the remote link" you are on the ordinary one.

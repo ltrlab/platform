@@ -14,6 +14,11 @@ Each start reconciles DIR with the release it runs (prepare):
   first, never lost, and a notice says where;
 - otherwise DIR's copy, the operator's last save, stands.
 DIR/operator-files.json records which release copy each file started from.
+
+Copies are compared as text whatever their line endings: a release built from a Windows checkout writes CRLF, one built
+from another LF, and on 2026-12-21 a release that changed only that took the place of the joint limits saved on
+Minerva (re-swept right J4 and J5), as a new copy would; the save was kept aside and put back. The record keeps the
+LF form's SHA-256; one an earlier Helm wrote, of either form, still matches.
 """
 
 import hashlib
@@ -43,10 +48,25 @@ def operator_files(profile_path, asset_id, teleop_path=None):
 
 
 def _sha(path):
+    """A file's text digests whatever its line endings: {'lf': the LF form's SHA-256, 'any': that of its bytes, its LF
+    form and its CRLF form}, or None for a missing file."""
     try:
-        return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+        data = Path(path).read_bytes()
     except FileNotFoundError:
         return None
+    lf = data.replace(b'\r\n', b'\n')
+    digest = {'lf': hashlib.sha256(lf).hexdigest()}
+    digest['any'] = {
+        digest['lf'],
+        hashlib.sha256(data).hexdigest(),
+        hashlib.sha256(lf.replace(b'\n', b'\r\n')).hexdigest(),
+    }
+    return digest
+
+
+def _is(digest, recorded):
+    """Whether a file (_sha) is the recorded copy, in any line endings."""
+    return digest is not None and recorded is not None and recorded in digest['any']
 
 
 def _write(path, data):
@@ -70,20 +90,21 @@ def prepare(files, directory, *, clock=time.time):
         state = directory / name
         release, mine = _sha(source), _sha(state)
         entry = registry.get(name)
+        recorded = (entry or {}).get('release_sha256')
         if mine is None:
             if release is not None:
                 _write(state, Path(source).read_bytes())
-        elif entry is None or release is None or release == entry.get('release_sha256'):
-            # Placed here by hand (a migration), dropped from the release, or the release did not change it: the
-            # operator's copy stands.
-            if entry is not None:
+        elif entry is None or release is None or _is(release, recorded):
+            # Placed here by hand (a migration), dropped from the release, or the release did not change it (line
+            # endings aside): the operator's copy stands.
+            if entry is not None and (release is None or recorded == release['lf']):
                 continue
-        elif mine == entry.get('release_sha256'):
+        elif _is(mine, recorded):
             _write(state, Path(source).read_bytes())  # Never saved over: the release's new copy takes its place.
             notices.append(
                 {'file': name, 'kind': 'updated', 'kept': None, 'message': f'{name}: updated from the release'}
             )
-        elif mine != release:
+        elif mine['lf'] != release['lf']:
             kept = directory / 'replaced' / f'{stamp}-{name}'
             kept.parent.mkdir(exist_ok=True)
             os.replace(state, kept)
@@ -97,6 +118,6 @@ def prepare(files, directory, *, clock=time.time):
                     f'kept at {kept}',
                 }
             )
-        registry[name] = {'release_sha256': release}
+        registry[name] = {'release_sha256': release['lf'] if release else None}
     _write(directory / REGISTRY, (json.dumps(registry, indent=1, sort_keys=True) + '\n').encode())
     return notices

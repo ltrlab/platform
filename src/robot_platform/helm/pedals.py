@@ -1,6 +1,8 @@
 """Bounded pedal intent policy. The control worker, not browser state, decides actions.
 
-Offers last 750 ms on the worker clock. This is an input freshness fence only;
+Offers last 750 ms on the worker clock, and the next one is made halfway through, so
+a press sent as its offer is renewed still counts. What a pedal does changing
+withdraws both at once. This is an input freshness fence only;
 receiver leases, feedback age, collision bounds and motion laws are unchanged.
 Recording and motion offers have independent revisions so a slow writer cannot
 prevent pause/shutdown. No request is queued or automatically retried here.
@@ -10,7 +12,28 @@ from collections import deque
 import uuid
 
 OFFER_S = 0.75
+RENEW_S = OFFER_S / 2  # An offer this old is followed by the next one; it stays good until it is OFFER_S old.
+# Record is offered this long after the capture last was ready (Steady).
+READY_HOLD_S = 0.5
 PEDALS = frozenset('abc')
+
+
+class Steady:
+    """Whether Record is offered, from the capture's readiness (`capture_ready`). That is true only while its newest
+    camera and head samples are fresh, which a status sent every 100 ms cannot show: on the robot it read ready about
+    half the time, changing 17 times a second, so the buttons flickered and pedal A's offer was withdrawn before a
+    press on it arrived (2026-12-17). Nothing is recorded on this: the capture checks every sample itself, at the start
+    and at each frame."""
+
+    def __init__(self):
+        self._seen = None
+
+    def see(self, task, now):
+        if not task or task.get('failed') or task.get('available') is False:
+            self._seen = None
+        elif task.get('capture_ready') is True:
+            self._seen = now
+        return self._seen is not None and now - self._seen <= READY_HOLD_S
 
 
 class Pedals:
@@ -23,20 +46,24 @@ class Pedals:
         self._signatures = {'motion': None, 'capture': None}
         self._revisions = {'motion': 0, 'capture': 0}
         self._expires = {'motion': 0.0, 'capture': 0.0}
+        self._previous = {'motion': None, 'capture': None}  # The offer before this one: (revision, when it expires).
+
+    def _withdraw(self, group):
+        """Neither this offer nor the one before it is good any more; the next view makes a new one."""
+        self._revisions[group] += 1
+        self._expires[group], self._previous[group] = 0.0, None
 
     def invalidate(self, *, ended=False):
         self.paused = False
         self.ended = self.ended or ended
         self._motion = None
         for group in self._revisions:
-            self._revisions[group] += 1
-            self._expires[group] = 0.0
+            self._withdraw(group)
 
     def capture_command(self, action, result):
         if action in ('start_record', 'stop_record'):
             self._capture = (result['id'], action)
-            self._revisions['capture'] += 1
-            self._expires['capture'] = 0.0
+            self._withdraw('capture')
 
     def _sync(self, context):
         state = context.get('state')
@@ -63,8 +90,8 @@ class Pedals:
         )
         capture = (
             motion,
-            bool(task.get('capture_ready')),
-            bool(task.get('error')),
+            self._ready(task),
+            bool(task.get('failed')),
             record.get('state'),
             bool(record.get('active')),
             bool(record.get('complete')),
@@ -75,8 +102,24 @@ class Pedals:
         for group, signature in (('motion', motion), ('capture', capture)):
             if signature != self._signatures[group]:
                 self._signatures[group] = signature
-                self._revisions[group] += 1
-                self._expires[group] = 0.0
+                self._withdraw(group)
+
+    @staticmethod
+    def _ready(task):
+        return task.get('record_ready', task.get('capture_ready')) is True
+
+    def _record_reason(self, c, busy):
+        """Why pedal A cannot act now."""
+        task = c.get('task')
+        if not task:
+            return 'This session records nothing'
+        if task.get('failed'):
+            return 'Recording stopped in this session: stop it and start a new one to record'
+        if busy:
+            return 'Waiting for the recording to answer'
+        if c.get('state') not in ('HOLD', 'TELEOP'):
+            return 'Recording starts while the arms hold or follow'
+        return 'Waiting for fresh cameras and the head'
 
     def _actions(self, c):
         state = c.get('state')
@@ -95,9 +138,11 @@ class Pedals:
         a_ok = (
             healthy
             and bool(task)
-            and not task.get('error')
+            # A start the capture refused leaves its `error`; the next press may start. Only a capture that failed ends
+            # recording (one refused start kept pedal A off for the rest of the session, 2026-12-17).
+            and not task.get('failed')
             and not a_busy
-            and (stop_record or (state in ('HOLD', 'TELEOP') and task.get('capture_ready') is True))
+            and (stop_record or (state in ('HOLD', 'TELEOP') and self._ready(task)))
         )
         # A policy session with takeover (policy corrections): B pauses by handing the arms to the other driver,
         # and resumes with whoever drives next. Who drives changes only through that hold.
@@ -143,7 +188,7 @@ class Pedals:
         }
         result = {}
         for pedal, name, enabled, reason in (
-            ('a', a, a_ok, 'Wait for recording acknowledgement, ready cameras and Hold or Teleop'),
+            ('a', a, a_ok, self._record_reason(c, a_busy)),
             ('b', b, b_ok and not moving, 'Pause while aligning/following; resume only a pedal-paused Hold'),
             ('c', action, c_ok and not moving, 'Wait for the current transition; faults cannot enable or resume'),
         ):
@@ -157,7 +202,7 @@ class Pedals:
                 'reason': None if enabled else reason,
                 'revision': self._revisions[group],
                 'warning': (
-                    'Shutdown aborts unfinished recording. Finish with A and wait for Complete to save.'
+                    'Shutdown aborts unfinished recording. Finish with A and wait for Saved.'
                     if name == 'shutdown' and unfinished
                     else None
                 ),
@@ -167,7 +212,9 @@ class Pedals:
     def view(self, context, now):
         self._sync(context)
         for group in self._expires:
-            if now >= self._expires[group]:
+            if now >= self._expires[group] - RENEW_S:
+                current = now < self._expires[group]
+                self._previous[group] = (self._revisions[group], self._expires[group]) if current else None
                 self._revisions[group] += 1
                 self._expires[group] = now + OFFER_S
         return {
@@ -200,8 +247,9 @@ class Pedals:
         self._sync(context)
         pedal = payload['pedal']
         group = 'capture' if pedal == 'a' else 'motion'
-        if payload['revision'] != self._revisions[group] or now >= self._expires[group]:
-            raise ValueError('Pedal offer is stale; review current state and press again')
+        good = [(self._revisions[group], self._expires[group])] + [p for p in [self._previous[group]] if p]
+        if not any(payload['revision'] == revision and now < expires for revision, expires in good):
+            raise ValueError('The press was stale: what the pedal does had just changed. Press it again')
         offered = self._actions(context)[pedal]
         if not offered['enabled']:
             raise ValueError(offered['reason'])
@@ -209,8 +257,7 @@ class Pedals:
         if pedal != 'a':
             self._motion = intent
         # Consume only this domain; an A edge never invalidates pause/shutdown.
-        self._revisions[group] += 1
-        self._expires[group] = 0.0
+        self._withdraw(group)
         return intent
 
     def finish(self, intent, context, *, error=None, command_id=None):

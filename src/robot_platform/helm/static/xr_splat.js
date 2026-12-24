@@ -27,6 +27,7 @@ attribute float splatIndex;
 varying vec4 vColor;
 varying vec2 vPosition;
 const float EXTENT = 3.0;  // Each quad reaches three standard deviations.
+const float FOV_MARGIN = 1.3;  // gsplat's: the view's half-width, and 30 % more.
 
 void main() {
   int i = int(splatIndex + 0.5);
@@ -42,10 +43,14 @@ void main() {
     gl_Position = vec4(0.0, 0.0, 2.0, 1.0);  // Behind the eye or well off its view: not drawn.
     return;
   }
-  // The covariance seen by the eye: pixels (right, up) from its centre, by the perspective's Jacobian there.
+  // The covariance seen by the eye: pixels (right, up) from its centre, by the perspective's Jacobian there, taken at
+  // a direction clamped to the view as gsplat and 3DGS do: unclamped, a Gaussian beside the eye and just out of view
+  // smears across the whole picture (robot_platform.real2sim.splat found it on a phone scan of a room).
   float depth = -view.z;
+  vec2 limit = FOV_MARGIN * 0.5 * viewport / focal;
+  vec2 toward = clamp(view.xy / depth, -limit, limit) * depth;
   mat3 J = mat3(focal.x / depth, 0.0, 0.0, 0.0, focal.y / depth, 0.0,
-                focal.x * view.x / (depth * depth), focal.y * view.y / (depth * depth), 0.0);
+                focal.x * toward.x / (depth * depth), focal.y * toward.y / (depth * depth), 0.0);
   mat3 T = J * mat3(modelViewMatrix);
   mat3 sigma = mat3(t1.x, t1.y, t1.z, t1.y, t2.x, t2.y, t1.z, t2.y, t2.z);
   mat3 cov = T * sigma * transpose(T);

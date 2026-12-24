@@ -219,7 +219,9 @@ export class SettingsPanel {
       [
         'View',
         [
+          { id: 'power', label: 'Power' },
           { id: 'network', label: 'Network' },
+          { id: 'pairing', label: 'Paired devices' },
           { id: 'headset', label: 'Headset' },
           { id: 'cameras', label: 'Cameras' },
           { id: 'display', label: 'Display & touch' },
@@ -360,8 +362,10 @@ export class SettingsPanel {
     }
     $('settings-motors').hidden = !!this.search || this.category !== 'motors';
     $('settings-display').hidden = !!this.search || this.category !== 'display';
+    $('settings-power').hidden = !!this.search || this.category !== 'power';
     $('settings-network').hidden = !!this.search || this.category !== 'network';
     $('settings-headset').hidden = !!this.search || this.category !== 'headset';
+    $('settings-pairing').hidden = !!this.search || this.category !== 'pairing';
     $('settings-grippers').hidden = !!this.search || this.category !== 'grippers';
     $('settings-cameras').hidden = !!this.search || this.category !== 'cameras';
     $('settings-pedals').hidden = !!this.search || this.category !== 'pedals';
@@ -391,7 +395,9 @@ export class SettingsPanel {
       : 'No settings match. Try a motor name, “speed”, or “timeout”.';
     $('settings-footer').hidden =
       !this.search &&
-      ['motors', 'display', 'grippers', 'cameras', 'pedals', 'network', 'headset'].includes(this.category);
+      ['motors', 'display', 'grippers', 'cameras', 'pedals', 'power', 'network', 'pairing', 'headset'].includes(
+        this.category,
+      );
     this.onCameraView?.();
   }
   feedback(message, bad = false) {

@@ -75,6 +75,8 @@ function headWord(headset) {
   }
   if (headset.source === 'holding')
     return ['Holding: the headset went quiet', 'teleop · holding: the headset went quiet', 'warn'];
+  if (headset.source === 'look' || headset.source === 'posing')
+    return ['Looking where Helm aims it', 'teleop · looking where Helm aims it', 'warn'];
   return ['At its zero', 'teleop · at its zero', 'warn'];
 }
 
@@ -87,6 +89,7 @@ export function headLine(headset) {
   if (state !== 'TELEOP') return [`Head ${String(state).toLowerCase()}: follows once engaged`, 'warn'];
   if (headset.source === 'headset') return ['Head follows you', 'ok'];
   if (headset.source === 'holding') return ['Head holding: the headset went quiet', 'warn'];
+  if (headset.source === 'look' || headset.source === 'posing') return ['Head looking where Helm aims it', 'warn'];
   return ['Head at its zero', 'warn'];
 }
 

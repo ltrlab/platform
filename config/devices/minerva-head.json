@@ -16,6 +16,11 @@
     "origin_m": [-0.109, -0.0821, -0.0508],
     "note": "The head camera's colour view origin, the AWG_RGB_CAMERA part's centre, in the head link (the user, 2026-10-25; urdf/minerva/onshape-to-robot-head-v1/README.md). It looks along the model's front, level, with the neck at zero (neck.head_pose)."
   },
+  "table_look": {
+    "neck_z": 0.0428,
+    "neck_y": -0.9118,
+    "note": "Helm's Look at the table (the Head card): the neck's CAD angles, rad, that put the camera on the place of the table the measured workcell's own head camera looks at (config/devices/simulation/minerva-production-01-workcell.json, by simulation.neck.Neck.look_at; tests/unit/test_sim_neck.py compares them). Parts of that file are placeholders: a start, which the operator sets finely."
+  },
   "bus": {
     "device": "/dev/serial/by-id/usb-1a86_USB_Single_Serial_5A68010635-if00",
     "usb_serial": "5A68010635",

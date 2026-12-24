@@ -694,11 +694,13 @@ def test_an_arm_engages_follows_and_shuts_down_with_its_gripper_resting_short_on
     assert {'TELEOP', 'SHUTDOWN', 'DISABLED'} <= set(states) and events[-1]['kind'] == 'closed'
 
 
-def test_a_gripper_that_stops_answering_mid_move_is_set_aside_and_the_arm_lowered(helm, tmp_path):
+def test_a_gripper_that_stops_answering_mid_move_is_set_aside_and_the_arm_held_until_x_lowers_it(helm, tmp_path):
     # live-20261015T234712Z: the right gripper stopped answering while it moved and never answered again. Its last
     # reading (0.84 rad/s) kept the receiver braking, the arm held up, for 7 minutes until the motors were
     # power-cycled. Here the right gripper, pushed into motion, goes quiet for good while it moves: the receiver holds
-    # the arm and sets the gripper aside, and the loop lowers the arm to the reference without it and disables it.
+    # the arm and sets the gripper aside. Nothing lowers the arm on its own (2026-12-18: lowered, the arms came down
+    # onto the table); once the operator has cleared its path, Return (X) lowers it without the gripper and disables
+    # it.
     leader_profile = json.loads((DEVICES / 'gello-dual-viewer.json').read_text(encoding='utf-8'))
     ranges = {
         'schema': SCHEMA,
@@ -768,16 +770,29 @@ def test_a_gripper_that_stops_answering_mid_move_is_set_aside_and_the_arm_lowere
         run(seconds=2.0)
         quiet['armed'] = True
         aside, fastest = set(), 0.0
-        for _ in range(round(40 / core.period_s)):
-            core.tick(None, clock())
-            clock.now += core.period_s
-            plant = opened[0].plant
-            aside.update(opened[0].last['status'].get('set_aside') or [])
-            if 'at' in quiet:
-                fastest = max(fastest, abs(plant.v[plant.names.index('right_arm_j2')]))
-            if core.session.lifecycle.state == 'DISABLED' and not core.landing:
-                break
+
+        def watch(seconds, key=None):
+            nonlocal fastest
+            for k in range(round(seconds / core.period_s)):
+                core.tick(key if k == 0 else None, clock())
+                clock.now += core.period_s
+                plant = opened[0].plant
+                aside.update(opened[0].last['status'].get('set_aside') or [])
+                if 'at' in quiet:
+                    fastest = max(fastest, abs(plant.v[plant.names.index('right_arm_j2')]))
+                if core.session.lifecycle.state == 'DISABLED' and not core.landing:
+                    return
+
+        watch(10.0)  # The gripper goes quiet; the receiver holds the arm, and it stays held.
         assert 'at' in quiet and 'feedback_stale' in (core.fault or '') and aside == {'right_gripper'}
+        assert core.session.lifecycle.state == 'FAULT' and not core._lowering, core.message
+        assert opened[0].last['status']['state'] in ('stopping', 'stopped')
+        assert 'set aside' in core.message and 'press X to lower it' in core.message, core.message
+        plant = opened[0].plant
+        raised = {n: q for n, q in zip(plant.names, plant.q) if n in ('right_arm_j2', 'right_arm_j3')}
+        assert all(abs(q) > 0.1 for q in raised.values()), raised  # Still where it was raised, not lowered.
+
+        watch(40.0, 'X')  # The table is clear: Return lowers it without the gripper, then disables it.
         assert core.session.lifecycle.state == 'DISABLED', core.message
         assert 'set aside' in core.message and 'lowered to the reference and disabled' in core.message, core.message
         plant = opened[0].plant

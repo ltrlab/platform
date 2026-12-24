@@ -140,6 +140,8 @@ CORE = [
     'tests/unit/test_helm_task_capture.py',
     'tests/unit/test_helm_episodes.py',
     'tests/unit/test_grip_feedback.py',
+    'tests/unit/test_steady.py',
+    'tests/unit/test_recording_task.py',
     'tests/unit/test_ups.py',
     'tests/unit/test_helm_ups.py',
     'tests/unit/test_lerobot_export.py',
@@ -151,12 +153,35 @@ CORE = [
     'tests/contract/test_policy_mode.py',
     'tests/contract/test_policy_takeover.py',
     'tests/unit/test_lerobot_policy.py',
+    'tests/unit/test_remote_policy.py',
+    'tests/unit/test_training_pc.py',
+    'tests/unit/test_training_pipeline.py',
+    'tests/unit/test_training_report_server.py',
+    'tests/unit/test_rl_practice.py',
+    'tests/unit/test_training_robot_data.py',
+    'tests/unit/test_real2sim_capture.py',
+    'tests/unit/test_real2sim_splat.py',
+    'tests/unit/test_real2sim_backdrop.py',
+    'tests/unit/test_real2sim_measure.py',
+    'tests/unit/test_real2sim_scan_check.py',
+    'tests/unit/test_real2sim_replay.py',
+    'tests/unit/test_real2sim_color_rank.py',
+    'tests/unit/test_real2sim_cli.py',
+    'tests/unit/test_eval_layouts.py',
     'tests/unit/test_helm_policy_mode.py',
     'tests/unit/test_gello_bridge.py',
+    'tests/unit/test_gello_tray.py',
     'tests/unit/test_helm_on_robot.py',
     'tests/unit/test_helm_service.py',
     'tests/unit/test_task_capture.py',
     'tests/unit/test_task_scene.py',
+    'tests/unit/test_task_scene_speed.py',
+    'tests/unit/test_sim_neck.py',
+    'tests/contract/test_helm_sim_neck.py',
+    'tests/contract/test_helm_sim_policy.py',
+    'tests/contract/test_helm_sim_replay.py',
+    'tests/unit/test_recorded_scene.py',
+    'tests/unit/test_sim_live_cameras.py',
     'tests/unit/test_workcell.py',
     'tests/unit/test_task_scene_grippers.py',
     'tests/contract/test_driven_grippers.py',
@@ -172,6 +197,8 @@ CORE = [
     'tests/unit/test_capture_process.py',
     'tests/contract/test_task_receiver_capture.py',
     'tests/unit/test_eval_stats.py',
+    'tests/unit/test_eval_gaze.py',
+    'tests/unit/test_place_demonstrator.py',
     'tests/unit/test_eval_report.py',
     'tests/unit/test_eval_plants.py',
     'tests/contract/test_eval_reference_policies.py',
@@ -184,6 +211,7 @@ CORE = [
     'tests/contract/test_helm_tune_head.py',
     'tests/contract/test_head_teleop.py',
     'tests/contract/test_teleop_head.py',
+    'tests/contract/test_head_margin.py',
     'tests/unit/test_helm_xr.py',
     'tests/unit/test_helm_webrtc.py',
     'tests/unit/test_minerva_network.py',
@@ -192,6 +220,9 @@ CORE = [
     'tests/unit/test_helm_head_setup.py',
     'tests/unit/test_head_pose.py',
     'tests/unit/test_head_loop.py',
+    'tests/unit/test_head_land.py',
+    'tests/unit/test_realtime.py',
+    'tests/unit/test_gripper_camera_node.py',
     'tests/unit/test_helm_camera_video.py',
     'tests/unit/test_wrist_calibration.py',
     'tests/unit/test_helm_calibration.py',
@@ -208,6 +239,9 @@ CORE = [
     'tests/contract/test_headset_mode.py',
     'tests/unit/test_arm_ik.py',
     'tests/unit/test_headset_source.py',
+    'tests/unit/test_agent_source.py',
+    'tests/unit/test_helm_agent.py',
+    'tests/contract/test_agent_mode.py',
     'tests/unit/test_vr_arms.py',
     'tests/unit/test_vr_worker.py',
 ]
@@ -359,6 +393,8 @@ def new_run(folder, gate):
 
 SERIAL = 'serial'  # Tests that wait on wall-clock progress (pyproject.toml's markers): run alone.
 NO_TESTS = 5  # pytest's exit code when a phase selects nothing (no serial test among those given).
+# The parallel phase's record of the serial tests (tests/conftest.py record_serial_files), and the variable naming it.
+SERIAL_FILES, SERIAL_FILES_ENV = 'serial-files.json', 'ROBOT_GATE_SERIAL_FILES'
 # One BLAS thread per worker: numpy's and scipy's OpenBLAS each commit a buffer per CPU thread at import, and Windows
 # never overcommits. That was 1.4 GB per process on a 22-thread laptop (80 MB with one thread), and 11 workers reached
 # the commit limit: fcl aborted loading meshes in from_urdf (2026-11-01).
@@ -379,8 +415,15 @@ def run_tests(run, env, run_dir, tests, report):
     their order and fixtures as in one process, except files of independent tests), then those marked serial alone: they
     wait on wall-clock progress (real rendering, live loops), which the other workers' load only slows (a capture
     test's 20 s wait ran out at 8 workers). Both phases count, and neither may skip. A worker that crashes fails the
-    run at once, naming its test: xdist's replacement worker crashed its loadgroup scheduler, or hung it for hours."""
+    run at once, naming its test: xdist's replacement worker crashed its loadgroup scheduler, or hung it for hours.
+
+    The parallel phase hands its work out heaviest first (tests/conftest.py heaviest_first; xdist's own reorder, by test
+    count, sent the longest one-test units out last while the other workers idled) and writes down which files hold the
+    serial tests and how many (SERIAL_FILES). The serial phase then collects only those files, rather than all 2,800
+    tests to deselect them, and must run exactly that many: a list that dropped a test fails the gate. Without the
+    record it runs on every file given, as it did before."""
     common = [PYTHON, '-m', 'pytest', '-q', '--strict-markers', '-o', 'xfail_strict=true']
+    serial_files = run_dir / SERIAL_FILES
     run(
         [
             *common,
@@ -390,6 +433,7 @@ def run_tests(run, env, run_dir, tests, report):
             '0',
             '--dist',
             'loadgroup',
+            '--no-loadscope-reorder',
             '-m',
             f'not {SERIAL}',
             '--basetemp',
@@ -398,24 +442,57 @@ def run_tests(run, env, run_dir, tests, report):
             run_dir / 'tests.xml',
             *tests,
         ],
-        {**env, **WORKER_ENV},
+        {**env, **WORKER_ENV, SERIAL_FILES_ENV: str(serial_files)},
         ok=(0, NO_TESTS),
     )
-    run(
-        [
-            *common,
-            '-m',
-            SERIAL,
-            '--basetemp',
-            run_dir / 'pytest-serial',
-            '--junitxml',
-            run_dir / 'tests-serial.xml',
-            *tests,
-        ],
-        env,
-        ok=(0, NO_TESTS),
-    )
-    return required_test_results([run_dir / 'tests.xml', run_dir / 'tests-serial.xml'], report)
+    phases = [run_dir / 'tests.xml']
+    recorded = read_serial_files(serial_files, tests)
+    if recorded is None or recorded['tests']:
+        run(
+            [
+                *common,
+                '-m',
+                SERIAL,
+                '--basetemp',
+                run_dir / 'pytest-serial',
+                '--junitxml',
+                run_dir / 'tests-serial.xml',
+                *(tests if recorded is None else recorded['files']),
+            ],
+            env,
+            ok=(0, NO_TESTS),
+        )
+        phases.append(run_dir / 'tests-serial.xml')
+        if recorded is not None:
+            ran = len(ET.parse(run_dir / 'tests-serial.xml').findall('.//testcase'))
+            if ran != recorded['tests']:
+                raise RuntimeError(
+                    f'The serial phase ran {ran} tests where the parallel phase found {recorded["tests"]} marked serial'
+                )
+    return required_test_results(phases, report)
+
+
+def read_serial_files(path, tests):
+    """The parallel phase's record of the serial tests ({'files', 'tests'}), or None without one (the serial phase
+    then runs on every file given). Each file must be one of those given, or inside one of them."""
+    try:
+        recorded = json.loads(Path(path).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+    files, count = recorded.get('files'), recorded.get('tests')
+    if (
+        not isinstance(files, list)
+        or type(count) is not int
+        or count < 0
+        or (count == 0) != (not files)
+        or not all(isinstance(name, str) and name for name in files)
+    ):
+        raise RuntimeError(f'The serial record {path} is malformed')
+    given = [str(test).replace('\\', '/').rstrip('/') for test in tests]
+    outside = [name for name in files if not any(name == test or name.startswith(test + '/') for test in given)]
+    if outside:
+        raise RuntimeError(f'The serial record names files the gate was not given: {outside}')
+    return {'files': files, 'tests': count}
 
 
 def gate_environment(run_dir):

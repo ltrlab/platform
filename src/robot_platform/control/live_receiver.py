@@ -251,6 +251,8 @@ def _die_with_parent():
 class LiveReceiver:
     """One arm's guarded service (or both arms'), owned by this process. Exchange-compatible with the harness."""
 
+    CLOSE_WAIT_S = 3.0  # How long its service may take to end after it is asked (SIGTERM), before it is killed.
+
     def __init__(
         self,
         config,
@@ -278,6 +280,10 @@ class LiveReceiver:
         self.transport_factory, self.clock = transport_factory, clock
         self.process = self.transport = self.log = self.scan = self.exit_code = None
         self.links_up = []  # The buses this brought up, to take down again.
+        # Its threads' SCHED_FIFO once it is up (control.scheduling.prefer_realtime): the hints that took, or [].
+        self.realtime = []
+        # How much of it is locked in RAM once it is up (control.scheduling.memory_locked_kb), or None.
+        self.memory_locked_kb = None
 
     @property
     def last(self):
@@ -292,6 +298,14 @@ class LiveReceiver:
         except BaseException:
             self.close()
             raise
+        # Real-time once it is up, so every thread it started is taken (a stall of its 2.5 ms ticks past its 10 ms
+        # bound stops the arms: control.scheduling). Without the robot user's limit nothing changes.
+        from robot_platform.control.scheduling import RECEIVER_PRIORITY, memory_locked_kb, prefer_realtime
+
+        pid = getattr(self.process, 'pid', None)
+        self.realtime = prefer_realtime(RECEIVER_PRIORITY, pid) if pid else []
+        # It locks its memory itself at its start, where the robot user's limit allows (ops.realtime).
+        self.memory_locked_kb = memory_locked_kb(pid) if pid else None
         return self
 
     def exchange(self, request):
@@ -436,7 +450,7 @@ class LiveReceiver:
             if self.process.poll() is None:
                 self.process.terminate()
                 try:
-                    self.process.wait(timeout=3)
+                    self.process.wait(timeout=self.CLOSE_WAIT_S)
                 except subprocess.TimeoutExpired:
                     self.process.kill()
                     self.process.wait(timeout=3)

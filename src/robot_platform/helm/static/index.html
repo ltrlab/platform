@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-look="retro" data-theme="light">
+<html lang="en" data-theme="light">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
@@ -9,29 +9,31 @@
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-1 -1 15 15' shape-rendering='crispEdges'%3E%3Crect x='-1' y='-1' width='15' height='15' fill='%231f5fbf'/%3E%3Cpath fill='%23ffffff' d='M6 0h1v13H6zM0 6h13v1H0zM1 1h1v1H1zM11 1h1v1h-1zM2 2h1v1H2zM10 2h1v1h-1zM4 2h2v1H4zM7 2h2v1H7zM3 3h1v1H3zM9 3h1v1H9zM2 4h1v2H2zM10 4h1v2h-1zM4 4h1v1H4zM8 4h1v1H8zM5 5h1v1H5zM7 5h1v1H7zM2 7h1v2H2zM10 7h1v2h-1zM5 7h1v1H5zM7 7h1v1H7zM4 8h1v1H4zM8 8h1v1H8zM3 9h1v1H3zM9 9h1v1H9zM2 10h1v1H2zM10 10h1v1h-1zM4 10h2v1H4zM7 10h2v1H7zM1 11h1v1H1zM11 11h1v1h-1z'/%3E%3C/svg%3E"
     />
     <link rel="stylesheet" href="helm/fonts.css" />
-    <!-- The look (RetroUI or Helm's original) and day / night, as saved in this browser (theme.js), before the first paint. -->
+    <link rel="stylesheet" href="helm/helm.css" />
+    <link rel="stylesheet" href="helm/cameras.css" />
+    <link rel="stylesheet" href="helm/replay.css" />
+    <!-- Day or night, as saved in this browser (theme.js), before the first paint. -->
     <script>
       (() => {
-        const root = document.documentElement;
-        let look = 'retro';
         try {
-          look = localStorage.getItem('helm-look') === 'classic' ? 'classic' : 'retro';
-          if (localStorage.getItem('helm-theme') === 'dark') root.dataset.theme = 'dark';
+          if (localStorage.getItem('helm-theme') === 'dark') document.documentElement.dataset.theme = 'dark';
         } catch {
-          /* RetroUI by day. */
+          /* By day. */
         }
-        root.dataset.look = look;
-        for (const sheet of ['helm', 'cameras', 'replay'])
-          document.write(
-            `<link rel="stylesheet" data-look-sheet="${sheet}" href="helm/${look === 'classic' ? 'classic-' : ''}${sheet}.css">`,
-          );
       })();
     </script>
   </head>
   <body data-feed="disconnected" data-tab="check">
     <header>
       <div class="brand">
-        <span class="mark" aria-hidden="true">⎈</span>
+        <!-- The company's mark, black by day, the gradient by night (helm.css). Helm's wheel is the tab's icon. -->
+        <img class="logo day" src="helm/brand/ltr-day.png" alt="" width="600" height="324" /><img
+          class="logo night"
+          src="helm/brand/ltr-night.png"
+          alt=""
+          width="600"
+          height="324"
+        />
         <div><span class="name">Helm</span><small id="robot-name">Loading robot…</small></div>
       </div>
       <button
@@ -82,11 +84,12 @@
         <span id="access-pill" class="pill" role="status" hidden></span>
         <button id="access-claim" type="button" hidden>Take control</button>
         <span id="net-pill" class="pill" role="status" hidden></span>
-        <span id="ups-pill" class="pill" role="status" data-tone="muted" title="Reading Minerva's UPS"
-          ><span class="battery" aria-hidden="true"><span class="battery-fill"></span></span
+        <!-- The battery opens Settings → Power, where the UPS, the Jetson and the motors' supply are told in full. -->
+        <button id="ups-pill" class="pill" type="button" data-tone="muted" title="Reading Minerva's UPS">
+          <span class="battery" aria-hidden="true"><span class="battery-fill"></span></span
           ><svg class="bolt" viewBox="0 0 8 12" aria-hidden="true"><path d="M5 0 0 7h3l-1 5 6-8H4z" /></svg
-          ><span id="ups-text">…</span></span
-        >
+          ><span id="ups-text">…</span>
+        </button>
         <span id="mode-pill" class="pill" role="status">Robot mode</span>
         <span id="feed-pill" class="pill" role="status"
           ><span class="dot"></span><span id="feed-text">Not connected</span></span
@@ -109,7 +112,7 @@
         </div>
         <section id="camera-live-view" class="camera-live-view" aria-label="Live physical cameras" hidden>
           <div class="camera-live-heading">
-            <span class="eyebrow">PHYSICAL CAMERAS</span>
+            <span id="camera-live-title" class="eyebrow">PHYSICAL CAMERAS</span>
             <p id="camera-stream-status" role="status">Disconnected</p>
           </div>
           <div class="camera-focus">
@@ -130,9 +133,18 @@
         </div>
         <iframe id="model-view" src="viewer?embed=1" title="Live robot model"></iframe>
         <div id="task-window-note" class="task-window-note" role="status" hidden>
-          <h2>Task scene is in the Minerva simulation window</h2>
-          <p>Use that window to watch the cube, grippers and bucket.</p>
-          <p>Live joint telemetry and session controls remain available in Teleop.</p>
+          <canvas
+            id="sim-overview"
+            class="sim-overview"
+            width="640"
+            height="480"
+            aria-label="Simulated task scene overview"
+          ></canvas>
+          <div class="sim-overview-bar">
+            <span id="sim-overview-status" class="muted"></span>
+            <button id="sim-overview-reset" type="button">Reset view</button>
+          </div>
+          <p class="muted">The simulation draws this view; the wrist and head cameras are in the camera view.</p>
         </div>
         <section id="replay-stage" class="replay-stage" aria-label="Episode replay" hidden>
           <div class="replay-head">
@@ -331,6 +343,15 @@
                 </div>
                 <button id="teleop-session" class="primary">Start session</button>
               </div>
+              <div class="arm-return" id="t-return" role="group" aria-label="Return to zero" hidden>
+                <button
+                  id="t-return-all"
+                  title="Bring both arms from where they rest back to their zero pose, slowly, the left and then the right, and disable them. Helm reads the arms itself first. A live start refuses an arm more than 0.1 rad from its zero pose."
+                >
+                  Return to zero
+                </button>
+                <span id="t-return-status" role="status"></span>
+              </div>
               <ol class="phase-stages" aria-label="Lifecycle stages">
                 <li data-phase-stage="off">Off</li>
                 <li data-phase-stage="idle">Idle</li>
@@ -387,6 +408,23 @@
                 Take over (O)
               </button>
             </div>
+            <div class="policy-start-actions" id="t-policy-task-row">
+              <input
+                id="t-policy-live-task"
+                class="task-input"
+                type="text"
+                maxlength="500"
+                placeholder="Task instruction (Hold first to switch tasks)"
+                aria-label="Running policy task instruction"
+              />
+              <button
+                id="t-policy-task-apply"
+                type="button"
+                title="Switch the running policy's language task instruction while holding or idle"
+              >
+                Set task
+              </button>
+            </div>
             <p id="t-policy-note" class="muted"></p>
             <p id="t-policy-error" class="bad" role="alert" hidden></p>
           </section>
@@ -413,6 +451,17 @@
             </div>
             <p id="grip-readout" class="muted">Start a session to switch it on.</p>
           </section>
+          <section id="t-steady" class="grip-feedback steady-card" aria-labelledby="steady-title">
+            <div class="grip-head">
+              <span id="steady-title" class="eyebrow">STEADY ARMS</span>
+              <div class="steady-levels" role="group" aria-labelledby="steady-title">
+                <button type="button" data-steady="off" aria-pressed="true">Off</button>
+                <button type="button" data-steady="light" aria-pressed="false">Light</button>
+                <button type="button" data-steady="strong" aria-pressed="false">Strong</button>
+              </div>
+            </div>
+            <p id="steady-note" class="muted" role="status">—</p>
+          </section>
           <section id="t-head" class="grip-feedback head-card" aria-labelledby="head-title" hidden>
             <div class="grip-head">
               <span id="head-title" class="eyebrow">HEAD</span>
@@ -424,9 +473,42 @@
               >
                 Zero headset
               </button>
+              <button
+                id="head-restart"
+                type="button"
+                hidden
+                title="Re-arm the faulted head where its receiver holds it; the arms hold meanwhile, and Engage (T) follows with it again"
+              >
+                Restart head
+              </button>
             </div>
             <p id="head-readout" class="muted" role="status">—</p>
             <p id="head-headset" class="muted">—</p>
+            <div id="head-look" hidden>
+              <label class="grip-setting"
+                >Pan <input id="head-pan" type="range" min="-55" max="55" step="1" value="0" /><output
+                  id="head-pan-value"
+                  >0°</output
+                ></label
+              >
+              <label class="grip-setting"
+                >Tilt <input id="head-tilt" type="range" min="-55" max="55" step="1" value="0" /><output
+                  id="head-tilt-value"
+                  >0°</output
+                ></label
+              >
+              <button
+                id="head-look-table"
+                type="button"
+                title="Aim the head at the table where the measured workcell has it; then set it finely with the sliders"
+              >
+                Look at the table
+              </button>
+              <button id="head-look-ahead" type="button" title="Aim the head straight ahead and level">
+                Straight ahead
+              </button>
+              <p id="head-look-note" class="muted">Kept for later sessions.</p>
+            </div>
           </section>
           <div class="panel-head">
             <div class="eyebrow warn" id="t-eyebrow">TELEOP · VIRTUAL RECEIVER · NO MOTORS MOVE</div>
@@ -509,6 +591,12 @@
               >
                 Headset
               </button>
+              <button
+                data-input="agent"
+                title="An AI agent drives the arms through Helm's MCP endpoint, after you Enable (E); recorded, its frames labelled agent"
+              >
+                Agent
+              </button>
             </div>
             <p class="choice-note" id="t-choice-note" hidden></p>
             <div class="teleop-status" id="t-status">
@@ -557,6 +645,16 @@
                 <select id="t-policy-choice" aria-label="Policy"></select>
                 <button id="t-policy-refresh" type="button" title="Read the policies on Minerva again">Refresh</button>
               </div>
+              <div class="policy-start-actions">
+                <input
+                  id="t-policy-task"
+                  class="task-input"
+                  type="text"
+                  maxlength="500"
+                  placeholder="Task instruction (uses the policy's default when blank)"
+                  aria-label="Policy task instruction"
+                />
+              </div>
               <p id="t-policy-status" class="muted" role="status"></p>
             </section>
             <section id="t-headset" class="policy-start headset-card" aria-labelledby="t-headset-title" hidden>
@@ -575,26 +673,75 @@
               </div>
               <p id="t-headset-status" class="muted" role="status"></p>
             </section>
-            <section class="task-workflow" aria-labelledby="task-title">
-              <div class="eyebrow" id="task-mode">BIMANUAL DATA COLLECTION</div>
-              <h2 id="task-title">Cube → handoff → bucket</h2>
-              <p id="task-capability" class="muted">Set up the task before starting the session.</p>
-              <ol id="task-guide">
-                <li>Set up the task. Check both leaders and the saved robot ranges.</li>
-                <li>Start the session, then Idle, Enable and Engage. Both arms and grippers participate.</li>
-                <li>Record; pick up the cube, pass it to the other gripper, then release it into the bucket.</li>
-                <li>Stop recording and check its completion. Shutdown returns the arms; Stop session closes it.</li>
-              </ol>
-              <div class="task-actions" role="group" aria-label="Task and recording">
-                <button id="task-setup">Set up task</button>
-                <button id="task-reset">Reset simulated scene</button>
-                <button id="task-record" class="primary">Record episode</button>
-                <button id="task-stop">Stop recording</button>
+            <section id="t-agent" class="policy-start headset-card" aria-labelledby="t-agent-title" hidden>
+              <div class="policy-start-head">
+                <span class="eyebrow">AGENT</span><b id="t-agent-title">An AI agent drives the arms</b>
               </div>
-              <p id="task-state" role="status">Task not configured.</p>
-              <p id="task-cameras" class="muted" role="status"></p>
-              <p id="task-recording" class="muted" role="status"></p>
+              <p class="muted">
+                An agent connects through Helm's MCP endpoint on this computer (over SSH with Minerva's key). Once the
+                session is started and enabled (Idle I, then Enable E) it may Engage, move the arms, grippers and head
+                in small checked steps, Hold, Return and record. Hold (T), Return (X), Disable (H) and the foot switch
+                stay yours. Its episodes are labelled agent: they are never exported as demonstrations.
+              </p>
+              <label class="agent-grant" id="t-agent-grant-row">
+                <input id="t-agent-grant" type="checkbox" /> Let the agent start live sessions and enable the motors
+              </label>
+              <p id="t-agent-grant-note" class="muted"></p>
+              <div class="headset-arms">
+                <div class="headset-arm" id="t-agent-link"><span>Agent</span><b>—</b><small></small></div>
+                <div class="headset-arm" id="t-agent-move"><span>Move</span><b>—</b><small></small></div>
+              </div>
+              <p id="t-agent-status" class="muted" role="status"></p>
+            </section>
+            <section class="task-workflow" aria-labelledby="task-title">
+              <div class="eyebrow" id="task-title">RECORDING</div>
+              <form id="task-name" class="task-name" autocomplete="off">
+                <label for="task-name-text">Task</label>
+                <div class="task-name-row">
+                  <input
+                    id="task-name-text"
+                    list="task-name-earlier"
+                    maxlength="200"
+                    enterkeyhint="done"
+                    placeholder="What the demonstrations do, in your own words"
+                    aria-describedby="task-name-note"
+                  />
+                  <button id="task-name-use" type="submit" disabled>Use</button>
+                </div>
+                <datalist id="task-name-earlier"></datalist>
+                <p id="task-name-note" class="muted" role="status"></p>
+              </form>
+              <div class="task-actions" role="group" aria-label="Task and recording">
+                <button id="task-setup" hidden>Set up task</button>
+                <button id="task-record" class="task-record" data-action="start_record">
+                  <i aria-hidden="true"></i><span>Record</span><kbd>A</kbd>
+                </button>
+                <button id="task-reset">Reset simulated scene</button>
+              </div>
+              <p id="task-state" role="status">Start a session to record.</p>
+              <p id="task-last" class="muted" hidden></p>
               <p id="task-error" class="bad" role="alert" hidden></p>
+              <details class="task-details">
+                <summary>How to record, and details</summary>
+                <ol id="task-guide">
+                  <li>
+                    Start a session on Live both arms (in the simulator, Set up task first). Check both leaders first.
+                  </li>
+                  <li>Idle, Enable and Engage. Both arms and grippers participate.</li>
+                  <li>
+                    Name the task above in your own words. Each episode records the task named when it starts: change it
+                    between episodes at any time.
+                  </li>
+                  <li>Record, then do the task.</li>
+                  <li>
+                    Finish recording (or pedal A again) and wait for Saved. A failed episode is kept as a partial file:
+                    record the next one.
+                  </li>
+                </ol>
+                <p id="task-capability" class="muted">Every session on Live both arms can record.</p>
+                <p id="task-cameras" class="muted"></p>
+                <p id="task-recording" class="muted"></p>
+              </details>
             </section>
             <section id="calibration" class="camera-calibration" aria-labelledby="calibration-title" hidden>
               <div class="eyebrow">CAMERA CALIBRATION</div>
@@ -783,12 +930,6 @@
             <button id="u-save" title="Save the checked joints' settings as the servo calibration">
               Save selected
             </button>
-            <button
-              id="u-return"
-              title="Bring the chosen arm from where it rests back to its reference, slowly, then disable it. Connect first: the 3D view shows the arm as its drives read it."
-            >
-              Return to reference
-            </button>
             <button id="u-session" class="danger">Start sweep</button>
           </div>
         </section>
@@ -797,8 +938,9 @@
             <span class="eyebrow">REPLAY</span>
             <h1>Recorded episodes</h1>
             <p class="lead">
-              Episodes recorded on Minerva, newest first. Choose one to play it back, then keep it for training or
-              discard it. Replay waits while a recording is running.
+              Episodes recorded on Minerva (in simulation, the simulation's own and generated runs), newest first.
+              Choose one to play it back, then keep it for training or discard it. Replay waits while a recording is
+              running.
             </p>
             <div class="replay-list-head">
               <button id="replay-refresh" type="button">Refresh</button>
@@ -836,16 +978,32 @@
               <span class="eyebrow">ON THE ARMS</span><b id="replay-live-receiver">—</b>
             </div>
             <p class="replay-live-note">
-              The arms follow this episode's recorded commands in a teleop session: Engage (T) first moves them to its
-              first frame at the alignment speed, Hold (T) pauses, Shutdown (X) lowers them. Nothing is recorded.
+              One press plays the shown episode on the arms: Helm powers them, holds them, moves them to its frame at
+              the alignment speed and plays. Then the controls under the cameras are the arms': Pause holds the frame,
+              the speed changes as it plays, and dragging the timeline moves the arms there at the alignment speed.
+              Nothing is recorded.
             </p>
             <div class="replay-review-actions">
-              <select id="replay-live-speed" aria-label="Replay speed on the arms" title="Replay speed on the arms">
-                <option value="0.25">0.25×</option>
-                <option value="0.5" selected>0.5×</option>
-                <option value="1">1×</option>
-              </select>
-              <button id="replay-live-start" type="button" class="primary">Replay on Minerva</button>
+              <button id="replay-live-start" type="button" class="primary">Play on Minerva</button>
+              <select id="replay-live-loop" aria-label="Loop on the arms" title="Loop on the arms"></select>
+            </div>
+            <div id="r-confirm" class="confirm-box" role="alertdialog" aria-labelledby="r-confirm-title" hidden>
+              <b id="r-confirm-title"></b>
+              <ul id="r-confirm-list"></ul>
+              <div class="confirm-actions">
+                <button id="r-confirm-cancel">Cancel</button>
+                <button id="r-confirm-go" class="danger"></button>
+              </div>
+            </div>
+            <p id="replay-live-now" class="replay-live-now" role="status"></p>
+            <div id="replay-live-session" class="replay-review-actions" hidden>
+              <button id="replay-live-return" type="button" title="Return (X): lower the arms to the reference">
+                Return (X)
+              </button>
+              <button id="replay-live-disable" type="button" class="danger" title="Disable (H): cut the arms' torque">
+                Disable (H)
+              </button>
+              <button id="replay-live-stop" type="button">Stop session</button>
             </div>
             <p id="replay-live-status" class="replay-review-status" role="status"></p>
           </div>
@@ -1039,6 +1197,47 @@
                 <p id="camera-status" role="status" aria-live="polite" class="muted"></p>
                 <div id="camera-cards"></div>
               </section>
+              <section id="settings-power" class="settings-group" hidden>
+                <h2>Power</h2>
+                <p class="muted">
+                  What runs Minerva and how it is: the UPS that keeps the Jetson up and shuts it down cleanly before its
+                  battery runs out, the Jetson itself, the arms' motor power as each drive reads it, and the head's
+                  servos. Every value is read, never guessed; one no reader has says where to read it.
+                </p>
+                <div class="power-cards">
+                  <article id="power-ups" class="power-card" aria-labelledby="power-ups-title">
+                    <h3 id="power-ups-title">Jetson UPS</h3>
+                    <div class="power-gauge">
+                      <span class="power-battery" aria-hidden="true"><span id="power-ups-fill"></span></span>
+                      <b id="power-ups-headline">…</b>
+                    </div>
+                    <p id="power-ups-summary" class="power-status"></p>
+                    <dl id="power-ups-rows" class="power-rows"></dl>
+                    <div id="power-ups-notes" class="power-notes muted"></div>
+                    <details id="power-ups-history" class="power-history">
+                      <summary>Recent UPS events</summary>
+                      <ol id="power-ups-events"></ol>
+                    </details>
+                  </article>
+                  <article id="power-jetson" class="power-card" aria-labelledby="power-jetson-title">
+                    <h3 id="power-jetson-title">Jetson</h3>
+                    <p id="power-jetson-status" class="power-status"></p>
+                    <dl id="power-jetson-rows" class="power-rows"></dl>
+                  </article>
+                  <article id="power-arms" class="power-card wide" aria-labelledby="power-arms-title">
+                    <h3 id="power-arms-title">Arm motors</h3>
+                    <p id="power-arms-status" class="power-status"></p>
+                    <p id="power-arms-summary" class="power-figure"></p>
+                    <div id="power-arms-sides" class="power-sides"></div>
+                    <p id="power-arms-note" class="muted"></p>
+                  </article>
+                  <article id="power-head" class="power-card" aria-labelledby="power-head-title">
+                    <h3 id="power-head-title">Head servos</h3>
+                    <p id="power-head-status" class="power-status"></p>
+                    <div id="power-head-servos" class="power-servos"></div>
+                  </article>
+                </div>
+              </section>
               <section id="settings-network" class="settings-group" hidden>
                 <h2>Network</h2>
                 <p class="muted">
@@ -1050,6 +1249,29 @@
                 <ul id="network-lines" class="network-lines"></ul>
                 <button id="network-ap" type="button" disabled>Turn the access point on</button>
                 <p id="network-status" class="muted" role="status" aria-live="polite"></p>
+              </section>
+              <section id="settings-pairing" class="settings-group" hidden>
+                <h2>Paired devices</h2>
+                <p class="muted">
+                  Computers that reach Helm on their own, like the Kitchen. Each logs in with a token of its own, never
+                  with Helm's password. Pair one with a one-time code: it works once, for 10 minutes, and you type it
+                  into that computer. Watch reads Helm and changes nothing; Operate is a device like this one, which
+                  changes anything only once it has control.
+                </p>
+                <ul id="pairing-devices" class="pairing-devices"></ul>
+                <div class="pairing-make">
+                  <label>Name <input id="pairing-name" type="text" maxlength="40" value="kitchen" /></label>
+                  <label
+                    >Access
+                    <select id="pairing-scope">
+                      <option value="watch">Watch: reads only</option>
+                      <option value="operate">Operate: like a logged-in device</option>
+                    </select></label
+                  >
+                  <button id="pairing-make" type="button">Make a one-time code</button>
+                </div>
+                <p id="pairing-code" class="pairing-code" role="status" aria-live="polite" hidden></p>
+                <p id="pairing-status" class="muted" role="status" aria-live="polite"></p>
               </section>
               <section id="settings-headset" class="settings-group" hidden>
                 <h2>Headset</h2>
@@ -1094,18 +1316,6 @@
                 </p>
               </section>
               <section id="settings-display" class="settings-group" hidden>
-                <div class="touch-preference" id="look-preference">
-                  <h2>Look</h2>
-                  <p class="muted" id="look-description">
-                    RetroUI's pixel look, white by day and black at night, or Helm's original dark look. Applies
-                    immediately and is saved in this browser; it does not change robot control.
-                  </p>
-                  <div class="target" role="group" aria-label="Look" aria-describedby="look-description">
-                    <button type="button" data-look-choice="retro" aria-pressed="true">RetroUI</button>
-                    <button type="button" data-look-choice="classic" aria-pressed="false">Original</button>
-                  </div>
-                  <p id="look-status" class="muted" role="status" aria-live="polite"></p>
-                </div>
                 <div class="touch-preference">
                   <h2>Touchscreen layout</h2>
                   <p class="muted" id="touch-description">

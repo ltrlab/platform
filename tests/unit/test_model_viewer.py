@@ -215,10 +215,35 @@ def test_the_headset_gets_a_coarse_copy_of_each_mesh_never_the_3d_view(tmp_path)
     asyncio.run(run())
 
 
+def test_a_paired_computer_gets_the_models_own_urdf_and_its_meshes_names_and_digests(tmp_path):
+    # The Kitchen keeps a copy of the model Helm draws: the URDF as it is, and each mesh by its index.
+    from aiohttp.test_utils import TestClient, TestServer
+    from robot_platform.viewer.server import create_app
+
+    p = profile(tmp_path, mesh=True)
+
+    async def run():
+        async with TestClient(TestServer(create_app([p]))) as client:
+            said = await (await client.get('/api/models/fixture/source')).json()
+            raw = (tmp_path / 'machine.urdf').read_bytes()
+            assert said['urdf'].encode() == raw and said['urdf_sha256'] == hashlib.sha256(raw).hexdigest()
+            assert said['id'] == 'fixture' and said['urdf_name'] == 'machine.urdf'
+            stl = (tmp_path / 'shape.stl').read_bytes()
+            assert said['assets'] == [
+                {'index': 0, 'file': 'package://parts/shape.stl', 'sha256': hashlib.sha256(stl).hexdigest()}
+            ]
+            assert (await client.get('/api/models/missing/source')).status == 404
+            (tmp_path / 'machine.urdf').write_bytes(raw + b' ')  # Changed since it was read: not served as it was.
+            assert (await client.get('/api/models/fixture/source')).status != 200
+
+    asyncio.run(run())
+
+
 def test_http_routes_scoped_assets_post_validation_and_embedded_mount(tmp_path):
     from aiohttp import web
     from aiohttp.test_utils import TestClient, TestServer
     from robot_platform.viewer.server import create_app
+    from yarl import URL
 
     p = profile(tmp_path, mesh=True)
     (tmp_path / '.env').write_text('secret fixture must never be served')
@@ -229,6 +254,13 @@ def test_http_routes_scoped_assets_post_validation_and_embedded_mount(tmp_path):
         async with TestClient(TestServer(parent)) as client:
             assert (await client.get('/preview/')).status == 200
             assert (await client.get('/preview/static/vendor/three.module.js')).status == 200
+            # The viewer's own files are validated by what is in them (page_file), and only they are served.
+            for page in ('/preview/', '/preview/viewer', '/preview/static/viewer.js'):
+                served = await client.get(page)
+                assert served.status == 200 and 'Last-Modified' not in served.headers
+                assert (await client.get(page, headers={'If-None-Match': served.headers['ETag']})).status == 304
+            for name in ('..%2Fserver.py', '%2E%2E/server.py', '', 'vendor'):
+                assert (await client.get(URL(f'/preview/static/{name}', encoded=True))).status == 404, name
             result = await (await client.get('/preview/api/models')).json()
             assert result['selected'] == 'fixture'
             result = await (await client.get('/preview/api/models/fixture')).json()

@@ -4,7 +4,9 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 import gzip
+import hashlib
 import json
+import mimetypes
 from pathlib import Path
 import struct
 import threading
@@ -86,6 +88,54 @@ def read_guide(path):
         raise ValueError('Waiting for a complete calibration frame')
     complete = tail.rsplit(b'\n', 1)[0]
     return json.loads(complete.rsplit(b'\n', 1)[-1])
+
+
+# What a page file is served as, by its ending: Python's own table, not the computer's (Windows keeps one in its
+# registry). The pages are sent with "nosniff", so a browser takes a stylesheet or a script only under its own type.
+PAGE_TYPES = mimetypes.MimeTypes()
+
+
+def read_page_file(path):
+    """(bytes, ETag) of a page file. The ETag is made from the bytes, never from the file's time: every file of a
+    release carries the time 0 (ops/release.py), so a time and a length, which aiohttp makes its own ETag from, are
+    the same in two releases whenever a change keeps a file's length, and a browser would keep the old file."""
+    body = Path(path).read_bytes()
+    return body, f'"{hashlib.sha256(body).hexdigest()[:32]}"'
+
+
+async def page_file(request, path, content_type=None):
+    """The response for a page file: what is in it under its ETag (read_page_file), or 304 where the browser's copy
+    has that ETag. It carries no Last-Modified, so a browser has only the ETag to ask by."""
+    from aiohttp import web
+
+    try:
+        body, etag = await asyncio.to_thread(read_page_file, path)
+    except OSError:
+        raise web.HTTPNotFound() from None
+    if etag in request.headers.get('If-None-Match', ''):
+        return web.Response(status=304, headers={'ETag': etag})
+    kind, encoding = PAGE_TYPES.guess_type(Path(path).name)
+    headers = {'ETag': etag, **({'Content-Encoding': encoding} if encoding else {})}
+    return web.Response(body=body, content_type=content_type or kind or 'application/octet-stream', headers=headers)
+
+
+def page_files(root):
+    """A handler for "<prefix>/{name:.*}": the files in the folder `root`, each as page_file serves it. As with
+    aiohttp's add_static, nothing outside the folder is served and a folder is not listed."""
+    root = Path(root).resolve()
+
+    async def handler(request):
+        from aiohttp import web
+
+        try:
+            path = (root / request.match_info['name']).resolve()
+        except (OSError, ValueError):
+            raise web.HTTPNotFound() from None
+        if not path.is_relative_to(root) or not path.is_file():
+            raise web.HTTPNotFound()
+        return await page_file(request, path)
+
+    return handler
 
 
 class ModelStore:
@@ -306,11 +356,11 @@ def create_app(profiles, selected=None, local_only=True, guide=None, index_html=
 
     app.on_cleanup.append(close)
 
-    async def index(_request):
-        return web.FileResponse(index_html or static / 'index.html')
+    async def index(request):
+        return await page_file(request, index_html or static / 'index.html')
 
-    async def viewer_page(_request):
-        return web.FileResponse(static / 'index.html')
+    async def viewer_page(request):
+        return await page_file(request, static / 'index.html')
 
     async def catalog(_request):
         return web.json_response(
@@ -346,6 +396,12 @@ def create_app(profiles, selected=None, local_only=True, guide=None, index_html=
     async def metadata(request):
         model = await offline(store.model, request.match_info['model'])
         return web.json_response(model.metadata())
+
+    async def source(request):
+        """The model's URDF and its meshes' names and digests (UrdfModel.source): what a paired Kitchen keeps a
+        copy of, with each mesh from /meshes/{index}."""
+        model = await offline(store.model, request.match_info['model'])
+        return web.json_response(await offline(model.source), headers={'Cache-Control': 'no-cache'})
 
     def gzipped(request, body, etag):
         headers = {'ETag': etag, 'Cache-Control': 'no-cache'}
@@ -393,7 +449,7 @@ def create_app(profiles, selected=None, local_only=True, guide=None, index_html=
         model = await offline(store.model, request.match_info['model'])
         if model.profile.limit_review is None:
             raise KeyError('No limit review')
-        return web.FileResponse(model.profile.limit_review, headers={'Content-Type': 'application/json'})
+        return await page_file(request, model.profile.limit_review, content_type='application/json')
 
     app.router.add_get('/', index)
     app.router.add_get('/viewer', viewer_page)
@@ -401,8 +457,9 @@ def create_app(profiles, selected=None, local_only=True, guide=None, index_html=
     app.router.add_get('/api/calibration-guide', calibration_guide)
     app.router.add_get('/api/models/{model}', metadata)
     app.router.add_get('/api/models/{model}/limit-review', limit_review)
+    app.router.add_get('/api/models/{model}/source', source)
     app.router.add_get('/api/models/{model}/meshes/{index}', mesh)
     app.router.add_post('/api/models/{model}/collisions', collision)
     app.router.add_get('/api/models/{model}/runtime-model', runtime_geometry)
-    app.router.add_static('/static', static, show_index=False)
+    app.router.add_get('/static/{name:.*}', page_files(static))
     return app

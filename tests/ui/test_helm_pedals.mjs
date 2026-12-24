@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs/promises';
-const source = await fs.readFile(new URL('../../src/robot_platform/helm/static/pedals.js', import.meta.url), 'utf8');
-const { PedalControls, presentation, recordingLabel, recordingMode, StateOrder } = await import(
-  'data:text/javascript;base64,' + Buffer.from(source).toString('base64')
-);
+import {
+  PedalControls,
+  presentation,
+  recordingLabel,
+  recordingMode,
+  StateOrder,
+} from '../../src/robot_platform/helm/static/pedals.js';
 const clone = (x) => structuredClone(x),
   action = (name, revision = 3) => ({ action: name, label: name, enabled: true, reason: '', revision });
 const base = {
@@ -44,6 +46,18 @@ for (const fault of ['fault', 'recording_fault']) {
   assert.equal(presentation(s).tone, 'fault');
 }
 assert.equal(presentation(base, false).tone, 'fault');
+// After a fault the arms hold where the receiver stopped them: a hold, not a fault, that says how to lower them.
+const heldAfter = {
+  ...base,
+  teleop: { ...base.teleop, state: 'HOLD', held_fault: 'Receiver stopping: limit_violation' },
+};
+assert.equal(presentation(heldAfter).tone, 'hold');
+assert.equal(presentation(heldAfter).label, 'Hold · after a fault');
+assert.match(
+  presentation(heldAfter).detail,
+  /^Receiver stopping: limit_violation\. Held where they stopped: X returns/,
+);
+assert.match(presentation(heldAfter).detail, /move the table first/);
 const ended = clone(base);
 ended.teleop.state = 'DISABLED';
 ended.teleop.pedals.ended = true;
@@ -90,11 +104,20 @@ assert.match(
 );
 assert.match(
   recordingLabel({ recording: { active: true }, last_command: { state: 'pending', action: 'stop_record' } }),
-  /Finishing/,
+  /Saving/,
 );
 assert.equal(recordingLabel({ recording: { state: 'complete', complete: false } }), 'Not recording');
-assert.equal(recordingLabel({ recording: { complete: true } }), 'Complete · saved');
-assert.equal(recordingLabel({ recording: { complete: true, error: 'disk' } }), 'Recording incomplete');
+assert.equal(recordingLabel({ recording: { complete: true } }), 'Not recording · last episode saved');
+assert.equal(recordingLabel({ recording: { complete: true, error: 'disk' } }), 'Last episode failed');
+assert.equal(recordingLabel({ failed: true, recording: { complete: true } }), 'Recording stopped');
+// A press whose start was refused never reads as the episode before it, saved.
+const refused = {
+  error: 'no fresh head pose',
+  recording: { complete: true },
+  last_command: { action: 'start_record', state: 'failed', error: 'no fresh head pose' },
+};
+assert.equal(recordingLabel(refused), 'Recording did not start');
+assert.equal(recordingMode(refused), 'refused');
 // Helm reports task: null until a recording task is set up. The label threw on it, which stopped every render and
 // the session button's handler before its request (2026-10-17): Start session did nothing.
 assert.equal(recordingLabel(null), 'Not recording');
@@ -165,12 +188,23 @@ controls.keyup(key('a'));
 controls.keydown(key('a', { target: { closest: () => ({}) } }));
 controls.keyup(key('a'));
 assert.equal(requests.length, 0);
+// A pedal has no button to look at: a press that cannot act says why, in the visible Teleop workspace only.
+const off = clone(base);
+off.teleop.pedals.actions.a = { ...action('start_record'), enabled: false, reason: 'Waiting for fresh cameras' };
+controls.update(off);
+controls.keydown(key('a'));
+controls.keyup(key('a'));
+assert.equal(requests.length, 0);
+assert.equal(errors.at(-1), 'Pedal A: Waiting for fresh cameras');
+const said = errors.length;
+controls.update(clone(base));
 for (const patch of [{ tab: 'settings' }, { hidden: true }, { confirming: true }]) {
   ctx = { tab: 'teleop', hidden: false, confirming: false, ...patch };
   controls.keydown(key('b'));
   controls.keyup(key('b'));
 }
 assert.equal(requests.length, 0);
+assert.equal(errors.length, said);
 ctx = { tab: 'teleop', hidden: false, confirming: false };
 time += 740;
 assert.equal(controls.offer('c').enabled, false); // Includes original worker age.
@@ -258,6 +292,47 @@ restarted.teleop.pedals.session_id = 'new';
 restarted.teleop.status_at = 1;
 assert.equal(order.accept(restarted, 5), true);
 assert.equal(order.accept(fault, 4), false);
+// Helm held following arms itself: the card says why, not "Hold · enabled" (2026-12-19).
+{
+  const s = clone(base);
+  s.teleop.state = 'HOLD';
+  s.teleop.hold_reason = {
+    cause: 'camera dropped',
+    detail:
+      'Paused: the camera at USB 1-2.2 (05a3:9230) dropped off USB. The arms hold: Engage (T) follows again once it is back.',
+  };
+  const view = presentation(s);
+  assert.equal(view.label, 'Hold · camera dropped');
+  assert.match(view.detail, /dropped off USB/);
+  assert.equal(view.stage, 'hold');
+  s.teleop.pedals.paused = true; // The operator's own pause reads as theirs.
+  assert.equal(presentation(s).label, 'Hold · paused');
+}
+// The loop clears a fault itself: a late command paused the arms, or they are held after a fault. A status it sent
+// after the fault's says so (2026-12-19: the page refused every later status, froze on the fault and went stale).
+{
+  const order = new StateOrder(),
+    fault = clone(base);
+  fault.teleop.fault = 'Receiver stopping: requested_stop · Measured pose exceeds the holding lead bound';
+  fault.teleop.status_at = 21;
+  assert.equal(order.accept(base, 1), true);
+  assert.equal(order.accept(fault, 2), true);
+  const same = clone(base);
+  same.teleop.status_at = 21;
+  assert.equal(order.accept(same, 3), false); // A green status no newer than the fault's.
+  const held = clone(base);
+  Object.assign(held.teleop, { state: 'HOLD', held_fault: fault.teleop.fault, status_at: 22 });
+  assert.equal(order.accept(held, 4), true);
+  assert.equal(presentation(held).label, 'Hold · after a fault');
+  assert.equal(order.accept(fault, 5), false); // The fault's own, older status cannot come back.
+  assert.equal(order.accept(clone(held), 6), true); // The same worker status, a later poll: still shown.
+  const again = clone(fault);
+  again.teleop.status_at = 30;
+  assert.equal(order.accept(again, 7), true); // A new fault latches again.
+  const old = clone(held);
+  old.teleop.status_at = 30;
+  assert.equal(order.accept(old, 8), false);
+}
 // The recording indicator's mode follows the same facts as the label.
 assert.equal(recordingMode(null), 'off');
 assert.equal(recordingMode({ last_command: { state: 'pending', action: 'start_record' } }), 'starting');

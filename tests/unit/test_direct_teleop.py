@@ -267,6 +267,7 @@ def test_live_timing_includes_previous_trace_write_and_ui_and_counts_late_comple
         collision_mode = 'disabled'
         _record = TeleopCore._record
         _flush_latency = TeleopCore._flush_latency
+        _count_recorded = TeleopCore._count_recorded
         finish_cycle = TeleopCore.finish_cycle
         clock = staticmethod(lambda: now[0])
 

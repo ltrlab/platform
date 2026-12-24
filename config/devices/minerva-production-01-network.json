@@ -1,0 +1,8 @@
+{
+  "kind": "device_network",
+  "asset_id": "minerva-production-01",
+  "hostnames": [
+    "minerva"
+  ],
+  "why": "The robot computer's name on the network (mDNS: minerva.local), renamed from aizee-rover on 2026-12-13. It lives here, not in minerva-production-01.json: that file's bytes bind the calibration (the saved joint directions, motor tuning and operator settings), and changing its hostname orphaned all three. ops.ssh.network_names reads this file."
+}

@@ -77,7 +77,9 @@ intrinsics are measured per unit ([WRIST_CAMERA_CALIBRATION.md](../../operator/W
   until a logged discharge measures them. See [UPS_MONITOR.md](UPS_MONITOR.md).
 - **Arm motor power:** a foot switch cuts the arms' motor power. The supply's voltage and current rating are not
   recorded in the repository. No part of the software can cut it (`programmatic_power_cutoff: false`), and the arms
-  are not held when it is cut: the device profile records that they may fall on the test stand.
+  are not held when it is cut: the device profile records that they may fall on the test stand. Each drive reads the
+  supply it runs on (VBUS, parameter `0x701C`): Minerva Check's motor scan records every drive's, and Helm's stopped
+  reader reads one drive's a frame, in turn, for Settings → Power.
 - **Head supply:** the neck's 12 V is **not** cut by the foot switch. Disable (H) in Helm cuts the head's torque.
 - **Stops:** the foot switch, Helm's Disable and Shutdown, and the pedals are described in
   [SAFETY.md](../../operator/SAFETY.md). The ESP-NOW wireless stop bridge was retired and no replacement is installed.

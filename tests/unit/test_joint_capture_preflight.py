@@ -12,7 +12,7 @@ class Reader:
         self.silent, self.late, self.wrong_uid = set(silent), set(silent_after_identity), wrong_uid
         self.calls = []
 
-    def request(self, motor, kind, parameter=None):
+    def request(self, motor, kind, parameter=None, *, repeat=True):
         self.calls.append((motor['name'], kind))
         if motor['name'] in self.silent or (kind != 'identity' and motor['name'] in self.late):
             raise TimeoutError('timed out')
@@ -136,7 +136,7 @@ def test_the_live_audit_keeps_the_can_trace_only_for_the_first_frame_and_rejecte
             super().__init__()
             self.result, self.slow_scans, self.scans = result, slow_scans, 0
 
-        def request(self, motor, kind, parameter=None):
+        def request(self, motor, kind, parameter=None, *, repeat=True):
             if kind == 'stop' and motor is MOTORS[0]:
                 self.scans += 1
                 if self.scans in self.slow_scans:
@@ -170,8 +170,54 @@ def test_the_live_audit_keeps_the_can_trace_only_for_the_first_frame_and_rejecte
         ['events', 'rejected_scan'],
         ['frame'],
     ]
-    assert audit[0]['events'][0] == {'kind': 'identity', 'motor': 'm0'} and len(audit[0]['events']) == 9
+    # The preflight's identity, a stop and a position read for each of the four, and one drive's supply voltage.
+    assert audit[0]['events'][0] == {'kind': 'identity', 'motor': 'm0'} and len(audit[0]['events']) == 10
     assert all(frame['frame']['motors'] for frame in audit if 'frame' in frame)
+    # One drive's supply a frame, in turn (the rejected scan read none): m0, then m1.
+    assert [frame['frame']['supply'] for frame in audit if 'frame' in frame] == [
+        {'name': 'm0', 'supply_v': 0},
+        {'name': 'm1', 'supply_v': 0},
+        {'name': 'm2', 'supply_v': 0},
+    ]
+
+
+def test_checks_scan_reads_each_drives_supply_and_a_drive_without_one_reads_unknown():
+    class Supplied(Reader):
+        def request(self, motor, kind, parameter=None, *, repeat=True):
+            if parameter == 0x701C:
+                self.calls.append((motor['name'], 'supply'))
+                if motor['name'] == 'R1':
+                    raise RuntimeError('Wrong parameter reply')
+                return 47.5 + motor['id'] / 10
+            return super().request(motor, kind, parameter)
+
+    reader = Supplied()
+    rows = live_scan(reader, TWO_BUSES)
+    assert [row['supply_v'] for row in rows] == [47.6, 47.7, 47.8, 47.6, None, 47.8]
+    buses = [name[0] for name, _ in reader.calls]
+    assert all(a != b for a, b in zip(buses, buses[1:]))  # Still alternating, one adapter answering at a time.
+    assert all('supply_v' not in row for row in live_scan(Reader(), TWO_BUSES, power_on=False))
+
+
+def test_the_live_streams_supply_read_is_asked_once_and_ends_after_a_drive_does_not_answer():
+    from robot_platform.control.joint_capture import SUPPLY, stopped_exchange, supply_reading
+    from robot_platform.control.mechanical_zero import READ_PARAMETERS, StoppedMaintenance, maintenance_frame
+
+    assert SUPPLY == 0x701C and SUPPLY in READ_PARAMETERS
+    assert maintenance_frame(4, 0xAA, 'read', SUPPLY)[0] >> 24 == 17  # A parameter read, never a write.
+    asked = []
+
+    def exchange(bus, frame, kind, parameter):
+        asked.append(parameter)
+        raise TimeoutError('no reply')
+
+    reader = StoppedMaintenance(stopped_exchange(exchange), sleep=lambda _: None)
+    assert supply_reading(reader, MOTORS[0]) is None and asked == [SUPPLY]  # Once: no second wait in a frame.
+    with pytest.raises(TimeoutError):
+        reader.request(MOTORS[0], 'read', 0x7019)
+    assert asked == [SUPPLY, 0x7019, 0x7019]  # Other reads still get their one repeat.
+    with pytest.raises(ValueError):
+        stopped_exchange(exchange)('canL', None, 'read', 0x7018)  # The current limit stays off the reader's list.
 
 
 def test_each_scan_row_carries_the_temperature_its_stop_reply_reported():

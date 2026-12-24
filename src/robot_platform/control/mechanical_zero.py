@@ -22,7 +22,8 @@ from datetime import datetime, timezone
 ZERO_DATA = bytes([1, 0, 0, 0, 0, 0, 0, 0])
 SAVE_DATA = bytes(range(1, 9))
 POWER_ON_RANGE_DATA = struct.pack('<HH', 0x7029, 0) + bytes([1, 0, 0, 0])  # zero_sta := 1, −π…π.
-READ_PARAMETERS = {0x7005, 0x7019, 0x701B, 0x7029, 0x2021, 0x2024}
+# Reads only. 0x701C is VBUS, the drive's supply voltage (a float, volts), for Helm's Settings → Power.
+READ_PARAMETERS = {0x7005, 0x7019, 0x701B, 0x701C, 0x7029, 0x2021, 0x2024}
 # One-byte values: the run mode, and zero_sta, the window a drive puts its angle in at power-on
 # (0: 0…2π, the factory default; 1: −π…π).
 BYTE_PARAMETERS = {0x7005, 0x7029}
@@ -66,12 +67,13 @@ class StoppedMaintenance:
     def __init__(self, exchange, *, host=0xAA, sleep=time.sleep):
         self.exchange, self.host, self.sleep = exchange, host, sleep
 
-    def request(self, motor, kind, parameter=None):
+    def request(self, motor, kind, parameter=None, *, repeat=True):
+        """`repeat` False: a read that times out raises at once, for a caller that cannot wait twice."""
         frame = maintenance_frame(motor['id'], self.host, kind, parameter)
         try:
             arb, data = self.exchange(motor['bus'], frame, kind, parameter)
         except TimeoutError:
-            if kind in ('zero', 'save', 'power_on_range'):
+            if kind in ('zero', 'save', 'power_on_range') or not repeat:
                 raise
             # One bounded repeat of an idempotent stopped diagnostic. Transport
             # drains prior queued frames before each transaction. This never

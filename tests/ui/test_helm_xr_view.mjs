@@ -285,7 +285,7 @@ const links = [
 ];
 assert.deepEqual(otherLinks(links, '198.51.100.43:8760'), [{ where: "Minerva's access point", url: links[1].url }]);
 assert.deepEqual(otherLinks(links, '192.0.2.1:8760'), [{ where: 'the network', url: links[0].url }]);
-assert.deepEqual(otherLinks(links, 'aizee-rover.local:8760').length, 2);
+assert.deepEqual(otherLinks(links, 'minerva.local:8760').length, 2);
 assert.deepEqual(otherLinks(undefined, 'x'), []);
 assert.deepEqual(otherLinks([{ mode: 'network', url: 'not a url' }], 'x'), []);
 

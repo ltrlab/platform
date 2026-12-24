@@ -20,7 +20,8 @@ Frames, each a 4-byte length and a msgpack body (helm.edge), from Helm to the br
     ['beat'] | ['link', id, {profile, key, robot: [address, port], real}] | ['link_stop', id]
     | ['leaders_open', id, {profile, rate_hz}] | ['leaders_close', id]
 and from the bridge:
-    ['hello', {version, host, ...}] (answered by ['welcome', {version, machine_id, host}]) | ['beat'] | ['link_up', id] | ['link_report', id, report]
+    ['hello', {version, host, ...}] (answered by ['welcome', {version, machine_id, host, addresses, path}])
+    | ['beat'] | ['link_up', id] | ['link_report', id, report]
     | ['leaders_up', id] | ['leaders', id, {leader: sample}] | ['error', id, message]
 """
 
@@ -179,6 +180,7 @@ class BridgeHub:
             ):
                 _send(sock, self._send_lock, ['error', None, f'This Helm speaks bridge version {VERSION}'])
                 return
+            path = self.path_of(first.get('peer'))
             # The bridge pins this computer's host key; its key may only run the relay, so it checks the machine
             # id here instead of over SFTP (ops.ssh.pinned).
             _send(
@@ -191,10 +193,10 @@ class BridgeHub:
                         'machine_id': self.machine_id,
                         'host': socket.gethostname(),
                         'addresses': self.addresses(),
+                        'path': path,
                     },
                 ],
             )
-            path = self.path_of(first.get('peer'))
             with self._lock:
                 previous, self._sock = self._sock, sock
                 self.info, self.peer = dict(hello[1]), first.get('peer')

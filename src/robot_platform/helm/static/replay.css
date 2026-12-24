@@ -279,6 +279,11 @@ body[data-touch='on'] .replay-controls select {
   display: flex;
   gap: 10px;
 }
+/* ON THE ARMS's main button and Return/Disable/Stop row hide with no session to act on (display: flex would keep them). */
+.replay-review-actions[hidden],
+.replay-review-actions button[hidden] {
+  display: none;
+}
 .replay-review-actions button {
   flex: 1;
 }
@@ -316,6 +321,26 @@ body[data-touch='on'] .replay-list-head select {
   font-size: 16px;
   padding: 3px 6px;
   flex: none;
+}
+.replay-live-now {
+  margin: 0;
+  min-height: 18px;
+  font-size: 14px;
+}
+.replay-live-now[data-tone='good'] {
+  color: var(--good);
+}
+.replay-live-now[data-tone='warn'] {
+  color: var(--warn);
+}
+.replay-live-now[data-tone='bad'] {
+  color: var(--bad);
+}
+/* While the arms play the episode shown, the controls under the cameras are theirs. */
+.replay-stage[data-arms='true'] .replay-controls {
+  outline: 2px solid var(--warn);
+  outline-offset: 4px;
+  border-radius: 6px;
 }
 .live-replay {
   margin: 12px 20px 4px;

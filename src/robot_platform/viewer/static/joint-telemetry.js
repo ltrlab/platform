@@ -285,17 +285,22 @@ export function gaugeSpec(row) {
 }
 
 // Colours and label type drawn into the 3D scene: a dark background (the standalone viewer, and Helm at night) or a
-// light one (Helm by day), in Helm's pixel font, and Helm's original look (dark, system font). Helm sets the embedded
-// viewer's <html data-look> and data-theme; callers read them each frame, so a switch shows at once. All keep the
-// same meanings: grey range, reference tick, blue travel, needle, violet torque, heat ramp. Label type: Minecraft is
-// sharp only at 16 px (helm/fonts.css), with Monocraft for the symbols it lacks; `baseline` centres digits in a chip.
+// light one (Helm by day), in Helm's type. The embedded viewer's <html> carries data-look and data-theme, which
+// Helm changes; callers read them each frame, so a switch shows at once. All keep the
+// same meanings: grey range, reference tick, blue travel, needle, violet torque, heat ramp. Label type: Helm's
+// (helm/fonts.css) at 16 px; `baseline`, half its capital height, centres digits in a chip.
 const HEAT_STOPS = [
   [0, 0xb4c8dc],
   [0.5, 0xb4c8dc],
   [0.8, 0xf2c380],
   [1, 0xff5a5a],
 ];
-const PIXEL_TYPE = { family: 'Minecraft, Monocraft, system-ui, sans-serif', px: 16, weight: 400, baseline: 0.375 };
+const PIXEL_TYPE = {
+  family: "'Atkinson Hyperlegible Next', system-ui, sans-serif",
+  px: 16,
+  weight: 400,
+  baseline: 0.334,
+};
 const DARK = {
   name: 'dark',
   grid: [0x4a4f56, 0x2a2d32],
@@ -342,18 +347,17 @@ export const SCENE_THEMES = {
       stale: '#8a7a68',
     },
   },
-  classic: { ...DARK, name: 'classic', type: { family: 'system-ui, sans-serif', px: 12, weight: 600, baseline: 0.35 } },
 };
-// Helm's RetroUI look outlines the model in black (outline.js), by day and night; its original look and the
-// standalone viewer draw it without. `width`: CSS pixels each side of an edge; `depth`: the share of the distance a
+// Helm's look outlines the model in black (outline.js), by day and night; the standalone viewer draws it
+// without. `width`: CSS pixels each side of an edge; `depth`: the share of the distance a
 // depth jump must reach; `normal`: 1 - cos of the turn a crease must reach.
 export const OUTLINE = Object.freeze({ color: 0x000000, width: 1, depth: 0.02, normal: 0.5, opacity: 1 });
 export function sceneOutline(doc = globalThis.document) {
-  return doc?.documentElement?.dataset?.look === 'retro' ? OUTLINE : null;
+  return doc?.documentElement?.dataset?.look === 'helm' ? OUTLINE : null;
 }
 export function sceneTheme(doc = globalThis.document) {
   const data = doc?.documentElement?.dataset;
-  return SCENE_THEMES[data?.look === 'classic' ? 'classic' : data?.theme === 'light' ? 'light' : 'dark'];
+  return SCENE_THEMES[data?.theme === 'light' ? 'light' : 'dark'];
 }
 
 // Temperature as a share of its limit: pale slate up to half, amber by 80%, red at the limit. `stops`: the scene

@@ -64,10 +64,11 @@ tools and the older AIZEE path.
 
 | Folder | Contents |
 |---|---|
-| `sim/` | Task-scene probes: workcell reach, demonstrator reach map, layout trials and refusals, fiducial and head-depth checks and renders. For the generation line, [SIM_GENERATION.md](../docs/simulation/SIM_GENERATION.md). `grab_head_depth.py` runs on the Jetson, read-only. |
+| `sim/` | Task-scene probes: workcell reach, demonstrator reach map, layout trials and refusals, fiducial and head-depth checks and renders. `helm_sim_timing.py` records `helm --sim`'s task scene on the wall clock (loop ticks, scene iteration rate, achieved record rate; `--watch` with Helm's camera relay watching, `--headset` asking for the head's depth too): a local timing record, not a gate test. `scene_step_cost.py` times the scene's physics steps alone and records them, so a change can be compared with the code before it bit for bit, every step. For the generation line, [SIM_GENERATION.md](../docs/simulation/SIM_GENERATION.md). `grab_head_depth.py` runs on the Jetson, read-only. |
 | `fiducials/` | Table tag labels: render, print (Brother QL-800, 300 dpi) and a synthetic decode check. See [TABLE_FIDUCIALS](../docs/operator/TABLE_FIDUCIALS.md). |
 | `splat/` | Gaussian-splat training for the headset (WSL2 on the operator station). Its headers name the station by hostname; see [HEADSET_3D_PLAN.md](../docs/architecture/HEADSET_3D_PLAN.md). |
 | `training_server/` | Scripts for the GPU training server, never run on the robot. See its [README](training_server/README.md). |
+| `training_pc/` | Teach a policy on one PC, from simulated demonstrations or the robot's, score it in simulation and report to The Kitchen. See its [README](training_pc/README.md). |
 | `maintenance/gs_usb/` | A candidate gs_usb driver backport for the USB-CAN adapters, one unit's investigation. See its README. |
 
 ## AIZEE (the earlier robot)

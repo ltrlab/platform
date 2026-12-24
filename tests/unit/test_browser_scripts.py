@@ -5,6 +5,7 @@ it parses the file as CommonJS first. Checked as a module, as the page loads it,
 """
 
 from pathlib import Path
+import re
 import shutil
 import subprocess
 
@@ -18,6 +19,20 @@ SCRIPTS = sorted(
 
 def test_every_page_script_is_checked():
     assert {p.name for p in SCRIPTS} >= {'helm.js', 'settings.js', 'viewer.js'}
+
+
+def test_every_element_helm_js_names_is_on_its_page():
+    """A $('id') with no element is null, and the first property set on it throws: render() then stops on every poll,
+    the views after it never draw, and the page says the server is unreachable (Tune's Return button, removed from
+    index.html in a23096f and still set in helm.js until 2026-12-15)."""
+    static = ROOT / 'src/robot_platform/helm/static'
+    page = set(re.findall(r'\bid="([^"]+)"', (static / 'index.html').read_text(encoding='utf-8')))
+    made = set()
+    for script in static.glob('*.js'):
+        made |= set(re.findall(r"""\bid\s*[:=]\s*['"`]([A-Za-z0-9_-]+)['"`]""", script.read_text(encoding='utf-8')))
+    named = set(re.findall(r"""\$\(\s*'([A-Za-z0-9_-]+)'\s*\)""", (static / 'helm.js').read_text(encoding='utf-8')))
+    assert len(named) > 200
+    assert sorted(named - page - made) == []
 
 
 @pytest.mark.parametrize('script', SCRIPTS, ids=lambda path: path.name)
@@ -45,12 +60,26 @@ def test_task_viewer_unloads_duplicate_rendering_and_restores_after_stop():
     assert result.returncode == 0, result.stderr.decode(errors='replace')[-1200:]
 
 
+def test_the_simulation_overview_streams_and_asks_only_while_shown_and_orbits_its_view():
+    node = shutil.which('node')
+    assert node, 'Node.js is required to check the browser lifecycle'
+    result = subprocess.run([node, str(ROOT / 'tests/ui/test_helm_sim_overview.mjs')], capture_output=True, timeout=60)
+    assert result.returncode == 0, result.stderr.decode(errors='replace')[-1200:]
+
+
 def test_capture_failure_locks_following_but_keeps_disable_shutdown_and_stop():
     node = shutil.which('node')
     assert node, 'Node.js is required to check the browser lifecycle'
     result = subprocess.run(
         [node, str(ROOT / 'tests/ui/test_helm_capture_failure.mjs')], capture_output=True, timeout=60
     )
+    assert result.returncode == 0, result.stderr.decode(errors='replace')[-1200:]
+
+
+def test_the_task_card_records_in_any_session_says_why_not_and_goes_on_after_a_failed_episode():
+    node = shutil.which('node')
+    assert node, 'Node.js is required to check the browser lifecycle'
+    result = subprocess.run([node, str(ROOT / 'tests/ui/test_helm_task_card.mjs')], capture_output=True, timeout=60)
     assert result.returncode == 0, result.stderr.decode(errors='replace')[-1200:]
 
 
@@ -107,6 +136,13 @@ def test_the_ups_pill_and_banner_say_what_the_battery_is_doing():
     assert result.returncode == 0, result.stderr.decode(errors='replace')[-2000:]
 
 
+def test_the_power_page_tells_the_ups_the_jetson_and_the_motors_supply_from_what_was_read():
+    node = shutil.which('node')
+    assert node, 'Node.js is required to check the Power page'
+    result = subprocess.run([node, str(ROOT / 'tests/ui/test_helm_power.mjs')], capture_output=True, timeout=60)
+    assert result.returncode == 0, result.stderr.decode(errors='replace')[-2000:]
+
+
 def test_policy_mode_choices_and_card_text():
     node = shutil.which('node')
     assert node, 'Node.js is required to check the policy mode page'
@@ -118,6 +154,13 @@ def test_teleop_modes_choose_the_cards_and_a_calibrate_pause_takes_one_still():
     node = shutil.which('node')
     assert node, 'Node.js is required to check the teleop modes'
     result = subprocess.run([node, str(ROOT / 'tests/ui/test_helm_teleop_mode.mjs')], capture_output=True, timeout=60)
+    assert result.returncode == 0, result.stderr.decode(errors='replace')[-2000:]
+
+
+def test_the_agent_card_says_who_is_connected_and_what_it_moves():
+    node = shutil.which('node')
+    assert node, 'Node.js is required to check the agent card'
+    result = subprocess.run([node, str(ROOT / 'tests/ui/test_helm_agent_card.mjs')], capture_output=True, timeout=60)
     assert result.returncode == 0, result.stderr.decode(errors='replace')[-2000:]
 
 

@@ -36,6 +36,34 @@ def robot_identity(profile_path=DEFAULT_PROFILE):
     return device, plan['connection'], profile_path.parent
 
 
+def network_names(profile_path=DEFAULT_PROFILE):
+    """The robot computer's names on the network (mDNS, without .local), newest first: those in the device file's
+    network file (`<device>-network.json` beside it), then the name the device file records. The device file's bytes
+    bind the calibration (control.joint_calibration.load_plan's bindings: the saved joint directions, motor tuning and
+    operator settings), so a renamed unit's new name goes in the network file, never the device file: renaming
+    Minerva there orphaned all three (2026-12-13)."""
+    profile_path = Path(profile_path).resolve()
+    plan = json.loads(profile_path.read_text(encoding='utf-8'))
+    device_path = profile_path.parent / plan['device']
+    device = json.loads(device_path.read_text(encoding='utf-8'))
+    names = []
+    network = device_path.with_name(device_path.stem + '-network.json')
+    if network.is_file():
+        document = json.loads(network.read_text(encoding='utf-8'))
+        hostnames = document.get('hostnames')
+        if (
+            document.get('kind') != 'device_network'
+            or document.get('asset_id') != device.get('asset_id')
+            or not isinstance(hostnames, list)
+            or not all(isinstance(name, str) and name and '.' not in name for name in hostnames)
+        ):
+            raise ValueError(f'{network.name} must name this asset and list its host names')
+        names.extend(hostnames)
+    if device.get('hostname'):
+        names.append(device['hostname'])
+    return list(dict.fromkeys(names))
+
+
 def pinned(profile_path=DEFAULT_PROFILE, *, address=TETHER, timeout=8.0, key=None):
     """An SSH client to the robot computer whose host key is the profile's (`key`: a private key file instead of the
     profile's). connect() also checks the machine id; a key restricted to one command (the GELLO bridge's relay)

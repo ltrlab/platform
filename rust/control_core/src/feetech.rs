@@ -19,8 +19,14 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::f64::consts::TAU;
+use std::time::Duration;
 
 pub const RESOLUTION: f64 = 4096.0;
+/// A powered head parked before its torque goes (FeetechHardware::park): each servo's goal stepped this fast, for at
+/// most PARK_SERVO_S, one servo after the other; PARK_PERIOD between steps where no loop gives one.
+pub const PARK_SPEED_RAD_S: f64 = 0.5;
+pub const PARK_SERVO_S: f64 = 4.0;
+pub const PARK_PERIOD: Duration = Duration::from_millis(10);
 pub const STS3250: u16 = 2825;
 /// The fastest Goal_Position a servo is driven at, in steps/s (~4.6 rad/s): above the STS3250's
 /// no-load speed at 12 V, so it never limits a valid command.
@@ -138,6 +144,36 @@ impl TemperatureCheck {
     }
 }
 
+/// One servo's supply and load as it reported them: the newest and lowest input voltage, and the most load. A servo
+/// stopped answering one state read on 2026-12-20 (the tilt, lifting the head) and nothing showed whether it had sagged
+/// or browned out; this does, next time.
+#[derive(Clone, Copy, Debug, Default, Serialize)]
+pub struct SupplyCheck {
+    /// Input voltage, decivolts (Present_Voltage): the newest reading and the lowest.
+    pub voltage_dv: Option<u8>,
+    pub lowest_voltage_dv: Option<u8>,
+    /// The largest Present_Load magnitude, per mille of full load.
+    pub peak_load_permille: u16,
+}
+impl SupplyCheck {
+    fn observe(&mut self, voltage_dv: u8, load: i32) {
+        self.voltage_dv = Some(voltage_dv);
+        self.lowest_voltage_dv = Some(
+            self.lowest_voltage_dv
+                .map_or(voltage_dv, |low| low.min(voltage_dv)),
+        );
+        self.peak_load_permille = self
+            .peak_load_permille
+            .max(load.unsigned_abs().min(u32::from(u16::MAX)) as u16);
+    }
+}
+
+/// Why a state read failed: a reply missing or garbled (asked for once more), or the adapter itself.
+enum StateRead {
+    Reply(String),
+    Adapter(String),
+}
+
 /// A half-duplex serial bus: requests out, replies back, strictly one exchange at a time.
 pub trait SerialPort {
     /// Drop anything unread (a late reply must not be taken for the next one).
@@ -214,15 +250,25 @@ pub struct FeetechHardware<P: SerialPort> {
     now_ms: u64,
     pub requests: u64,
     pub replies: u64,
+    /// State reads asked again after a reply was missing or garbled, and why the last one was.
+    pub read_retries: u64,
+    pub last_retried: Option<String>,
     pub reply_timeout_us: u64,
     virtual_enable: bool,
     reference: Option<crate::reference::Gate>,
     failure: Option<String>,
     dropped: Option<String>,
     temperatures: Vec<TemperatureCheck>,
+    supplies: Vec<SupplyCheck>,
+    /// Park a powered head before the torque goes when this is dropped (an error or a panic ending the service):
+    /// the head service sets it for a live head (head_service::run).
+    pub park_on_drop: bool,
 }
 impl<P: SerialPort> Drop for FeetechHardware<P> {
     fn drop(&mut self) {
+        if self.park_on_drop {
+            self.park(PARK_PERIOD, true);
+        }
         let _ = self.disable();
     }
 }
@@ -253,17 +299,115 @@ impl<P: SerialPort> FeetechHardware<P> {
             now_ms: 0,
             requests: 0,
             replies: 0,
+            read_retries: 0,
+            last_retried: None,
             reply_timeout_us: 4000 + 1000 * n as u64,
             virtual_enable: false,
             reference: None,
             failure: None,
             dropped: None,
             temperatures: vec![TemperatureCheck::default(); n],
+            supplies: vec![SupplyCheck::default(); n],
+            park_on_drop: false,
         })
+    }
+    /// Where each servo rested when its reference was checked (the pose its session started at, where the head rests
+    /// limp), as a joint position, with its tolerance; empty without a reference (observation, a virtual bus).
+    pub fn rest(&self) -> Vec<(f64, f64)> {
+        let Some(gate) = &self.reference else {
+            return Vec::new();
+        };
+        self.servos
+            .iter()
+            .zip(gate.positions())
+            .map(|(servo, (raw, tolerance))| {
+                let joint = servo.direction * (raw * RESOLUTION / TAU - servo.zero_steps) * TAU
+                    / RESOLUTION;
+                (joint, tolerance)
+            })
+            .collect()
+    }
+    /// A powered head taken down to where it rests before its torque goes, so it is never dropped from where it was
+    /// held: one servo at a time in roster order (the pan to its rest, then the tilt down, as Return goes), its goal
+    /// stepped at PARK_SPEED_RAD_S with the P/D it was holding with, until it reads within its rest's tolerance or
+    /// PARK_SERVO_S passes. A head faulted mid-session and held straight ahead fell when its receiver closed with its
+    /// lowering failed (2026-12-14). `real_time` waits out each `period` (a real bus); a virtual bus only advances.
+    /// True if it moved the head; false with nothing to do (limp, no rest known, observation). It never fails: a
+    /// servo that cannot be read or commanded ends it, and the disable that follows still runs.
+    pub fn park(&mut self, period: Duration, real_time: bool) -> bool {
+        let rest = self.rest();
+        let n = self.servos.len();
+        if !self.transmit || !self.enabled || rest.len() != n || !self.torque.iter().any(|&on| on) {
+            return false;
+        }
+        let period_ms = (period.as_millis() as u64).max(1);
+        let mut feedback = vec![JointFeedback::default(); n];
+        if self
+            .read_inner(self.now_ms + period_ms, &mut feedback)
+            .is_err()
+        {
+            return false;
+        }
+        // Its gains as it holds: a servo left limp stays limp.
+        let gains: Vec<(f64, f64)> = self
+            .gains
+            .iter()
+            .zip(&self.torque)
+            .map(|(gains, &on)| match (gains, on) {
+                (Some((p, d)), true) => (f64::from(*p), f64::from(*d)),
+                _ => (0.0, 0.0),
+            })
+            .collect();
+        let mut goals: Vec<f64> = feedback.iter().map(|f| f.position).collect();
+        let step = PARK_SPEED_RAD_S * period.as_secs_f64();
+        let ticks = (PARK_SERVO_S / period.as_secs_f64()).ceil() as usize;
+        let mut moved = false;
+        for i in 0..n {
+            if gains[i].0 <= 0.0 {
+                continue;
+            }
+            let (target, tolerance) = rest[i];
+            for _ in 0..ticks {
+                if goals[i] == target && (feedback[i].position - target).abs() <= tolerance {
+                    break;
+                }
+                goals[i] += (target - goals[i]).clamp(-step, step);
+                let commands: Vec<JointCommand> = goals
+                    .iter()
+                    .zip(&gains)
+                    .map(|(&position, &(kp, kd))| JointCommand {
+                        position,
+                        velocity: 0.0,
+                        effort: 0.0,
+                        kp,
+                        kd,
+                    })
+                    .collect();
+                if self.apply_inner(&commands).is_err() {
+                    return moved;
+                }
+                moved = true;
+                if real_time {
+                    std::thread::sleep(period);
+                }
+                self.port.advance(period.as_secs_f64());
+                if self
+                    .read_inner(self.now_ms + period_ms, &mut feedback)
+                    .is_err()
+                {
+                    return moved;
+                }
+            }
+        }
+        moved
     }
     /// Per servo, its temperature readings taken and held back.
     pub fn temperatures(&self) -> &[TemperatureCheck] {
         &self.temperatures
+    }
+    /// Per servo, its newest and lowest input voltage and its most load.
+    pub fn supplies(&self) -> &[SupplyCheck] {
+        &self.supplies
     }
     pub fn failure(&self) -> Option<&str> {
         self.failure.as_deref()
@@ -325,28 +469,49 @@ impl<P: SerialPort> FeetechHardware<P> {
         }
         self.send(&instruction(BROADCAST, SYNC_WRITE, &params))
     }
-    /// The state block of every servo, in roster order.
+    /// The state block of every servo, in roster order. A reply missing or garbled is asked for once more at once, in
+    /// the same tick: on 2026-12-20 the tilt missed one reply as Return lifted the head, and the fault that followed cut
+    /// the torque and dropped it. The servos hold their last goal meanwhile (they keep no watchdog), and the late tick
+    /// is counted, never a stop. A second miss in a row fails as one did before; so does the adapter failing.
     fn read_states(&mut self) -> Result<Vec<(u8, [u8; STATE_BYTES])>, String> {
+        match self.read_states_once() {
+            Err(StateRead::Reply(reason)) => {
+                self.read_retries += 1;
+                self.last_retried = Some(reason);
+                self.read_states_once().map_err(|failure| match failure {
+                    StateRead::Reply(reason) => format!("{reason}, and again when read once more"),
+                    StateRead::Adapter(reason) => reason,
+                })
+            }
+            Err(StateRead::Adapter(reason)) => Err(reason),
+            Ok(states) => Ok(states),
+        }
+    }
+    fn read_states_once(&mut self) -> Result<Vec<(u8, [u8; STATE_BYTES])>, StateRead> {
         let mut params = vec![STATE_START, STATE_BYTES as u8];
         params.extend(self.servos.iter().map(|s| s.id));
-        self.send(&instruction(BROADCAST, SYNC_READ, &params))?;
+        self.send(&instruction(BROADCAST, SYNC_READ, &params))
+            .map_err(StateRead::Adapter)?;
         let size = STATE_BYTES + 6;
         let mut replies = vec![0u8; size * self.servos.len()];
         let got = self
             .port
             .receive(&mut replies, self.reply_timeout_us)
-            .map_err(|_| "serial read failed".to_string())?;
+            .map_err(|_| StateRead::Adapter("serial read failed".to_string()))?;
         let mut states = Vec::with_capacity(self.servos.len());
         for (i, servo) in self.servos.iter().enumerate() {
             let reply = &replies[i * size..((i + 1) * size).min(got.max(i * size))];
             if reply.len() < 3 || reply[2] != servo.id {
-                return Err(format!(
-                    "{}: no reply to the state read (servo id {})",
-                    servo.name, servo.id
-                ));
+                // How many bytes came tells a silent servo (none of its own) from a garbled reply.
+                return Err(StateRead::Reply(format!(
+                    "{}: no reply to the state read (servo id {}; {got} of {} bytes arrived)",
+                    servo.name,
+                    servo.id,
+                    replies.len()
+                )));
             }
             let (error, data) = parse_status(reply, servo.id, STATE_BYTES)
-                .map_err(|e| format!("{}: {e}", servo.name))?;
+                .map_err(|e| StateRead::Reply(format!("{}: {e}", servo.name)))?;
             let mut block = [0u8; STATE_BYTES];
             block.copy_from_slice(data);
             states.push((error, block));
@@ -414,6 +579,7 @@ impl<P: SerialPort> FeetechHardware<P> {
                 temperature: block[63 - 40],
                 error,
             };
+            self.supplies[i].observe(reading.voltage_dv, reading.load);
             let servo = &self.servos[i];
             if !reading.locked && self.transmit {
                 return Err(format!(
@@ -585,6 +751,8 @@ pub mod sim {
     pub struct SimServo {
         pub memory: [u8; 128],
         pub silent: bool,
+        /// Replies it leaves out before answering again (a missed reply).
+        pub misses: u32,
         pub error_bits: u8,
         pub speed_steps: f64,
         position: f64,
@@ -606,6 +774,7 @@ pub mod sim {
             Self {
                 memory,
                 silent: false,
+                misses: 0,
                 error_bits: 0,
                 speed_steps: 2900.0,
                 position: f64::from(steps),
@@ -659,6 +828,10 @@ pub mod sim {
             }
         }
         fn reply(&mut self, index: usize, params: &[u8]) {
+            if self.servos[index].misses > 0 {
+                self.servos[index].misses -= 1;
+                return;
+            }
             let servo = &self.servos[index];
             if servo.silent {
                 return;
@@ -874,7 +1047,17 @@ mod tests {
         let mut feedback = [JointFeedback::default(); 2];
         hw.port.servos[1].silent = true;
         assert!(hw.read(0, &mut feedback).is_err());
-        assert!(hw.failure().unwrap().contains("head_tilt: no reply"));
+        // The pan's reply came, the tilt's did not: a silent servo, not a garbled reply.
+        let size = STATE_BYTES + 6;
+        assert_eq!(
+            hw.failure().unwrap(),
+            format!(
+                "head_tilt: no reply to the state read (servo id 2; {size} of {} bytes arrived), \
+                 and again when read once more",
+                2 * size
+            )
+        );
+        assert_eq!(hw.read_retries, 1);
         let mut hot = head(true);
         hot.port.servos[0].error_bits = 4;
         hot.read(0, &mut feedback).unwrap();
@@ -949,6 +1132,75 @@ mod tests {
         assert_eq!(hw.reference_status(), "consumed");
     }
 
+    /// A head made ready at its rest (pan at 2048 steps, tilt at 1000), enabled, then raised: the pan turned to 2300
+    /// steps and the tilt up to 1500, held with the gains a session holds it with.
+    fn raised_head() -> FeetechHardware<SimBus> {
+        let mut hw = head(true);
+        let at = |steps: f64| steps * TAU / RESOLUTION;
+        hw.configure_reference(vec![
+            crate::reference::Reference {
+                name: "head_pan".into(),
+                raw_position_rad: at(2048.0),
+                tolerance_rad: 0.05,
+            },
+            crate::reference::Reference {
+                name: "head_tilt".into(),
+                raw_position_rad: at(1000.0),
+                tolerance_rad: 0.05,
+            },
+        ])
+        .unwrap();
+        let mut feedback = [JointFeedback::default(); 2];
+        for t in [0, 50, 100, 120] {
+            hw.read(t, &mut feedback).unwrap();
+        }
+        hw.enable().unwrap();
+        // A joint position from servo steps, through each servo's own direction and zero.
+        let joint = |hw: &FeetechHardware<SimBus>, i: usize, steps: f64| {
+            let servo = &hw.servos[i];
+            servo.direction * (steps - servo.zero_steps) * TAU / RESOLUTION
+        };
+        for k in 0..100 {
+            hw.apply(&[
+                hold(joint(&hw, 0, 2300.0), 32.0),
+                hold(joint(&hw, 1, 1500.0), 32.0),
+            ])
+            .unwrap();
+            hw.port.advance(0.01);
+            hw.read(130 + 10 * k, &mut feedback).unwrap();
+        }
+        assert!((f64::from(hw.port.servos[0].word(56)) - 2300.0).abs() < 2.0);
+        assert!(
+            (f64::from(hw.port.servos[1].word(56)) - 1500.0).abs() < 2.0,
+            "tilt at {} goal {} torque {}",
+            hw.port.servos[1].word(56),
+            hw.port.servos[1].word(42),
+            hw.port.servos[1].memory[40]
+        );
+        hw
+    }
+
+    #[test]
+    fn a_powered_head_is_parked_at_its_rest_before_its_torque_goes() {
+        // Held straight ahead after a fault, the head fell when its receiver closed with its lowering failed
+        // (2026-12-14): before the torque goes it is taken down to where it rested, the pan first, then the tilt.
+        let mut hw = raised_head();
+        let tolerance_steps = 0.05 * RESOLUTION / TAU;
+        assert!(hw.park(Duration::from_millis(10), false));
+        assert!((f64::from(hw.port.servos[0].word(56)) - 2048.0).abs() <= tolerance_steps);
+        assert!((f64::from(hw.port.servos[1].word(56)) - 1000.0).abs() <= tolerance_steps);
+        assert!(hw.port.servos[0].memory[40] != 0 && hw.port.servos[1].memory[40] != 0); // Still held, at rest.
+        hw.disable().unwrap();
+        assert!(!hw.park(Duration::from_millis(10), false)); // Limp: nothing to park.
+    }
+
+    #[test]
+    fn an_observing_head_is_never_parked() {
+        let mut hw = head(false);
+        assert!(!hw.park(Duration::from_millis(10), false));
+        assert!(hw.rest().is_empty());
+    }
+
     #[test]
     fn a_temperature_no_servo_reaches_in_one_reading_is_held_back() {
         // The head pan servo answered 150 degC between 34 degC readings under torque (2026-10-31): the 65 degC
@@ -975,6 +1227,66 @@ mod tests {
         assert_eq!(read(&mut hw, 130, 72), 72.0);
         assert_eq!(hw.temperatures()[0].held_back, 1 + 4 + 1);
         assert_eq!(hw.temperatures()[1].held_back, 0);
+    }
+
+    #[test]
+    fn a_missed_reply_is_read_once_more_in_the_same_tick() {
+        // 2026-12-20: the tilt missed one reply as Return lifted the head; the fault cut the torque and the head fell.
+        let mut hw = head(true);
+        let mut feedback = [JointFeedback::default(); 2];
+        hw.port.servos[1].misses = 1;
+        hw.read(10, &mut feedback).unwrap();
+        assert_eq!((feedback[1].sequence, feedback[1].sampled_at_ms), (1, 10));
+        assert!(hw.failure().is_none());
+        assert_eq!(hw.read_retries, 1);
+        assert!(hw
+            .last_retried
+            .as_deref()
+            .unwrap()
+            .starts_with("head_tilt: no reply to the state read (servo id 2;"));
+        let reads = |hw: &FeetechHardware<SimBus>| {
+            hw.port
+                .log
+                .iter()
+                .filter(|(code, _)| *code == SYNC_READ)
+                .count()
+        };
+        assert_eq!(reads(&hw), 2);
+        hw.read(20, &mut feedback).unwrap(); // Answering again: one read.
+        assert_eq!((reads(&hw), hw.read_retries), (3, 1));
+        // Two in a row fail as one did before: the receiver faults.
+        hw.port.servos[1].misses = 2;
+        assert!(hw.read(30, &mut feedback).is_err());
+        assert!(hw
+            .failure()
+            .unwrap()
+            .ends_with("and again when read once more"));
+        assert_eq!((reads(&hw), hw.read_retries), (5, 2));
+    }
+
+    #[test]
+    fn each_servo_keeps_its_newest_and_lowest_voltage_and_its_most_load() {
+        let mut hw = head(true);
+        let mut feedback = [JointFeedback::default(); 2];
+        assert_eq!(hw.supplies()[1].voltage_dv, None);
+        for (t, (volts, load)) in [(121u8, 30u16), (114, 0x0400 | 420), (119, 100)]
+            .into_iter()
+            .enumerate()
+        {
+            hw.port.servos[1].memory[62] = volts;
+            hw.port.servos[1].memory[60..62].copy_from_slice(&load.to_le_bytes());
+            hw.read(10 * t as u64, &mut feedback).unwrap();
+        }
+        let tilt = hw.supplies()[1];
+        assert_eq!(
+            (
+                tilt.voltage_dv,
+                tilt.lowest_voltage_dv,
+                tilt.peak_load_permille
+            ),
+            (Some(119), Some(114), 420)
+        );
+        assert_eq!(hw.supplies()[0].lowest_voltage_dv, Some(120));
     }
 
     #[test]

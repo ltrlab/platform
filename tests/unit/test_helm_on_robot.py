@@ -2,14 +2,16 @@
 wired, Check's tether item, and teleop through the GELLO bridge (refused without one, its link bound on the tether)."""
 
 import asyncio
+import json
 from pathlib import Path
+import re
 import time
 from types import SimpleNamespace
 
 import pytest
 
 from robot_platform.helm.access import Access, save_password, stop_request
-from robot_platform.helm.server import create_app
+from robot_platform.helm.server import LOGIN_FILES, ROBOT_PLATE, STATIC, create_app, robot_plate
 from robot_platform.helm.session import WIRED, HelmSession
 from robot_platform.helm.teleop import TeleopSession
 from robot_platform.ops.ssh import TETHER
@@ -105,6 +107,77 @@ class Link:
         pass
 
 
+def test_the_login_page_asks_for_exactly_what_is_served_before_a_login():
+    page = (STATIC / 'login.html').read_text(encoding='utf-8')
+    asked = set(re.findall(r"""(?:src="|href="|url\()(/helm/[^")]+)""", page))
+    assert asked == LOGIN_FILES  # Nothing the page needs is behind the login, and nothing more is before it.
+    assert all((STATIC / path.removeprefix('/helm/')).is_file() for path in LOGIN_FILES)
+    # What the login itself needs is still on the page: the device's name, the password and where they are sent.
+    assert all(part in page for part in ('id="device"', 'id="password"', "fetch('/api/helm/login'", 'id="error"'))
+    assert f"fetch('{ROBOT_PLATE}'" in page  # Which robot this is, at the top of the card: its one request.
+    # Its heading is the robot's host name, from the same request.
+    assert '<h1 id="robot-host">' in page and "getElementById('robot-host').textContent = card.host" in page
+    form = page[page.index('<form id="login"') : page.index('</form>')]
+    assert all(f'id="plate-{name}"' in form for name in ('name', 'unit', 'status', 'battery', 'jetson', 'up'))
+    # The fonts the page uses come with their licences, which need no login to be owed.
+    assert {path.name for path in (STATIC / 'fonts').glob('OFL-*.txt')} >= {
+        'OFL-Jersey15.txt',
+        'OFL-AtkinsonHyperlegibleNext.txt',
+        'OFL-AtkinsonHyperlegibleMono.txt',
+    }
+
+
+def test_the_robot_plate_says_which_robot_and_how_it_is_and_nothing_a_login_keeps():
+    device = {
+        'robot': 'minerva',
+        'hostname': 'aizee-rover',
+        'address': '192.0.2.7',
+        'machine_id': 'ab' * 16,
+        'module_serial': '1234567890123',
+    }
+    ups = {
+        'status': 'ok',
+        'state': {
+            'sensor': 'ok',
+            'source': 'battery',
+            'charge': 'discharging',
+            'level': 'low',
+            'percent': 22,
+            'minutes_left': 41,
+            'voltage_v': 10.91,
+            'shutdown': None,
+        },
+        'host': {'uptime_s': 670000, 'temperatures_c': {'cpu-thermal': 47.2, 'tj-thermal': 48.9}},
+    }
+    card = robot_plate(device, 'minerva-production-01', ups)
+    assert card == {
+        'robot': 'Minerva',
+        'unit': 'minerva-production-01',
+        'host': 'aizee-rover',
+        'mode': 'robot',
+        'reading': 'ok',
+        'battery': {
+            'percent': 22,
+            'source': 'battery',
+            'charge': 'discharging',
+            'level': 'low',
+            'minutes_left': 41,
+            'shutting_down': False,
+        },
+        'jetson': {'temperature_c': 48.9, 'uptime_s': 670000},  # Its hottest zone.
+    }
+    assert all(kept not in json.dumps(card) for kept in ('192.0.2.7', 'ab' * 16, '1234567890123', '10.91'))
+    shutting = dict(ups, state=dict(ups['state'], level='critical', shutdown={'stage': 'pending'}))
+    assert robot_plate(device, 'u', shutting)['battery']['shutting_down'] is True
+    # Not heard: the robot's name still, and its battery and Jetson unknown, never an old reading.
+    card = robot_plate(device, 'u', {'status': 'unreachable', 'state': None, 'host': None})
+    assert (card['robot'], card['reading'], card['battery'], card['jetson']) == ('Minerva', 'unreachable', None, None)
+    sensorless = robot_plate(device, 'u', dict(ups, state={'sensor': 'error', 'error': 'I2C'}))
+    assert sensorless['battery'] is None and sensorless['jetson']['uptime_s'] == 670000
+    simulated = robot_plate(device, 'u', None, simulation=True)
+    assert (simulated['mode'], simulated['reading'], simulated['battery']) == ('simulation', None, None)
+
+
 def test_the_page_needs_a_login_and_changes_need_control_but_any_device_may_stop(tmp_path):
     from aiohttp.test_utils import TestClient, TestServer
 
@@ -115,13 +188,37 @@ def test_the_page_needs_a_login_and_changes_need_control_but_any_device_may_stop
     async def scenario(client):
         page = await client.get('/', allow_redirects=False)
         assert page.status == 302 and page.headers['Location'] == '/login'
-        for name in ('minecraft-regular', 'minecraft-bold'):  # The login page's type, before a login.
+        # Before a login: the login page's type, its sky, its logo and the script that draws the stars.
+        for name in ('jersey-15', 'atkinson-hyperlegible-next', 'atkinson-hyperlegible-mono'):
             font = await client.get(f'/helm/fonts/{name}.woff2')
             assert font.status == 200 and (await font.read())[:4] == b'wOF2'
-        for other in ('/helm/helm.js', '/helm/fonts/monocraft-regular.woff2', '/helm/fonts/OFL-Monocraft.txt'):
+        for path, starts in (
+            ('/helm/brand/sign-in-sky.jpg', b'\xff\xd8'),
+            ('/helm/brand/ltr-white-bare.png', b'\x89PNG'),
+            ('/helm/sky.js', b'//'),
+        ):
+            served = await client.get(path)
+            assert served.status == 200 and (await served.read()).startswith(starts)
+            # Validated by what is in it, not by its file's time, which is 0 in every release.
+            assert 'Last-Modified' not in served.headers
+            assert (await client.get(path, headers={'If-None-Match': served.headers['ETag']})).status == 304
+        for other in (
+            '/helm/helm.js',
+            '/helm/fonts.css',
+            '/helm/brand/ltr-day.png',
+            '/helm/fonts/OFL-Jersey15.txt',
+        ):
             assert (await client.get(other, allow_redirects=False)).status == 302
         state = await client.get('/api/helm/state')
         assert state.status == 401 and (await state.json())['login'] is True
+        # Which robot this is, for the top of the login card: read before a login, and only read.
+        plate = await client.get(ROBOT_PLATE)
+        assert plate.status == 200 and plate.headers['Cache-Control'] == 'no-store'
+        card = await plate.json()
+        # The host is her name on the network now (config/devices/...-network.json), not the device file's older one.
+        assert (card['robot'], card['unit'], card['host']) == ('Minerva', session.asset_id, 'minerva')
+        assert card['mode'] == 'robot' and card['reading'] is None  # This Helm has no UPS watch.
+        assert (await client.post(ROBOT_PLATE, json={})).status == 401
         wrong = await client.post('/api/helm/login', json={'password': 'nope-nope', 'device': 'Tablet'})
         assert wrong.status == 401
         await asyncio.sleep(1.1)  # The wait after one wrong password.
@@ -278,6 +375,41 @@ def test_operator_files_start_from_the_release_and_a_release_change_wins_without
     assert found['minerva-production-01-arms-reference.json'] == (PROFILE.parent / reference).resolve()
 
 
+def test_a_release_that_changes_only_line_endings_leaves_the_operators_saves(tmp_path):
+    # 2026-12-21: a release built from an LF checkout, after ones from a CRLF checkout, took the place of the joint
+    # limits saved on Minerva. Text is compared whatever its line endings, and an older record of either form matches.
+    import hashlib
+    import json
+
+    from robot_platform.helm.operator_files import REGISTRY, prepare
+
+    release, mine = tmp_path / 'release', tmp_path / 'operator'
+    release.mkdir()
+    files = {name: release / name for name in ('limits.json', 'servo.json')}
+    files['limits.json'].write_bytes(b'{\r\n "limits": 1\r\n}\r\n')
+    files['servo.json'].write_bytes(b'{\r\n "servo": 1\r\n}\r\n')
+    assert prepare(files, mine) == []
+    (mine / 'limits.json').write_bytes(b'{\n "limits": "re-swept on Minerva"\n}\n')  # The operator's save.
+    # An earlier Helm recorded the CRLF bytes' digest; the next release is the same text in LF.
+    registry = {name: {'release_sha256': hashlib.sha256(path.read_bytes()).hexdigest()} for name, path in files.items()}
+    (mine / REGISTRY).write_text(json.dumps(registry))
+    for path in files.values():
+        path.write_bytes(path.read_bytes().replace(b'\r\n', b'\n'))
+    assert prepare(files, mine) == []
+    assert (mine / 'limits.json').read_bytes() == b'{\n "limits": "re-swept on Minerva"\n}\n'
+    assert not (mine / 'replaced').exists()
+    assert (mine / 'servo.json').read_bytes() == b'{\r\n "servo": 1\r\n}\r\n'  # Never saved over: left as it is.
+    recorded = json.loads((mine / REGISTRY).read_text())
+    assert recorded['limits.json']['release_sha256'] == hashlib.sha256(files['limits.json'].read_bytes()).hexdigest()
+    # And back to CRLF: still the same copy. A real change still replaces, keeping the save aside.
+    files['limits.json'].write_bytes(files['limits.json'].read_bytes().replace(b'\n', b'\r\n'))
+    assert prepare(files, mine) == []
+    files['limits.json'].write_bytes(b'{\n "limits": 2\n}\n')
+    notices = prepare(files, mine, clock=lambda: 0.0)
+    assert [notice['kind'] for notice in notices] == ['replaced']
+    assert Path(notices[0]['kept']).read_bytes() == b'{\n "limits": "re-swept on Minerva"\n}\n'
+
+
 def test_helm_reads_and_saves_the_operator_files_in_their_folder(tmp_path):
     from robot_platform.control.servo_calibration import servo_path
     from robot_platform.helm.leaders import LeaderWorkspace
@@ -365,6 +497,68 @@ def test_the_mesh_store_serves_converted_meshes_by_digest_and_revalidates(tmp_pa
     async def run():
         async with TestClient(TestServer(viewer_app([profile], mesh_store=store))) as client:
             await scenario(client)
+
+    asyncio.run(run())
+
+
+def test_a_release_that_changes_a_page_file_and_not_its_length_is_fetched_again(tmp_path):
+    # Every file of a release carries the time 0 (ops/release.py), and a browser asks on each load whether its copy
+    # still stands. So a page file is validated by what is in it. By its time and length, as aiohttp validates a file,
+    # a release that changed "16px" to "15px" was answered "not modified", and the browser kept the old page.
+    import json
+    import os
+    from urllib.parse import quote
+
+    from aiohttp.test_utils import TestClient, TestServer
+    from robot_platform.models import ModelProfile
+    from robot_platform.viewer.server import create_app as viewer_app, page_files
+    from yarl import URL
+
+    (tmp_path / 'machine.urdf').write_text('<robot name="m"><link name="base"/></robot>')
+    (tmp_path / 'model.json').write_text(
+        json.dumps({'schema_version': 1, 'id': 'fixture', 'title': 'Box', 'urdf': 'machine.urdf'})
+    )
+    pages = tmp_path / 'pages'
+    (pages / 'fonts').mkdir(parents=True)
+    (tmp_path / 'outside.txt').write_text('never served')
+
+    def release(name, text):
+        (pages / name).write_text(text)
+        os.utime(pages / name, (0, 0))
+
+    async def changed(client, url, name, kinds, old, new):
+        release(name, old)
+        first = await client.get(url)
+        assert first.status == 200 and await first.text() == old and first.headers['Content-Type'] in kinds
+        assert first.headers['Cache-Control'] == 'no-cache' and 'Last-Modified' not in first.headers
+        kept = await client.get(url, headers={'If-None-Match': first.headers['ETag']})
+        assert kept.status == 304 and kept.headers['ETag'] == first.headers['ETag'] and await kept.read() == b''
+        release(name, new)  # The same length and the same time: only what is in it differs.
+        again = await client.get(url, headers={'If-None-Match': first.headers['ETag']})
+        assert again.status == 200 and await again.text() == new
+        assert again.headers['ETag'] != first.headers['ETag']
+
+    async def run():
+        app = viewer_app([ModelProfile.load(tmp_path / 'model.json')], index_html=pages / 'index.html')
+        app.router.add_get('/helm/{name:.*}', page_files(pages))  # As helm/server.py serves its own folder.
+        async with TestClient(TestServer(app)) as client:
+            await changed(client, '/', 'index.html', {'text/html'}, '<p>16px</p>', '<p>15px</p>')
+            await changed(client, '/helm/helm.css', 'helm.css', {'text/css'}, 'b{font-size:16px}', 'b{font-size:15px}')
+            scripts = {'text/javascript', 'application/javascript'}  # Python 3.12 names it as the standard now does.
+            await changed(client, '/helm/helm.js', 'helm.js', scripts, 'const size = 16;', 'const size = 15;')
+            head = await client.head('/helm/helm.css')
+            assert head.status == 200 and head.headers['ETag'] and await head.read() == b''
+            # Nothing outside the folder, by any spelling, and no folder.
+            for name in (
+                '..%2Foutside.txt',
+                '%2E%2E/outside.txt',
+                quote(str(tmp_path / 'outside.txt'), safe=''),
+                '',
+                'fonts',
+                'fonts/',
+                'missing.css',
+            ):
+                assert (await client.get(URL(f'/helm/{name}', encoded=True))).status == 404, name
 
     asyncio.run(run())
 
@@ -514,3 +708,81 @@ def test_teleop_on_the_robot_binds_its_link_where_the_bridge_reached_minerva(tmp
         assert 'leader link runs over Wi-Fi' in session.snapshot()['message']  # Allowed, and said.
     finally:
         session.stop()
+
+
+def test_a_paired_device_watches_or_operates_with_its_own_token_and_never_the_password(tmp_path):
+    """The Kitchen's way in (helm.pairing): a person in control makes a one-time code, the computer trades it for a
+    token, and that token reads (watch) or is a device like a browser (operate). Unpairing ends it at once, control
+    and all, and a device not in control may unpair, as it may stop."""
+    import aiohttp
+    from aiohttp.test_utils import TestClient, TestServer
+
+    save_password(tmp_path / 'access.json', 'minerva-helm')
+    session = HelmSession(PROFILE, runs=tmp_path / 'runs', limits=tmp_path / 'limits.json', on_robot=True)
+
+    async def scenario(client):
+        password = {'password': 'minerva-helm', 'device': 'Tablet'}  # ltr-code: allow password-assignment (a test's)
+        await client.post('/api/helm/login', json=password)
+        state = await (await client.get('/api/helm/state')).json()
+        assert state['pairing'] == {'devices': [], 'codes': []}
+        headers = {'X-Helm-Token': state['action_token']}
+        refused = await client.post('/api/helm/pairing/code', json={'name': 'kitchen'}, headers=headers)
+        assert refused.status == 403  # Making a code is a change: it needs control.
+        await client.post('/api/helm/control/claim', json={}, headers=headers)
+        made = await (await client.post('/api/helm/pairing/code', json={'name': 'kitchen'}, headers=headers)).json()
+        assert made['pairing']['codes'][0]['name'] == 'kitchen' and made['expires_in_s'] > 590
+
+        # The computer: no cookies, no login. The code is the check, and wrong codes are refused.
+        async with aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar()) as computer:
+
+            def call(method, path, **options):
+                return computer.request(method, client.make_url(path), **options)
+
+            wrong = await call('POST', '/api/helm/pair', json={'code': '0000-0000', 'device': 'Kitchen'})
+            assert wrong.status == 403
+            await asyncio.sleep(1.1)  # The wait after one wrong code.
+            paired = await call('POST', '/api/helm/pair', json={'code': made['code'], 'device': 'Kitchen'})
+            assert paired.status == 200
+            watch = {'Authorization': f'Bearer {(await paired.json())["token"]}'}
+            read = await call('GET', '/api/helm/state', headers=watch)
+            assert read.status == 200 and (await read.json())['access']['device'] is None
+            token = (await read.json())['action_token']
+            for path, payload in (('/api/helm/control/claim', {}), ('/api/helm/teleop/key', {'key': 'H'})):
+                changed = await call('POST', path, json=payload, headers={**watch, 'X-Helm-Token': token})
+                assert changed.status == 403 and (await changed.json())['view_only'] is True
+            unknown = await call('GET', '/api/helm/state', headers={'Authorization': 'Bearer nope'})
+            assert unknown.status == 401 and (await unknown.json())['paired'] is False
+
+            # One paired to operate is a device like the tablet: it takes control, and may not make codes.
+            again = {'name': 'kitchen-2', 'scope': 'operate'}
+            code = (await (await client.post('/api/helm/pairing/code', json=again, headers=headers)).json())['code']
+            second = await (await call('POST', '/api/helm/pair', json={'code': code})).json()
+            operate = {'Authorization': f'Bearer {second["token"]}', 'X-Helm-Token': token}
+            claimed = await (await call('POST', '/api/helm/control/claim', json={}, headers=operate)).json()
+            assert claimed['access']['device'] == 'kitchen-2' and claimed['access']['in_control'] is True
+            made_by_it = await call('POST', '/api/helm/pairing/code', json={'name': 'x'}, headers=operate)
+            assert made_by_it.status == 403
+            # The tablet, no longer in control, unpairs it: its control and its token end at once.
+            listed = (await (await client.get('/api/helm/state')).json())['pairing']['devices']
+            ident = next(each['id'] for each in listed if each['name'] == 'kitchen-2')
+            gone = await client.post('/api/helm/pairing/unpair', json={'id': ident}, headers=headers)
+            assert gone.status == 200 and (await gone.json())['access']['holder'] is None
+            assert (await call('GET', '/api/helm/state', headers=operate)).status == 401
+            assert (await call('GET', '/api/helm/state', headers=watch)).status == 200  # The other stays paired.
+
+    async def run():
+        app = create_app(
+            session,
+            Link(),
+            teleop=Teleop(),
+            token='secret',
+            access=Access(tmp_path / 'access.json'),
+            simulation_only=False,
+        )
+        async with TestClient(TestServer(app)) as client:
+            await scenario(client)
+
+    try:
+        asyncio.run(run())
+    finally:
+        session.close()

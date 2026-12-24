@@ -13,6 +13,7 @@ import zmq
 
 from robot_platform.helm.task_capture import (
     CAMERAS,
+    START_WAIT_S,
     CameraCache,
     HeadCache,
     LiveTaskCapture,
@@ -156,6 +157,19 @@ def test_camera_cutoff_never_uses_future_received_frame_and_skew_is_bounded():
     cache.frames['head'].popleft()
     with pytest.raises(ValueError, match='skew'):
         cache.select(10.06)
+
+
+def test_no_coherent_set_names_the_camera_that_fell_behind():
+    """Live, live-20261109T004323Z: the left wrist camera dropped off USB 6 s into an episode, which failed with only
+    'camera publisher timestamp skew exceeds the capture profile'. The bound is unchanged; the error names the camera
+    whose newest frame fell behind the others'."""
+    cache = CameraCache(config())
+    fill(cache)  # Every camera's frame sampled at 10.0.
+    for name in ('right_wrist', 'head'):
+        assert cache.ingest(name, camera(name, 1000.05), received_at=10.06, wall_time=1000.06)  # Sampled at 10.05.
+        cache.frames[name].popleft()
+    with pytest.raises(ValueError, match="skew exceeds the capture profile: left_wrist's newest frame is 50 ms older"):
+        cache.select(10.07)
 
 
 def test_unequal_camera_rates_select_real_history_without_relaxing_limits():
@@ -364,7 +378,7 @@ def test_receiver_quantization_half_open_bucket_and_strict_age_bounds(row_ms, fe
 
 class Writer:
     def __init__(self, directory, names, metadata, *, hz):
-        self.names = tuple(names)
+        self.names, self.metadata = tuple(names), metadata
         assert metadata['data_source'] == 'real'
         self.roles = tuple(metadata['camera_roles'])
         self.frames, self.active, self.complete, self.error = [], True, False, None
@@ -461,6 +475,7 @@ def socket_capture(tmp_path, request):
                 return
         pytest.fail(f'Capture fixture timed out: {capture.snapshot()}')
 
+    pump.clock = clock  # A test may pause the capture: the simulated time its own work takes.
     yield capture, writers, pump
     capture.close()
     head_pub.close()
@@ -498,6 +513,26 @@ def test_socket_worker_requires_all_cameras_and_explicit_finish(socket_capture):
     assert not capture.snapshot()['failed']
 
 
+def test_each_episode_records_the_task_named_when_it_started(socket_capture):
+    """The operator's words in Helm (data.task_text), carried with the start: the episode's language instruction."""
+    capture, writers, pump = socket_capture
+    pump(lambda: capture.snapshot()['capture_ready'])
+    capture.command('start_record', {'language_instruction': '  put the red bird\n in the blue bin '})
+    pump(lambda: capture.snapshot()['recording'].get('active'))
+    assert writers[0].metadata['language_instruction'] == 'put the red bird in the blue bin'
+    assert capture.snapshot()['recording']['task'] == 'put the red bird in the blue bin'
+    with pytest.raises(ValueError, match='Only a start'):
+        capture.command('stop_record', {'language_instruction': 'another'})
+    capture.command('stop_record')
+    pump(lambda: capture.snapshot()['recording'].get('complete'))
+    assert capture.snapshot()['recording']['task'] == 'put the red bird in the blue bin'
+    pump(lambda: capture.snapshot()['capture_ready'])
+    capture.command('start_record')  # None named: the episode records no instruction.
+    pump(lambda: len(writers) == 2 and capture.snapshot()['recording'].get('active'))
+    assert 'language_instruction' not in writers[1].metadata
+    assert capture.snapshot()['recording']['task'] == ''
+
+
 def test_socket_worker_records_only_with_a_live_head(socket_capture):
     capture, writers, pump = socket_capture
     pump(
@@ -525,14 +560,82 @@ def test_socket_worker_records_only_with_a_live_head(socket_capture):
     assert capture.snapshot()['head']['fresh']
 
 
+def test_a_start_waits_a_moment_for_samples_that_line_up(socket_capture):
+    """Pressed between two samples that line up, Record waits for the next ones instead of being refused."""
+    capture, _, pump = socket_capture
+    pump(lambda: capture.snapshot()['capture_ready'])
+    pump(lambda: not capture.snapshot()['capture_ready'], receiver=False)  # No sample passes the checks now.
+    capture.command('start_record')
+    time.sleep(0.1)  # Passes of its loop, at one instant of the simulated clock.
+    assert capture.snapshot()['last_command']['state'] == 'pending' and not capture.snapshot()['recording']['active']
+    pump(lambda: capture.snapshot()['recording']['active'])
+    assert capture.snapshot()['last_command']['state'] == 'complete'
+
+
+def test_a_start_whose_samples_never_line_up_is_refused_with_the_reason_and_the_next_one_records(socket_capture):
+    capture, writers, pump = socket_capture
+    pump(lambda: capture.snapshot()['capture_ready'])
+    pump(lambda: not capture.snapshot()['capture_ready'], receiver=False)
+    asked = capture.clock()
+    capture.command('start_record')
+    pump(lambda: capture.snapshot()['last_command']['state'] == 'failed', receiver=False, timeout=15.0)
+    assert START_WAIT_S <= capture.clock() - asked < START_WAIT_S + 0.2
+    refused = capture.snapshot()
+    assert refused['last_command']['error'] == 'Receiver sample expired before capture'
+    assert not refused['failed'] and not refused['recording']['active'] and not writers
+    capture.command('start_record')
+    pump(lambda: capture.snapshot()['recording']['active'])
+
+
+def test_a_session_that_ends_before_a_waiting_start_says_so(socket_capture):
+    capture, writers, pump = socket_capture
+    pump(lambda: capture.snapshot()['capture_ready'])
+    pump(lambda: not capture.snapshot()['capture_ready'], receiver=False)
+    capture.command('start_record')
+    time.sleep(0.1)
+    capture.close()
+    last = capture.snapshot()['last_command']
+    assert (last['state'], last['error']) == (
+        'failed',
+        'The session ended before the recording started',
+    ) and not writers
+
+
+def failed_episode(capture):
+    recording = capture.snapshot()['recording']
+    return recording.get('state') == 'failed' and recording.get('error')
+
+
+def test_a_camera_that_stops_mid_episode_ends_only_that_episode_and_the_next_one_records(socket_capture):
+    """Live, live-20261109T004323Z: the left wrist camera dropped off USB 6 s into an episode. The episode failed and
+    so did the whole capture, so nothing could record until the session was stopped. A failed episode keeps its
+    partial file and its reason; the capture goes on, and records the next episode once the camera is back."""
+    capture, writers, pump = socket_capture
+    pump(lambda: capture.snapshot()['capture_ready'])
+    capture.command('start_record')
+    pump(lambda: writers and len(writers[0].frames) >= 2)
+    pump(lambda: failed_episode(capture), missing=('left_wrist',))
+    state = capture.snapshot()
+    assert 'left_wrist' in state['recording']['error'] and state['recording']['episode'] == 1
+    assert writers[0].error and not writers[0].complete  # Aborted, never published.
+    assert not state['failed'] and state['available'] and state['error'] is None
+    pump(lambda: capture.snapshot()['capture_ready'])  # The camera is back.
+    capture.command('start_record')
+    pump(lambda: len(writers) == 2 and len(writers[1].frames) >= 2)
+    capture.command('stop_record')
+    pump(lambda: writers[1].complete)
+    assert capture.snapshot()['recording']['episode'] == 2 and not writers[1].error
+
+
 def test_a_head_that_stops_while_recording_fails_the_episode_closed(socket_capture):
     capture, writers, pump = socket_capture
     pump(lambda: capture.snapshot()['capture_ready'])
     capture.command('start_record')
     pump(lambda: writers and len(writers[0].frames) >= 2)
-    pump(lambda: capture.snapshot()['failed'], missing=('head_pose',))
-    assert 'head' in capture.snapshot()['error']
+    pump(lambda: failed_episode(capture), missing=('head_pose',))
+    assert 'head' in capture.snapshot()['recording']['error']
     assert writers[0].error and not writers[0].complete  # Aborted, never published.
+    assert not capture.snapshot()['failed']  # The capture goes on: the next episode records with a live head.
 
 
 @pytest.mark.parametrize('socket_capture', [{'hz': 20.0}, {'hz': 15.0}], indirect=True)
@@ -582,9 +685,145 @@ def test_a_receiver_stalled_after_a_slow_open_still_fails_the_episode(socket_cap
     capture, writers, pump = socket_capture
     pump(lambda: capture.snapshot()['capture_ready'])
     capture.command('start_record')
-    pump(lambda: capture.snapshot()['failed'], receiver=False)
+    pump(lambda: failed_episode(capture), receiver=False)
     assert writers and not writers[0].frames and not writers[0].complete
     assert 'expired' in (writers[0].error or '')
+    assert not capture.snapshot()['failed']  # The episode failed; the capture records the next one.
+
+
+def paused_preparation(monkeypatch, pump, *, times, stall=None):
+    """The capture's image work outlasts the receiver age bound on the 3rd frame (`times` frames in a row; None:
+    every frame from then on): a pause in the capture process, the receiver's samples arriving on time. `stall`: the
+    capture whose receiver stops sending at that pause, so no newer sample can follow it."""
+    from robot_platform.helm import task_capture
+
+    original, calls = task_capture.recording_images, []
+
+    def paused(frames, size):
+        calls.append(len(calls))
+        if len(calls) >= 3 and (times is None or len(calls) < 3 + times):
+            pump.clock[0] += 0.035
+            if stall is not None:
+                stall.receive = lambda *args, **kwargs: None
+        return original(frames, size)
+
+    monkeypatch.setattr(task_capture, 'recording_images', paused)
+    return calls
+
+
+def test_a_frame_whose_sample_expires_while_its_images_are_prepared_is_paired_again(socket_capture, monkeypatch):
+    # Live 2026-12-20 (live-20261220T145734Z): 66 frames into the 16th episode, one frame's receiver sample was over
+    # the 30 ms bound once its images were prepared, the arms' loop on time, and the episode failed. Across the 15
+    # complete episodes 4,899 frames were admitted at 11 ms typically, 21 ms at the 99.9th percentile, 27.8 ms at
+    # most. Nothing of that frame is written; the next poll pairs a newer sample, every frame still within the bound.
+    capture, writers, pump = socket_capture
+    calls = paused_preparation(monkeypatch, pump, times=1)
+    pump(lambda: capture.snapshot()['capture_ready'])
+    capture.command('start_record')
+    pump(lambda: writers and len(writers[0].frames) >= 6)
+    capture.command('stop_record')
+    pump(lambda: capture.snapshot()['recording'].get('complete'))
+    frames = writers[0].frames
+    assert writers[0].error is None and not capture.snapshot()['failed']
+    retries = [frame['task_state']['admission_retries'] for frame in frames]
+    assert retries[2] >= 1  # The paused third frame was paired again (a loaded test host may add a retry elsewhere).
+    assert len(calls) == len(frames) + sum(retries)  # Each thrown-away preparation is counted once.
+    admitted = [frame['task_state']['capture_admission_at'] for frame in frames]
+    for frame, at in zip(frames, admitted):
+        assert 0 <= at - frame['source_time'] <= capture.config['max_receiver_age_s']
+    assert max(np.diff(admitted)) <= 2 / capture.config['hz'] + 0.015  # The export refuses a gap of 2.5 periods.
+
+
+def test_image_work_that_keeps_outlasting_the_receiver_age_bound_still_fails_the_episode(socket_capture, monkeypatch):
+    capture, writers, pump = socket_capture
+    paused_preparation(monkeypatch, pump, times=None)
+    pump(lambda: capture.snapshot()['capture_ready'])
+    capture.command('start_record')
+    pump(lambda: failed_episode(capture))
+    assert len(writers[0].frames) == 2 and not writers[0].complete  # Nothing after the pause was written.
+    assert 'Receiver sample expired' in writers[0].error
+    assert not capture.snapshot()['failed']  # The episode failed; the capture records the next one.
+
+
+def test_a_receiver_that_stalls_after_a_frame_expired_in_preparation_still_fails_the_episode(
+    socket_capture, monkeypatch
+):
+    capture, writers, pump = socket_capture
+    paused_preparation(monkeypatch, pump, times=1, stall=capture)
+    pump(lambda: capture.snapshot()['capture_ready'])
+    capture.command('start_record')
+    pump(lambda: failed_episode(capture))
+    assert len(writers[0].frames) == 2 and not writers[0].complete
+    assert 'Receiver sample expired' in writers[0].error
+
+
+def test_a_receiver_sample_late_at_a_frames_tick_is_waited_for_and_a_stalled_receiver_fails_the_episode(socket_capture):
+    # Live 2026-12-22 (live-20261222T221024Z): four minutes into a session, six episodes kept, one frame's tick found
+    # the newest receiver sample past the 30 ms bound and the episode failed, the arms' loop on time. The frame now
+    # waits for a newer sample until a period after it was due; every admitted frame is still within the bound.
+    capture, writers, pump = socket_capture
+    pump(lambda: capture.snapshot()['capture_ready'])
+    capture.command('start_record')
+    pump(lambda: writers and len(writers[0].frames) >= 3)
+    start = pump.clock[0]
+    pump(lambda: pump.clock[0] >= start + capture.config['max_receiver_age_s'] + 0.02, receiver=False)
+    count = len(writers[0].frames)
+    pump(lambda: len(writers[0].frames) >= count + 3)
+    assert writers[0].error is None and not failed_episode(capture)
+    for frame in writers[0].frames:
+        at = frame['task_state']['capture_admission_at']
+        assert 0 <= at - frame['source_time'] <= capture.config['max_receiver_age_s']
+    # A receiver that stays silent still ends the episode.
+    pump(lambda: failed_episode(capture), receiver=False)
+    assert 'Receiver sample expired' in writers[0].error and not writers[0].complete
+
+
+def test_a_head_pose_feed_that_pauses_briefly_is_waited_for_and_one_that_stays_silent_fails_the_episode(socket_capture):
+    # Live 2026-12-22 (live-20261222T220440Z): 38 s into an episode one frame found the head's newest row older than
+    # its 0.1 s bound and the episode failed, the head's receiver running and unfaulted. A frame now waits for a fresh
+    # row until a period after it was due; no row is ever taken past the bound.
+    capture, writers, pump = socket_capture
+    pump(lambda: capture.snapshot()['capture_ready'])
+    capture.command('start_record')
+    pump(lambda: writers and len(writers[0].frames) >= 3)
+    # The feed pauses for a little longer than its age bound, then resumes: the episode goes on.
+    start = pump.clock[0]
+    pump(lambda: pump.clock[0] >= start + capture.config['head']['max_age_s'] + 0.03, missing=('head_pose',))
+    count = len(writers[0].frames)
+    pump(lambda: len(writers[0].frames) >= count + 3)
+    assert writers[0].error is None and not failed_episode(capture)
+    for frame in writers[0].frames:
+        assert 0 <= frame['source_time'] - frame['head']['time'] <= capture.config['head']['max_age_s']
+    assert max(frame['task_state']['admission_retries'] for frame in writers[0].frames) >= 1
+    # A head that stays silent still ends the episode.
+    pump(lambda: failed_episode(capture), missing=('head_pose',))
+    assert 'no fresh head pose sample' in writers[0].error and not writers[0].complete
+    assert not capture.snapshot()['failed']
+
+
+def test_a_camera_that_falls_briefly_behind_is_waited_for_and_one_that_stays_behind_fails_the_episode(socket_capture):
+    # Live 2026-12-23 (six of about 125 episodes): the head camera delivered a frame late, its newest frame was then
+    # about 150 ms older than the wrists' (whose cached frames no longer reached back to it) and the episode ended with
+    # 'camera publisher timestamp skew exceeds the capture profile', the arms holding mid-carry. A frame now waits for
+    # that camera's next frame until CAMERA_WAIT_PERIODS after it was due; no frame is taken past the skew bound.
+    capture, writers, pump = socket_capture
+    pump(lambda: capture.snapshot()['capture_ready'])
+    capture.command('start_record')
+    pump(lambda: writers and len(writers[0].frames) >= 3)
+    period = 1 / capture.config['hz']
+    start = pump.clock[0]
+    pump(lambda: pump.clock[0] >= start + 1.4 * period, missing=('head',))  # A head frame comes late.
+    count = len(writers[0].frames)
+    pump(lambda: len(writers[0].frames) >= count + 3)
+    assert writers[0].error is None and not failed_episode(capture)
+    skew = capture.config['max_camera_skew_s']
+    for frame in writers[0].frames:
+        times = [camera['sampled_at'] for camera in frame['task_state']['cameras'].values()]
+        assert max(times) - min(times) <= skew + 1e-9
+    # A camera that stays behind still ends the episode.
+    pump(lambda: failed_episode(capture), missing=('head',))
+    assert writers[0].error and not writers[0].complete
+    assert not capture.snapshot()['failed']
 
 
 def test_socket_worker_aborts_stalled_receiver_without_completed_episode(socket_capture):
@@ -592,9 +831,13 @@ def test_socket_worker_aborts_stalled_receiver_without_completed_episode(socket_
     pump(lambda: capture.snapshot()['capture_ready'])
     capture.command('start_record')
     pump(lambda: writers and len(writers[0].frames) >= 1)
-    pump(lambda: capture.snapshot()['failed'], receiver=False)
+    pump(lambda: failed_episode(capture), receiver=False)
     assert writers[0].error and not writers[0].complete
-    assert not capture.snapshot()['available']
+    state = capture.snapshot()
+    assert not state['capture_ready'] and not state['failed']  # Not ready without the receiver; not ended either.
+    pump(lambda: capture.snapshot()['capture_ready'])  # The receiver is back.
+    capture.command('start_record')
+    pump(lambda: len(writers) == 2 and len(writers[1].frames) >= 1)
 
 
 class GatedTeardown:
@@ -616,21 +859,18 @@ class GatedTeardown:
 
 
 @pytest.mark.parametrize('socket_capture', [{'context': GatedTeardown}], indirect=True)
-@pytest.mark.parametrize('end', ['stalled receiver', 'abort'])
-def test_a_failed_capture_never_reads_as_available_or_ready(socket_capture, end):
+def test_a_failed_capture_never_reads_as_available_or_ready(socket_capture):
     """The worker reports its failure before its teardown (writer, sockets, context) ends. Read in between, the
-    capture must already be neither available nor ready, as ProcessCapture.health reports a failed child."""
+    capture must already be neither available nor ready, as ProcessCapture.health reports a failed child. (A
+    stalled receiver ends only its episode now: test_socket_worker_aborts_stalled_receiver_without_completed_episode.)"""
     capture, writers, pump = socket_capture
     pump(lambda: capture.snapshot()['capture_ready'])
     gate = GatedTeardown.made[-1]
     try:
         capture.command('start_record')
         pump(lambda: writers and len(writers[0].frames) >= 1)
-        if end == 'abort':
-            capture.abort('Receiver no longer has active emitted command authority')
-            pump(gate.ending.is_set)
-        else:
-            pump(gate.ending.is_set, receiver=False)
+        capture.abort('Receiver no longer has active emitted command authority')
+        pump(gate.ending.is_set)
         for state in (capture.snapshot(), capture.health()):
             assert state['failed'] and not state['available'] and not state['capture_ready'], state
         assert writers[0].error and not writers[0].complete
@@ -981,6 +1221,24 @@ def test_a_labelled_sample_records_who_drove_the_frame_and_its_lifecycle_state()
     assert labelled['authority'] == 'correction' and labelled['task_state']['lifecycle'] == 'TELEOP'
     assert not {'authority', 'lifecycle'} & set(labelled['task_state']['capture'])
     assert plain['authority'] == 'human' and plain['task_state']['lifecycle'] is None  # A teleop session's frame.
+    # An agent session's frames (helm.agent) are the agent's: the capture process passes the label, and the episode
+    # keeps it.
+    from robot_platform.helm.task_capture_process import _sample
+
+    received = dict(
+        sample,
+        received_at=10.002,
+        receiver_ms=5.0,
+        clock_uncertainty_s=0.001,
+        receiver_feedback_ms=[5.0] * 14,
+        hardware_enabled=True,
+        receiver_state='executing',
+    )
+    assert _sample(dict(received, authority='agent'))['authority'] == 'agent'
+    with pytest.raises(ValueError, match='human, policy, correction or agent'):
+        _sample(dict(received, authority='robot'))
+    capture._append_frame(writer, dict(sample, authority='agent'), frames, HEAD)
+    assert writer.frames[-1]['authority'] == 'agent'
 
 
 def jpeg_camera(name, image, *, stamp=1000.0):
@@ -1080,10 +1338,10 @@ def test_authority_loss_during_resize_aborts_even_if_new_valid_sample_arrives(so
 
     monkeypatch.setattr(task_capture, 'recording_images', lose_authority)
     capture.command('start_record')
-    pump(lambda: capture.snapshot()['failed'])
+    pump(lambda: failed_episode(capture))
     assert writers and not writers[0].frames and not writers[0].complete
     assert 'command authority' in writers[0].error
-    assert 'command authority' in capture.snapshot()['error']
+    assert 'command authority' in capture.snapshot()['recording']['error']
 
 
 def test_recording_transform_supports_legacy_pillow_without_resampling_enum(monkeypatch):

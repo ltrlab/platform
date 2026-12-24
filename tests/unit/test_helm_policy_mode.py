@@ -12,6 +12,7 @@ import pytest
 from robot_platform.helm import edge
 from robot_platform.helm.edge import Inbox, serve
 from robot_platform.helm.server import create_app
+from robot_platform.helm.task_capture import validate_config
 from robot_platform.helm.teleop import TeleopSession
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -141,8 +142,10 @@ def test_a_policy_session_carries_the_policy_and_on_the_robot_the_cameras_not_a_
     session = TeleopSession(
         helm_stub(), TELEOP, runs=tmp_path, core_factory=lambda bundle: Core(bundle), capture_profile=CAPTURE
     )
-    session.task_capture_config = {'hz': 15}  # Task set up for recording: a policy session still records nothing.
-    with pytest.raises(ValueError, match='replays an episode, runs a policy or follows the headset: one of them'):
+    # A capture profile is there: a policy session off Live both arms still records nothing.
+    with pytest.raises(
+        ValueError, match='replays an episode, runs a policy, or follows the headset or an agent: one of them'
+    ):
         session.start(replay={'episode': 's/e'}, policy={'policy': 'hold_still'})
     session.start(policy={'policy': 'hold_still'})
     try:
@@ -178,7 +181,6 @@ def test_a_policy_session_carries_the_policy_and_on_the_robot_the_cameras_not_a_
     robot = TeleopSession(
         helm_stub(), TELEOP, runs=tmp_path, target='jetson', edge_factory=Robot, capture_profile=CAPTURE
     )
-    robot.task_capture_config = {'hz': 15}
     robot.start(policy={'policy': 'lerobot:/home/ltr/minerva/policies/act-001'})
     bundle, options = sent[-1]
     assert bundle['source'] == {'kind': 'policy', 'policy': 'lerobot:/home/ltr/minerva/policies/act-001'}
@@ -198,8 +200,8 @@ def test_a_policy_session_with_takeover_needs_the_leaders_and_records_on_both_li
         runs=tmp_path,
         core_factory=lambda bundle: Core(bundle),
         leaders=SimpleNamespace(saved=None, missing=lambda routes: ['J1']),
+        capture_profile=CAPTURE,
     )
-    session.task_capture_config = {'hz': 15}
     session.receiver = {'mode': 'live', 'arm': 'both'}
     with pytest.raises(ValueError, match='missing: J1'):  # The leaders must be ready to take over.
         session.start(confirm=True, policy={'policy': 'hold_still', 'takeover': True})
@@ -211,7 +213,8 @@ def test_a_policy_session_with_takeover_needs_the_leaders_and_records_on_both_li
         wait_until(lambda: session.snapshot()['phase'] == 'running')
         bundle = Core.made[-1].bundle
         assert bundle['source'] == {'kind': 'policy', 'policy': 'hold_still', 'takeover': True}
-        assert bundle['task_capture'] == {'hz': 15}  # Both live arms record a rollout, labelled by the capture.
+        # Both live arms record a rollout, labelled by the capture, with no setup step (the profile Helm started with).
+        assert bundle['task_capture'] == validate_config(json.loads(CAPTURE.read_text(encoding='utf-8')))
     finally:
         session.stop()
     session.receiver = {'mode': 'live', 'arm': 'left'}  # One arm records nothing.
@@ -232,7 +235,7 @@ def test_a_live_policy_session_runs_only_a_trained_checkpoint_or_hold_still(tmp_
 
 class FakeTeleop:
     def __init__(self):
-        self.active, self.starts = False, []
+        self.active, self.starts, self.tasks = False, [], []
 
     def start(self, **options):
         self.starts.append(options)
@@ -240,6 +243,10 @@ class FakeTeleop:
 
     def stop(self):
         self.active = False
+
+    def set_policy_task(self, task):
+        self.tasks.append(task)
+        return {'task': task}
 
     def snapshot(self):
         return {'phase': 'running' if self.active else 'stopped'}
@@ -272,8 +279,45 @@ def test_the_route_starts_a_policy_session(tmp_path):
             )
             assert started.status == 200
             assert teleop.starts == [{'confirm': True, 'policy': {'policy': 'hold_still'}}]
+            switched = await client.post(
+                '/api/helm/teleop/policy_task',
+                headers=headers,
+                json={'task': 'Pick up the cube with the right hand.'},
+            )
+            assert switched.status == 200 and teleop.tasks == ['Pick up the cube with the right hand.']
 
     try:
         asyncio.run(run())
     finally:
         helm.close()
+
+
+def test_switching_a_running_policys_task_requires_hold_and_updates_recorded_rollout_task():
+    from robot_platform.helm.teleop import TeleopCore
+    from robot_platform.teleop.policy_source import PolicySource
+
+    worker_tasks, recorded = [], []
+    core = TeleopCore.__new__(TeleopCore)
+    core.source_spec = {'kind': 'policy', 'policy': 'remote:/tmp/smolvla', 'takeover': True, 'task': 'Task A'}
+    core.source = PolicySource(('left_arm_j1',), action_dt=1 / 15, task='Task A')
+    core.policy_worker = SimpleNamespace(set_task=worker_tasks.append)
+    core.session = SimpleNamespace(lifecycle=SimpleNamespace(state='TELEOP'))
+    core.driver = 'policy'
+    core.fault = core.recording_fault = core.live_arm = core._events = None
+    core.pedals = SimpleNamespace(capture_command=lambda *a: None)
+    core.task_instruction = ''
+    core._policy_task = 'Task A'
+    core.task_capture = SimpleNamespace(
+        labels=True,
+        snapshot=lambda: {'recording': {'active': False, 'state': 'idle'}},
+        command=lambda action, payload=None: recorded.append((action, payload)) or {'id': 1},
+    )
+    # Refused while the policy actively moves the arms in TELEOP.
+    with pytest.raises(ValueError, match='Hold'):
+        core.set_policy_task('Task B')
+    # Allowed once holding: updates worker, pauses source to compute a new preview, and tags subsequent recordings.
+    core.session.lifecycle.state = 'HOLD'
+    assert core.set_policy_task('  Task   B ') == {'task': 'Task B'}
+    assert worker_tasks == ['Task B'] and core.source.task == 'Task B'
+    core.task_action('start_record')
+    assert recorded == [('start_record', {'language_instruction': 'Task B'})]

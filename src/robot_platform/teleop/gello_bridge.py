@@ -6,7 +6,7 @@ Run on the PC the leader arms are plugged into:
 
 It keeps one SSH session to the Jetson, pinned to the robot's host key, whose key may only run Helm's relay. It finds
 Minerva wherever it is (candidates): the tether or access point's 10.42.0.1 first, then the addresses Helm reported
-last time (wired first), the robot's name on the network (aizee-rover.local), then the profile's address; the first
+last time (wired first), the robot's name on the network (minerva.local), then the profile's address; the first
 that answers and proves to be Minerva wins. It says hello, checks the robot's machine id in Helm's welcome, and then
 does what Helm asks:
 
@@ -19,6 +19,9 @@ does what Helm asks:
 
 It answers Helm's beats and ends a connection that goes silent, stopping what it served; then it connects again.
 Nothing here commands the robot: the loop on the Jetson decides what every sample may do.
+
+On Windows it runs outside the desktop, from startup. With `--control FOLDER` it reports what it is doing there and
+takes a few requests, for its icon in the notification area (teleop.gello_tray, teleop.gello_desk).
 """
 
 import argparse
@@ -35,9 +38,12 @@ RECONNECT_S = (1.0, 2.0, 5.0, 10.0)
 # main's --log: the bridge task's log file. Windows PowerShell turns each redirected stderr line into an error record,
 # so the task writes its own file instead.
 LOG_FILE = None
+LAST = ''  # The last line logged, without its time: what the icon shows while there is no connection.
 
 
 def log(message):
+    global LAST
+    LAST = str(message)
     line = f'{time.strftime("%Y-%m-%d %H:%M:%S")} {message}\n'
     if sys.stderr is not None:
         sys.stderr.write(line)
@@ -102,6 +108,27 @@ class BridgeSession:
         self._heard = clock()
         self._ended = threading.Event()
         self.addresses = []  # Minerva's addresses as its welcome reported them, the best path first.
+        self.helm = None  # Helm's welcome, once it proved to be the right robot.
+        self.problem = None  # Why the leaders could not be opened last time, until they are.
+        self._use, self._starting = threading.Lock(), 0  # Leader links being opened, not yet in _links.
+
+    @property
+    def leaders_in(self):
+        """What uses the leaders: a teleop 'session', the Leaders 'tab', or None."""
+        return 'session' if self._starting or self._links else 'tab' if self._streams else None
+
+    def leave(self):
+        """End this connection because the operator asked. False, and nothing ends, while a teleop session uses the
+        leaders or is opening them: its arms would hold where they are."""
+        with self._use:
+            if self._starting or self._links:
+                return False
+            self._ended.set()
+        try:
+            self.hangup()
+        except OSError:
+            pass
+        return True
 
     def send(self, message):
         from robot_platform.helm.edge import write_frame
@@ -123,6 +150,7 @@ class BridgeSession:
             if welcome[1].get('machine_id') != self.machine_id:
                 raise RuntimeError('Wrong robot computer: its machine id differs from the device profile')
             self.addresses = [a for a in welcome[1].get('addresses') or [] if isinstance(a, str)][:8]
+            self.helm = welcome[1]
             log(f'connected to Helm on {welcome[1].get("host")}')
             threading.Thread(target=self._beat, daemon=True, name='bridge-beat').start()
             while not self._ended.is_set():
@@ -169,6 +197,7 @@ class BridgeSession:
 
     def _fail(self, request, exc):
         log(f'request {request} failed: {exc}')
+        self.problem = str(exc)[:300] or type(exc).__name__
         try:
             self.send(['error', request, f'{type(exc).__name__}: {exc}'])
         except (OSError, ValueError):
@@ -177,6 +206,10 @@ class BridgeSession:
     # -- a session's leader link ---------------------------------------------------------
 
     def _link(self, request, args):
+        with self._use:
+            if self._ended.is_set():  # The operator just ended this connection (leave).
+                return
+            self._starting += 1
         try:
             if self._streams:
                 raise RuntimeError('The leaders are open for the Leaders tab; disconnect them there first')
@@ -190,10 +223,14 @@ class BridgeSession:
                 real=bool(args.get('real', True)) and not self.synthetic,
             )
             self._links[request] = link
+            self.problem = None
             log(f'serving the leader link to {robot[0]}:{robot[1]} from {local[0]}')
             self.send(['link_up', request])
         except Exception as exc:  # noqa: BLE001 - Helm shows the reason; the session does not start.
             self._fail(request, exc)
+        finally:
+            with self._use:
+                self._starting -= 1
 
     def _link_stop(self, request):
         link = self._links.pop(request, None)
@@ -219,6 +256,7 @@ class BridgeSession:
             return
         stop = threading.Event()
         self._streams[request] = (leaders, stop)
+        self.problem = None
         self.send(['leaders_up', request])
         threading.Thread(
             target=self._stream, args=(request, leaders, stop, 1.0 / rate), daemon=True, name='bridge-leaders'
@@ -275,14 +313,13 @@ def candidates(profile, robot='auto', remembered=()):
     """Minerva's addresses to try, in order. 'auto': the tether or access point's 10.42.0.1, the addresses Helm
     reported last time (the wired first), the robot's name on the network (mDNS), then the profile's address.
     Otherwise the addresses given, comma-separated."""
-    from robot_platform.ops.ssh import TETHER, robot_identity
+    from robot_platform.ops.ssh import TETHER, network_names, robot_identity
 
     if robot not in (None, '', 'auto'):
         return [address.strip() for address in str(robot).split(',') if address.strip()]
     device = robot_identity(profile)[0]
     found = [TETHER, *remembered]
-    if device.get('hostname'):
-        found.append(f'{device["hostname"]}.local')
+    found.extend(f'{name}.local' for name in network_names(profile))  # Its name now, then the one it was set up under.
     if device.get('address'):
         found.append(device['address'])
     return list(dict.fromkeys(found))
@@ -298,7 +335,7 @@ def reachable(address, port=22, timeout=1.5):
 
 
 def ipv4(address):
-    """`address` as an IPv4 address: a name resolves to IPv4 only, or None. Windows answers aizee-rover.local with
+    """`address` as an IPv4 address: a name resolves to IPv4 only, or None. Windows answers minerva.local with
     Minerva's IPv6 link-local address first, which the bridge key's from= (IPv4 networks) refuses (2026-10-25)."""
     try:
         return socket.getaddrinfo(address, 22, socket.AF_INET, socket.SOCK_STREAM)[0][4][0]
@@ -317,9 +354,10 @@ def run(
     session_options=None,
     probe=reachable,
     resolve=ipv4,
+    desk=None,
 ):
     """Connect to the first of Minerva's addresses (candidates) that answers and proves to be Minerva, serve, and
-    connect again after a pause, until `stop` is set."""
+    connect again after a pause, until `stop` is set. `desk` (gello_desk.Desk): the icon's end, if there is one."""
     from robot_platform.ops.ssh import robot_identity
 
     machine_id = robot_identity(profile)[0]['machine_id']
@@ -342,16 +380,25 @@ def run(
             session = BridgeSession(
                 reader, writer, machine_id=machine_id, synthetic=synthetic, hangup=close, **(session_options or {})
             )
+            if desk is not None and not desk.began(session, address):  # Paused while it was connecting.
+                close()
+                break
             try:
                 session.run()
             finally:
+                if desk is not None:
+                    desk.finished()
                 close()
             remembered = session.addresses or remembered
             break
         else:
             log(f'cannot reach Minerva at {", ".join(tried)}')
         attempt = 0 if time.monotonic() - started > 30.0 else attempt + 1
-        stop.wait(RECONNECT_S[min(attempt, len(RECONNECT_S) - 1)])
+        pause = RECONNECT_S[min(attempt, len(RECONNECT_S) - 1)]
+        if desk is None:
+            stop.wait(pause)
+        else:
+            desk.rest(stop, pause)
 
 
 def main(argv=None):
@@ -372,18 +419,30 @@ def main(argv=None):
     parser.add_argument('--profile', default=str(DEFAULT_PROFILE), help='The calibration profile (robot identity)')
     parser.add_argument('--synthetic', action='store_true', help='Serve synthetic leaders instead of the USB arms')
     parser.add_argument('--log', help='Also append the log, and library warnings, to this file (the bridge task does)')
+    parser.add_argument('--control', help="Report here, and take requests here, for the icon (the bridge task's)")
     args = parser.parse_args(argv)
     global LOG_FILE
     LOG_FILE = args.log
     if args.log:
         logging.basicConfig(filename=args.log, level=logging.WARNING, format='%(asctime)s %(name)s: %(message)s')
+    desk = None
+    if args.control:
+        from .gello_desk import Desk
+
+        try:
+            desk = Desk(args.control, note=lambda: LAST).start()
+        except OSError as exc:  # No icon then; the bridge works without one.
+            log(f'no status for the icon: {exc}')
     try:
-        run(profile=args.profile, robot=args.robot, key=args.key, synthetic=args.synthetic)
+        run(profile=args.profile, robot=args.robot, key=args.key, synthetic=args.synthetic, desk=desk)
     except KeyboardInterrupt:
         pass
     except Exception:
         log('stopped: ' + traceback.format_exc().rstrip())
         raise
+    finally:
+        if desk is not None:
+            desk.close()
     return 0
 
 

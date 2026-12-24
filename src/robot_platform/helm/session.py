@@ -164,6 +164,7 @@ class HelmSession:
             self.labels = {s['motor']: s['label'] for s in self.steps}
             self.labels.update({t['motor']: t['motor'].replace('_', ' ').capitalize() for t in self.transmissions})
             self.raw, self.frame, self.received = None, None, 0.0
+            self.supply = {}  # Motor -> (its drive's supply voltage, when it was read): one a reader frame, in turn.
             self.feed = dict(
                 state='disconnected',
                 message='Not connected. Press Connect to read the disabled motors.',
@@ -205,6 +206,25 @@ class HelmSession:
 
     def _persist_state(self):
         save_json(self.state_path, self.state)
+
+    def simulate_directions(self, documented):
+        """helm --sim: the documented sign of each arm joint whose direction this runs folder has not confirmed
+        (`documented`: {joint: {'sign'}}, evaluation.plants.documented_directions), for this Helm only. Nothing of it
+        is saved and no joint is marked confirmed: the folder is a real robot's too. A direction the operator
+        confirmed or flipped here stays. Returns the joints it turned. Without it a fresh folder's +1 for every joint
+        mirrors part of the right arm, in what the simulation does and in how Replay draws it."""
+        with self.lock:
+            edited = {edit['command'].split()[-1] for edit in self.state.get('preview_edits', [])}
+            mapping = deepcopy(self.mapping)  # Apart from the saved state's, which stays as it was.
+            turned = []
+            for joint, row in mapping.items():
+                sign = documented.get(joint, {}).get('sign')
+                if sign not in (-1, 1) or row['direction_verified'] is True or joint in edited or row['sign'] == sign:
+                    continue
+                row.update(sign=sign, offset_rad=-row['offset_rad'])
+                turned.append(joint)
+            self.mapping = mapping
+            return turned
 
     def close(self):
         handle, self._lock_handle = self._lock_handle, None
@@ -284,6 +304,14 @@ class HelmSession:
                 positions[transmission['joint']] = row['cad_value']
                 rows.append(row)
             self.raw, self.frame, self.received = raw, frame, self.clock()
+            supply = frame.get('supply')
+            if (
+                isinstance(supply, dict)
+                and supply.get('name') in raw
+                and type(supply.get('supply_v')) in (int, float)
+                and math.isfinite(supply['supply_v'])
+            ):
+                self.supply[supply['name']] = (supply['supply_v'], self.received)
             self.feed['state'] = 'reading'
             self._guide = {
                 'model': self.model.profile.id,
@@ -463,6 +491,12 @@ class HelmSession:
                     'age_seconds': age,
                     'fresh': self.fresh(),
                     'scan_seconds': self.frame['scan_seconds'] if self.frame else None,
+                },
+                # The arm drives' supply voltages, read by the reader one a frame in turn (Settings → Power), each
+                # with how long ago it was read.
+                'supply': {
+                    motor: {'volts': round(volts, 2), 'age_s': round(self.clock() - at, 1)}
+                    for motor, (volts, at) in self.supply.items()
                 },
                 'limits': {
                     'rows': rows,

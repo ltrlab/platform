@@ -26,6 +26,17 @@ ticks started up to 15 ms late, and one late tick stopped the head mid-session
 need the robot user's services to hold an RLIMIT_RTPRIO, which Minerva's
 systemd-user PAM session drops; on a CPU of its own, under a load filling the
 background CPUs, the receiver missed no deadline in 30 s.
+
+At normal priority the arms' receiver still stalled on its own control CPUs:
+13.4 ms between two of its 2.5 ms ticks, past its 10 ms lateness bound, ended a
+session with the arms raised, and the same stall a moment later, while they were
+being lowered, made it stop them where they were (2026-12-14). prefer_realtime
+runs the arms' receiver (RECEIVER_PRIORITY) and the loop's own thread
+(LOOP_PRIORITY) SCHED_FIFO where the robot user may (ops.realtime installs the
+limit through PAM, which the systemd-user session honours); without the limit
+nothing changes. ops.realtime also lets the receivers and the loop keep their
+pages in RAM: the receivers lock their own (control_core memory_lock), the loop
+calls lock_memory.
 """
 
 import json
@@ -39,6 +50,12 @@ PROCESS_POWER_THROTTLING = 4  # PROCESS_INFORMATION_CLASS.ProcessPowerThrottling
 THROTTLE_EXECUTION_SPEED, THROTTLE_IGNORE_TIMER_RESOLUTION = 0x1, 0x4
 PARTITION = '/etc/minerva/cpu-partition.json'
 PROC = Path('/proc')
+# SCHED_FIFO priorities, below the limit ops.realtime installs (50): the arms' receiver ticks every 2.5 ms and
+# stops the arms when a tick is 10 ms late; the loop sends it a command every 10 ms.
+RECEIVER_PRIORITY, LOOP_PRIORITY = 40, 30
+# The head's 40 ms cycles (helm.head_teleop.HeadLoop), on the background CPUs beside the cameras: below the arms'.
+HEAD_LOOP_PRIORITY = 20
+MCL_CURRENT, MCL_FUTURE, MCL_ONFAULT = 1, 2, 4  # mlockall's flags on x86-64 and AArch64 Linux.
 
 
 def _split(path):
@@ -134,6 +151,84 @@ def prefer_head(pid):
     return ['head_cpus'] if pin_threads(head, pid) else []
 
 
+def lock_memory():
+    """Keep this process's pages in RAM once it has used them (mlockall): ['memory_locked'], or [] off Linux or where
+    the robot user may not lock without a limit (ops.realtime).
+
+    A page is locked when it is first used (MCL_ONFAULT), not every mapping at once: the libraries' buffers and the
+    threads' stacks map far more than the loop uses. Under a finite limit a later allocation would fail once the
+    limit was reached, so nothing is locked then. Children do not inherit it.
+    """
+    if not sys.platform.startswith('linux'):
+        return []
+    try:
+        import ctypes
+        import resource
+
+        if resource.getrlimit(resource.RLIMIT_MEMLOCK)[0] != resource.RLIM_INFINITY:
+            return []
+        if ctypes.CDLL(None, use_errno=True).mlockall(MCL_CURRENT | MCL_FUTURE | MCL_ONFAULT) != 0:
+            return []
+    except (OSError, AttributeError, ImportError, ValueError):
+        return []
+    return ['memory_locked']
+
+
+def memory_locked_kb(pid):
+    """How much of process `pid` is locked in RAM (VmLck in /proc/PID/status), in kB: a receiver that locked its
+    memory (control_core memory_lock) shows about its whole size, one that could not shows 0. None where unreadable."""
+    try:
+        for line in (PROC / str(pid) / 'status').read_text().splitlines():
+            if line.startswith('VmLck:'):
+                return int(line.split()[1])
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def realtime_limit(pid=None):
+    """The highest SCHED_FIFO priority process `pid` (this one by default) may take: its RLIMIT_RTPRIO; 0 off Linux
+    or where it cannot be read."""
+    if not sys.platform.startswith('linux'):
+        return 0
+    try:
+        if pid is None or pid == os.getpid():
+            import resource
+
+            soft = resource.getrlimit(resource.RLIMIT_RTPRIO)[0]
+            return 99 if soft == resource.RLIM_INFINITY else int(soft)
+        for line in (PROC / str(pid) / 'limits').read_text().splitlines():
+            if line.startswith('Max realtime priority'):
+                soft = line.split()[3]
+                return 99 if soft == 'unlimited' else int(soft)
+    except (OSError, ValueError, ImportError, AttributeError):
+        pass
+    return 0
+
+
+def prefer_realtime(priority, pid=None):
+    """SCHED_FIFO at `priority`, at most the limit (realtime_limit): every thread of process `pid`, or with pid None
+    the calling thread alone, whose later threads and child processes start at normal priority again
+    (SCHED_RESET_ON_FORK): only the loop's own thread, never its views' sender or recorder. Returns the hints that
+    took: [] without the limit, off Linux, or where the system refused."""
+    level = min(priority, realtime_limit(pid))
+    if level < 1:
+        return []
+    try:
+        param = os.sched_param(level)
+        if pid is None:
+            os.sched_setscheduler(0, os.SCHED_FIFO | os.SCHED_RESET_ON_FORK, param)  # 0: the calling thread.
+        else:
+            for task in (PROC / str(pid) / 'task').iterdir():
+                try:
+                    os.sched_setscheduler(int(task.name), os.SCHED_FIFO, param)
+                except ProcessLookupError:
+                    continue  # That thread has ended.
+    except (OSError, ValueError, AttributeError):
+        return []
+    return [f'fifo_{level}']
+
+
 def thread_placement(pid):
     """Where each thread of process `pid` runs: {thread: {'cpus', 'policy', 'priority'}}, for the evidence beside
     a receiver; empty where it cannot be read (not Linux, or the process has ended)."""
@@ -161,8 +256,9 @@ def thread_placement(pid):
     return threads
 
 
-def prefer_responsive(pid=None):
-    """Apply the hints to process `pid` (default: this one); return those that took."""
+def prefer_responsive(pid=None, *, priority=True):
+    """Apply the hints to process `pid` (default: this one); return those that took. Without `priority` its priority
+    stays as it is."""
     if sys.platform.startswith('linux'):
         partition = cpu_partition()
         return ['control_cpus'] if partition and pin_threads(partition[0], pid) else []
@@ -195,7 +291,7 @@ def prefer_responsive(pid=None):
             ):
                 applied.append('no_power_throttling')
                 break
-        if kernel32.SetPriorityClass(handle, HIGH_PRIORITY_CLASS):
+        if priority and kernel32.SetPriorityClass(handle, HIGH_PRIORITY_CLASS):
             applied.append('high_priority')
         # Timed waits otherwise round up to the ~15.6 ms system tick: the 100 Hz leader
         # sampler ran at 30-60 Hz and served samples up to ~30 ms old (p99 29 ms; 21 ms

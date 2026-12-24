@@ -18,6 +18,25 @@ the robot: restarting a camera interrupts its stream.
 The split also keeps CPU 3 for the head's receiver alone (2026-11-03): beside the cameras on 0-3 its 10 ms ticks
 started up to 15 ms late, and one late tick stopped the head mid-session. Installing again moves an older split to
 this one; Helm, which keeps itself to the background CPUs, moves when it next starts (a deploy restarts it).
+
+The kernel's own work keeps to the background CPUs too (2026-12-18). Its disk write-back ran on the quiet control
+CPUs while an episode was written to the NVMe drive, so the drive's completions came back on those CPUs' queues,
+whose interrupt threads run SCHED_FIFO 50, above the arms' receiver (40): the receiver's ticks came up to 9 ms late
+and a command expired, mid-task, three times in an evening. Writing 3 GB from the background CPUs with nothing else
+running reproduced it: a SCHED_FIFO 40 thread on CPUs 4-5 woke up to 7.2 ms late (0.13 ms idle), and nine in ten of
+the drive's interrupts were for CPUs 4-5's queues. install therefore writes KERNEL_SCRIPT and KERNEL_UNIT, which at
+every boot hold the kernel's unbound work (workqueues, kernel threads not bound to a CPU) to the background CPUs and
+run the NVMe interrupt threads below the loop (KERNEL_IRQ_PRIORITY), so I/O started on a control CPU anyway (work
+over SSH there) waits for the loop and the receiver rather than stopping them. remove stops the unit, which puts
+both back, and deletes it.
+
+The USB host's deferred work runs at that priority too (2026-12-21). Both CAN adapters and every camera sit behind one
+USB controller whose interrupt lands on CPU 0, and the kernel finishes their transfers in softirq work there; when it
+falls behind, ksoftirqd/0 does it, at normal priority, below the NVMe interrupt threads and beside the cameras and Helm.
+It had waited 532 s to run against 127 s running since boot, and in a replay soak no drive's reply reached the arms'
+receiver for 31 ms, on both buses at once, though it sent every 2.5 ms: the receiver braked on a command it got too
+late and cut the arms' torque when their feedback went stale. apply runs the background CPUs' ksoftirqd threads
+SCHED_FIFO KERNEL_SOFTIRQ_PRIORITY, above the NVMe threads and below the loop; restore puts them back to normal.
 """
 
 import argparse
@@ -28,7 +47,7 @@ from pathlib import Path, PurePosixPath
 import subprocess
 import sys
 
-from robot_platform.control.scheduling import PARTITION, cpu_partition, head_cpus
+from robot_platform.control.scheduling import LOOP_PRIORITY, PARTITION, cpu_partition, head_cpus
 
 CONTROL = (4, 5)
 HEAD = (3,)
@@ -41,6 +60,15 @@ DROP_IN = '50-minerva-cpu-partition.conf'
 STALE_DROP_IN = '50-minerva-realtime.conf'
 UNITS = PurePosixPath('/etc/systemd/system')
 ONLINE = PurePosixPath('/sys/devices/system/cpu/online')
+WORKQUEUES = PurePosixPath('/sys/devices/virtual/workqueue/cpumask')  # Where unbound kernel work may run.
+# Root's, at a fixed path: a unit that runs as root never runs a file the robot's user may change (the release).
+KERNEL_SCRIPT = PurePosixPath('/usr/local/sbin/minerva-kernel-work')
+KERNEL_UNIT = 'minerva-kernel-work.service'
+KERNEL_IRQ_PRIORITY = LOOP_PRIORITY - 5  # The NVMe interrupt threads': below the loop and the receiver.
+# The background CPUs' ksoftirqd threads': above the NVMe threads, so the USB host's deferred work (the arms' CAN
+# replies) runs before disk completions and every normal process there, and still below the loop and the receiver.
+KERNEL_SOFTIRQ_PRIORITY = KERNEL_IRQ_PRIORITY + 1
+DEFAULT_IRQ_PRIORITY = 50  # The kernel's own for interrupt threads.
 SESSION = 'robot_platform.helm.edge'  # The command line of a Helm session's loop on the robot.
 
 
@@ -51,6 +79,67 @@ def cpu_list(text):
         first, _, last = part.partition('-')
         cpus.update(range(int(first), int(last or first) + 1))
     return cpus
+
+
+def cpu_mask(cpus):
+    """{0, 1, 2} -> '07', as the workqueue cpumask takes it."""
+    return format(sum(1 << cpu for cpu in cpus), '02x')
+
+
+def mask_cpus(text):
+    """'07' or '00000000,0000003f' (the kernel's form) -> {0, 1, 2}"""
+    value = int(text.strip().replace(',', '') or '0', 16)
+    return {cpu for cpu in range(value.bit_length()) if value >> cpu & 1}
+
+
+def kernel_script(background, online):
+    """The script KERNEL_UNIT runs as root: apply at boot, restore when stopped (remove)."""
+    keep, every = ','.join(map(str, sorted(background))), ','.join(map(str, sorted(online)))
+    softirq = '|'.join(f'ksoftirqd/{cpu}' for cpu in sorted(background))
+    return f"""#!/bin/sh
+# robot_platform.ops.cpu_partition: the kernel's own work keeps off the arms' control CPUs and the head's CPU.
+# Its disk write-back on the control CPUs brought the NVMe drive's completions back there, in interrupt threads
+# above the arms' receiver, whose ticks came up to 9 ms late and let a command expire (2026-12-18).
+# The USB host's deferred work on those CPUs (ksoftirqd) waited behind them and the arms' CAN replies with it: no
+# drive's reply reached the receiver for 31 ms, on both buses (2026-12-21).
+# apply: unbound workqueues and kernel threads not bound to a CPU run on CPUs {keep}; NVMe interrupt threads
+#        run SCHED_FIFO {KERNEL_IRQ_PRIORITY} and the ksoftirqd threads of CPUs {keep} SCHED_FIFO
+#        {KERNEL_SOFTIRQ_PRIORITY}, below the teleop loop and the receiver.
+# restore: every CPU ({every}), SCHED_FIFO {DEFAULT_IRQ_PRIORITY} and ksoftirqd at normal priority again.
+case "$1" in
+apply) mask={cpu_mask(background)}; cpus={keep}; priority={KERNEL_IRQ_PRIORITY}; softirq="-f -p {KERNEL_SOFTIRQ_PRIORITY}" ;;
+restore) mask={cpu_mask(online)}; cpus={every}; priority={DEFAULT_IRQ_PRIORITY}; softirq="-o -p 0" ;;
+*) echo "usage: $0 apply|restore" >&2; exit 2 ;;
+esac
+echo "$mask" > {WORKQUEUES} || exit 1
+for pid in 2 $(ps -o pid= --ppid 2); do
+    taskset -apc "$cpus" "$pid" >/dev/null 2>&1  # A kernel thread bound to its CPU refuses, and stays there.
+done
+for pid in $(ps -o pid= --ppid 2); do
+    case "$(cat /proc/$pid/comm 2>/dev/null)" in
+    irq/*-nvme*) chrt -f -p "$priority" "$pid" >/dev/null || exit 1 ;;
+    {softirq}) chrt $softirq "$pid" >/dev/null || exit 1 ;;
+    esac
+done
+exit 0
+"""
+
+
+def kernel_unit():
+    return f"""# robot_platform.ops.cpu_partition: the kernel's own work keeps off the arms' control CPUs.
+[Unit]
+Description=Minerva: keep the kernel's own work (disk write-back, NVMe interrupts) off the arms' control CPUs
+After=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart={KERNEL_SCRIPT} apply
+ExecStop={KERNEL_SCRIPT} restore
+
+[Install]
+WantedBy=multi-user.target
+"""
 
 
 def drop_in(cpus=BACKGROUND):
@@ -89,6 +178,38 @@ class Host:
                     continue
                 if SESSION.encode() in argv:
                     found.append(int(entry.name))
+        return found
+
+    def workqueue_cpus(self):
+        """The CPUs unbound kernel work may run on, or None where the kernel does not say."""
+        try:
+            return mask_cpus(self.path(WORKQUEUES).read_text())
+        except (OSError, ValueError):
+            return None
+
+    def nvme_interrupt_priorities(self):
+        """{name: SCHED_FIFO priority} of each NVMe interrupt thread (irq/N-nvme0qM): 0 for one not real-time."""
+        return self._priorities(lambda name: name.startswith('irq/') and '-nvme' in name)
+
+    def softirq_priorities(self, cpus):
+        """{name: SCHED_FIFO priority} of the ksoftirqd thread of each of `cpus`: 0 for one not real-time."""
+        names = {f'ksoftirqd/{cpu}' for cpu in cpus}
+        return self._priorities(names.__contains__)
+
+    def _priorities(self, wanted):
+        found = {}
+        for entry in self.path('/proc').iterdir():
+            if not entry.name.isdigit():
+                continue
+            try:
+                name = (entry / 'comm').read_text().strip()
+                if not wanted(name):
+                    continue
+                stat = (entry / 'stat').read_text()
+            except OSError:
+                continue  # Not a kernel thread's, or it has ended.
+            fields = stat[stat.rindex(')') + 2 :].split()  # Field 3 (state) onwards; comm may hold spaces.
+            found[name] = int(fields[37])  # Field 40: rt_priority (0 for a thread that is not real-time).
         return found
 
     def cpus(self, pid):
@@ -171,6 +292,8 @@ def install(host=None, control=CONTROL, background=BACKGROUND, head=HEAD):
     for unit in SERVICES:
         _write(host.path(UNITS / (unit + '.d') / DROP_IN), drop_in(background))
     _unlink(_stale(host))  # It never took, so its manager (Helm's) needs no restart.
+    _write(host.path(KERNEL_SCRIPT), kernel_script(background, online), mode=0o755)
+    _write(host.path(UNITS / KERNEL_UNIT), kernel_unit())
     placed = _restart(host)
     stray = {
         unit: sorted(set().union(*threads.values()))
@@ -191,6 +314,19 @@ def install(host=None, control=CONTROL, background=BACKGROUND, head=HEAD):
         + '\n',
     )
     cpu_partition(partition), head_cpus(partition)  # The loop and the head read it back the same way.
+    host.systemctl('enable', KERNEL_UNIT)
+    host.systemctl('restart', KERNEL_UNIT)  # Applies it now, as at every boot, and again after an earlier install.
+    placed, interrupts = host.workqueue_cpus(), host.nvme_interrupt_priorities()
+    softirq = host.softirq_priorities(background)
+    left = sorted(name for name, priority in interrupts.items() if priority != KERNEL_IRQ_PRIORITY) + sorted(
+        name for name, priority in softirq.items() if priority != KERNEL_SOFTIRQ_PRIORITY
+    )
+    if placed != set(background) or left:
+        raise RuntimeError(
+            f"The kernel's unbound work may run on CPUs {sorted(placed or ())} (wanted {list(background)})"
+            + (f' and {", ".join(left)} kept their priority' if left else '')
+            + f': see systemctl status {KERNEL_UNIT}. The cameras and the loop are split as before.'
+        )
     return status(host)
 
 
@@ -200,6 +336,11 @@ def remove(host=None):
     partition = host.path(PARTITION)
     if partition.exists():
         partition.unlink()  # First: the loop stops keeping to its CPUs before the cameras may use them.
+    if host.path(UNITS / KERNEL_UNIT).exists():
+        host.systemctl('disable', '--now', KERNEL_UNIT)  # Stopping it restores the kernel's placement.
+    for path in (host.path(UNITS / KERNEL_UNIT), host.path(KERNEL_SCRIPT)):
+        if path.exists():
+            path.unlink()
     _unlink([host.path(UNITS / (unit + '.d') / DROP_IN) for unit in SERVICES] + _stale(host))
     _restart(host)
     return status(host)
@@ -216,6 +357,12 @@ def status(host=None):
             'control': sorted(partition[0]),
             'background': sorted(partition[1]),
             'head': None if head is None else sorted(head),
+        },
+        'kernel': {
+            'unit': host.path(UNITS / KERNEL_UNIT).exists(),
+            'workqueue_cpus': None if (cpus := host.workqueue_cpus()) is None else sorted(cpus),
+            'nvme_interrupts': host.nvme_interrupt_priorities(),
+            'softirq_threads': host.softirq_priorities(partition[1] if partition is not None else BACKGROUND),
         },
         'cameras': {},
         'sessions': {},

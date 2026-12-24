@@ -8,6 +8,8 @@
   take control, and the one losing it is told.
 - **Stopping is never locked out:** any logged-in device may Disable (H) or Shut down (X) a running session or sweep.
 - **Wrong passwords slow down:** each failure from an address doubles its wait, up to a minute.
+- **A computer that reaches Helm on its own** (the Kitchen) is paired by a one-time code and logs in with a token of
+  its own, never with this password (helm.pairing). One paired to operate is a device here like a browser.
 
 Helm on loopback only (the operator PC) needs none of this and uses none of it.
 """
@@ -61,11 +63,13 @@ class Access:
         document = json.loads(Path(path).read_text(encoding='utf-8'))
         if not isinstance(document, dict) or document.get('kind') != KIND or document.get('schema') != 1:
             raise ValueError(f'{path} is not a Helm access file')
+        self.path = Path(path)
         self._scrypt, self.clock = document['scrypt'], clock
         self._lock = threading.Lock()
         self._sessions = {}  # token -> {'device', 'address', 'seen'}
         self._failures = {}  # address -> (count, not_before)
         self._holder = None  # (token, since)
+        self._paired = {}  # paired device id -> its session's token, Helm's own and never sent anywhere
 
     # -- logging in -----------------------------------------------------------------------------
 
@@ -110,6 +114,29 @@ class Access:
             if self._holder and self._holder[0] == token:
                 self._holder = None
 
+    # -- paired devices (helm.pairing) ---------------------------------------------------------
+
+    def paired_session(self, device, *, address):
+        """The session of a paired device that may operate: made on its first request and kept while it is paired.
+        Its token is Helm's own and never leaves Helm, so no cookie can name it."""
+        now = self.clock()
+        with self._lock:
+            token = self._paired.get(device['id'])
+            if token is None or token not in self._sessions:
+                token = secrets.token_urlsafe(32)
+                self._paired[device['id']] = token
+            self._sessions[token] = {'device': device['name'], 'address': address, 'seen': now}
+            return token
+
+    def drop_unpaired(self, paired_ids):
+        """End the sessions (and control) of devices no longer paired."""
+        with self._lock:
+            for key in [key for key in self._paired if key not in paired_ids]:
+                token = self._paired.pop(key)
+                self._sessions.pop(token, None)
+                if self._holder and self._holder[0] == token:
+                    self._holder = None
+
     # -- control ---------------------------------------------------------------------------------
 
     def in_control(self, token):
@@ -147,7 +174,13 @@ class Access:
 
 
 def stop_request(path, payload):
-    """A request that only stops motion: Disable (H) or Shut down (X), for a teleop session or a sweep."""
+    """A request that only stops motion: Disable (H) or Shut down (X), for a teleop session or a sweep; or taking back
+    leave: the agent's to start sessions and enable the motors (helm.agent.AgentGrant), or a paired device's to reach
+    Helm at all (helm.pairing)."""
+    if path == '/api/helm/agent/grant':
+        return payload == {'enabled': False}
+    if path == '/api/helm/pairing/unpair':
+        return isinstance(payload, dict) and isinstance(payload.get('id'), str) and set(payload) == {'id'}
     return (
         path in ('/api/helm/teleop/key', '/api/helm/tune/key')
         and isinstance(payload, dict)

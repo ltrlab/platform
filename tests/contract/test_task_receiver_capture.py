@@ -17,7 +17,6 @@ import numpy as np
 import pytest
 from robot_platform.control.joint_calibration import load_plan
 from robot_platform.control.servo_calibration import load_servo
-from robot_platform.helm.recording import RecordingError
 from robot_platform.helm.teleop import TeleopCore
 from robot_platform.simulation.control_harness import default_binary
 from robot_platform.simulation.minerva_sim import SCENE
@@ -32,7 +31,11 @@ _spec.loader.exec_module(fixtures)
 
 
 @pytest.mark.serial  # Real rendering on a wall-clock wait: the gate runs it alone (scripts/dev.py run_tests).
-def test_receiver_rows_and_two_real_rendered_cameras_form_one_episode_and_worker_death_fails_closed(tmp_path):
+@pytest.mark.parametrize('live', [False, True], ids=['recording', 'recording-watched-live'])
+def test_receiver_rows_and_two_real_rendered_cameras_form_one_episode_and_worker_death_fails_closed(tmp_path, live):
+    """`live`: Helm's camera relay watches the scene's live pictures throughout (simulation.live_cameras, as
+    `helm --sim` runs it). The episode must be the same contract either way: a live picture never delays, drops or
+    changes a recorded frame."""
     assert default_binary().is_file(), 'Required contract: build the actual native control_harness first'
     plan, _, device, reference, _, _, bindings = load_plan(DEVICES / 'minerva-joint-calibration.json')
     # Explicit signed test calibration, matching the current documented directions. The
@@ -66,13 +69,37 @@ def test_receiver_rows_and_two_real_rendered_cameras_form_one_episode_and_worker
         simulation={'viewer': False, 'directory': str(tmp_path / 'receiver')},
     )
     core = TeleopCore(bundle, open_leaders=lambda _: leaders, clock=clock)
-    view = None
+    view = video = control = None
+    asking = [False]  # The page asks for the overview: only once recording, the case that first opens its renderer.
     paired = {}
+    seen = set()  # The simulated cameras (and the overview) the live relay delivered fresh.
+    endpoints = None
+    if live:
+        from robot_platform.helm.camera_video import CameraVideo, local_relay
+        from robot_platform.simulation.live_cameras import (
+            CAMERA_ROLES,
+            DEFAULT_VIEW,
+            OVERVIEW,
+            ViewControl,
+            free_endpoints,
+            relay_roles,
+        )
+
+        endpoints = free_endpoints((*CAMERA_ROLES, OVERVIEW, 'head_pose', 'view'))  # As helm.cli picks them.
+        roles = relay_roles(endpoints)
+        video = CameraVideo(
+            None, address=lambda: None, open_relay=local_relay(roles, endpoints['head_pose']), roles=roles
+        )
+        control = ViewControl(endpoints['view'])
 
     def tick(key=None):
         core.tick(key, clock())
         clock.now += core.period_s
         assert core.fault is None, core.fault
+        if video is not None:
+            if asking[0]:
+                control.send(DEFAULT_VIEW)
+            seen.update(video.snapshot()[1])
 
     def wait(predicate, timeout=20.0, *, moving=True):
         deadline = time.monotonic() + timeout
@@ -113,6 +140,7 @@ def test_receiver_rows_and_two_real_rendered_cameras_form_one_episode_and_worker
             viewer=False,
             width=160,
             height=120,
+            live=endpoints,  # All of them, as helm.cli gives them for --sim: the head pose's too.
             metadata={
                 'collection_mode': 'scripted_fixture',
                 'receiver_identity': core.derived['config']['identity'],
@@ -128,9 +156,9 @@ def test_receiver_rows_and_two_real_rendered_cameras_form_one_episode_and_worker
             time.sleep(0.02)
 
         class PairedView:
-            def show(self, q, qcmd=None, source_time=None, authority='human', command_valid=True):
+            def show(self, q, qcmd=None, source_time=None, authority='human', command_valid=True, **more):
                 paired[source_time] = (np.asarray(q, np.float32), np.asarray(qcmd, np.float32))
-                view.show(q, qcmd, source_time, authority, command_valid)
+                view.show(q, qcmd, source_time, authority, command_valid, **more)  # The head and the labels too.
 
             def close(self):
                 view.close()
@@ -138,9 +166,17 @@ def test_receiver_rows_and_two_real_rendered_cameras_form_one_episode_and_worker
         core.harness.view = core.harness.task_view = PairedView()
         core.task_capture = view
         started = clock()
+        if video is not None:
+            video.subscribe()  # A viewer watches from before the recording to after it.
         wait(lambda: view.health()['capture_ready'])
         core.task_action('start_record')
-        wait(lambda: (view.snapshot().get('recording') or {}).get('frames', 0) >= 6)
+        asking[0] = True
+        wait(
+            lambda: (
+                (view.snapshot().get('recording') or {}).get('frames', 0) >= 6
+                and (video is None or OVERVIEW in seen)  # The overview arrives while recording.
+            )
+        )
         core.task_action('stop_record')
         wait(lambda: (view.snapshot().get('recording') or {}).get('complete', False))
         path = Path(view.snapshot()['recording']['path'])
@@ -174,6 +210,10 @@ def test_receiver_rows_and_two_real_rendered_cameras_form_one_episode_and_worker
             assert metadata['scene']['attachment_assistance'] is False
             assert metadata['clock_playback'] == 'explicitly stepped non-real-time contract'
             assert metadata['head'].startswith('fixed at the neck')
+        if video is not None:
+            # Every simulated camera reached the relay, the left wrist too, which this episode does not record, and
+            # the overview the page asked for.
+            assert seen == {*CAMERA_ROLES, OVERVIEW}, seen
         # A fresh recording whose worker dies may leave a partial file, never a
         # second completed episode; normal control health must expose the failure.
         core.task_action('start_record')
@@ -222,10 +262,17 @@ def test_receiver_rows_and_two_real_rendered_cameras_form_one_episode_and_worker
         while not view.health()['failed'] and time.monotonic() < deadline:
             time.sleep(0.01)
         assert view.health()['failed'] and not view.health()['capture_ready']
-        with pytest.raises(RecordingError):
-            core._check_recording()
+        # The capture stopping ends recording for this session, not the session (2026-11-08): the arms hold once
+        # for the episode it was recording, and Record is refused with the reason until the session restarts.
+        core._check_recording()
+        assert core._capture_lost and core._episode_hold
+        with pytest.raises(ValueError, match='Recording stopped in this session'):
+            core.task_action('start_record')
         assert len([p for p in (tmp_path / 'episodes').glob('*.hdf5') if '.partial.' not in p.name]) == 1
     finally:
         core.close()
         if view is not None:
             view.close()
+        if video is not None:
+            video.close()
+            control.close()

@@ -14,6 +14,8 @@ Teleop, the servo sweep and Minerva Check exclude each other.
 
 import asyncio
 import contextvars
+import json
+import math
 from pathlib import Path
 import secrets
 import socket
@@ -23,9 +25,53 @@ from .session import WIRED
 from .webrtc_link import WebRTCLink
 
 STATIC = Path(__file__).parent / 'static'
-# Served before a login, so the login page has Helm's type: these exact paths, nothing else under /helm.
-LOGIN_FONTS = frozenset({'/helm/fonts/minecraft-regular.woff2', '/helm/fonts/minecraft-bold.woff2'})
-RETURN_MOVED_RAD = 0.02  # A confirmed return starts only if no joint moved more than this since it was shown.
+# Served before a login, so the login page has its sky, its logo and its type: these exact paths, nothing else under
+# /helm. A test holds login.html and this list to each other.
+LOGIN_FILES = frozenset(
+    {
+        '/helm/brand/ltr-white-bare.png',
+        '/helm/brand/sign-in-sky.jpg',
+        '/helm/fonts/atkinson-hyperlegible-mono.woff2',
+        '/helm/fonts/atkinson-hyperlegible-next.woff2',
+        '/helm/fonts/jersey-15.woff2',
+        '/helm/sky.js',
+    }
+)
+# Also before a login: the top of the login card, which says which robot this is (robot_plate).
+ROBOT_PLATE = '/api/helm/robot'
+
+
+def robot_plate(device, asset_id, ups_view, *, simulation=False):
+    """Which robot this is and a few of its readings, for the top of the login card: anyone who reaches the page sees
+    them. Its name, unit and host name (on its certificate already), its UPS battery and the Jetson's temperature
+    and uptime (helm.ups's watch); never its address, a session, the operator's files or a serial."""
+    view = ups_view or {}
+    state = view.get('state') if view.get('status') == 'ok' else None
+    battery = None
+    if isinstance(state, dict) and state.get('sensor') == 'ok' and type(state.get('percent')) in (int, float):
+        battery = {key: state.get(key) for key in ('percent', 'source', 'charge', 'level', 'minutes_left')}
+        battery['shutting_down'] = bool(state.get('shutdown'))
+    host = view.get('host') or {}
+    temperatures = [value for value in (host.get('temperatures_c') or {}).values() if type(value) in (int, float)]
+    jetson = None
+    if temperatures or type(host.get('uptime_s')) in (int, float):
+        jetson = {
+            'temperature_c': max(temperatures) if temperatures else None,
+            'uptime_s': host.get('uptime_s') if type(host.get('uptime_s')) in (int, float) else None,
+        }
+    name = str(device.get('robot') or 'robot')
+    return {
+        'robot': name[:1].upper() + name[1:],
+        'unit': asset_id,
+        'host': device.get('hostname'),
+        'mode': 'simulation' if simulation else 'robot',
+        # The UPS watch's status (helm.ups): ok, missing, stale (the robot heard), starting or unreachable.
+        'reading': view.get('status') if ups_view is not None else None,
+        'battery': battery,
+        'jetson': jetson,
+    }
+
+
 RESTART_DELAY_S = 1.5  # Joint zero's Verify answers the page before Helm stops to load the new reference.
 
 
@@ -74,8 +120,12 @@ def task_visual_label(capabilities):
 
 # The logged-in session of the request being handled (helm.access), for the state it answers with.
 CURRENT_SESSION = contextvars.ContextVar('helm_session', default=None)
+# The paired device (helm.pairing) the request being handled came from, or None for a person's login.
+CURRENT_PAIRED = contextvars.ContextVar('helm_paired', default=None)
 # The remote headset's WebRTC offer needs a login, not control, as its socket does: the session the device in control
 # engages decides whether the head moves.
+PAIR = '/api/helm/pair'  # A one-time code for a token (helm.pairing): open, the code its own check.
+LOOPBACK_ADDRESSES = ('127.0.0.1', '::1')
 OPEN_POSTS = ('/api/helm/logout', '/api/helm/control/claim', '/api/helm/control/release', '/api/helm/xr/remote')
 
 # A camera viewer on a slow link (a tablet on Minerva's Wi-Fi) gets fewer, fresh frames, not a closed stream or old
@@ -108,6 +158,7 @@ def create_app(
     simulation_only=False,
     cameras=None,
     camera_video=None,
+    sim_view=None,
     episodes=None,
     ups=None,
     access=None,
@@ -123,6 +174,7 @@ def create_app(
     twin=None,
     joint_zero=None,
     restart=None,
+    agent=None,
 ):
     """`live`: keep the stopped reader running whenever Minerva is online and nothing else holds the motors
     (helm.live_view); sessions then take the motors from it instead of asking for Disconnect first.
@@ -145,15 +197,31 @@ def create_app(
     the 3D view and the headset's model draw through it. `joint_zero` (helm.joint_zero.JointZero): arm joints' motor
     zeros at the zero pose (Limits tab, Joint zero); while one waits for its power cycle nothing that moves the arms
     starts. `restart()`: stop Helm so its service starts it again, as Joint zero's Verify needs to load the arms' new
-    reference; None: the page says to restart it."""
+    reference; None: the page says to restart it. `agent` (helm.agent.AgentDesk): the MCP endpoint (/mcp) through which
+    an AI agent reads Minerva and drives an agent session; its own token, never the login."""
     from aiohttp import web
-    from robot_platform.viewer.server import create_app as viewer_app
+    from robot_platform.viewer.server import create_app as viewer_app, page_files
     from .live_view import LiveView
     from .telemetry import select_telemetry
 
     token = token or secrets.token_urlsafe(24)
+    from .ups import ups_profile
+
+    power_profile = ups_profile()  # Read once: the release's files do not change under a running Helm.
+    # The login card's host name: the robot's name on the network now (ops.ssh.network_names), which the device file,
+    # whose bytes bind the calibration, does not carry once a unit is renamed.
+    try:
+        from robot_platform.ops.ssh import network_names
+
+        names = network_names(session.profile_path)
+        plate_device = dict(session.device, hostname=names[0]) if names else session.device
+    except (OSError, ValueError, KeyError, AttributeError):
+        plate_device = session.device
     camera_change = asyncio.Lock()
     video_sockets = set()
+    from .arm_return import ArmReturn
+
+    arm_return = ArmReturn(session, tune) if tune is not None else None  # Return to reference (helm.arm_return).
     from .xr import Headset
 
     headset = Headset()  # The operator's headset steering the head (helm.xr).
@@ -240,21 +308,54 @@ def create_app(
         local_only=access is None,
         mesh_store=mesh_store,
     )
+    pairing = None
     if access is not None:
         from .access import COOKIE, stop_request
+        from .pairing import Pairing, bearer, default_path
+
+        # Computers that reach Helm on their own (the Kitchen): a one-time code, then a token each (helm.pairing).
+        pairing = Pairing(default_path(access.path))
 
         @web.middleware
         async def gate(request, handler):
-            """Logged-in devices only; changes only from the device in control, except stopping."""
+            """Logged-in devices only, or paired ones; changes only from the device in control, except stopping."""
             path = request.path
-            if path in ('/login', '/api/helm/login') or (request.method == 'GET' and path in LOGIN_FONTS):
+            if path == '/mcp' and agent is not None:
+                return await handler(request)  # The agent's own token and loopback (helm.agent), not a login.
+            if path in ('/login', '/api/helm/login', PAIR) or (
+                request.method == 'GET' and path in LOGIN_FILES | {ROBOT_PLATE}
+            ):
                 return await handler(request)
-            session_token = request.cookies.get(COOKIE)
-            if access.session(session_token) is None:
-                if request.method == 'GET' and not path.startswith('/api/'):
-                    remote = '?remote' if 'remote' in request.query else ''  # Back to the page as it was opened.
-                    raise web.HTTPFound(f'/login?next=/xr{remote}' if path == '/xr' else '/login')
-                return web.json_response({'error': 'Log in to Helm first', 'login': True}, status=401)
+            access.drop_unpaired(pairing.device_ids())  # Unpaired since its last request: it has no session left.
+            CURRENT_PAIRED.set(None)
+            paired_token = bearer(request.headers)
+            if paired_token is not None:
+                device = pairing.device(paired_token)
+                if device is None:
+                    return web.json_response(
+                        {
+                            'error': 'This device is not paired with Helm, or was unpaired: pair it with a new code',
+                            'paired': False,
+                        },
+                        status=401,
+                    )
+                CURRENT_PAIRED.set(device)
+                if device['scope'] != 'operate':
+                    if request.method not in ('GET', 'HEAD'):
+                        return web.json_response(
+                            {'error': f'{device["name"]} is paired to watch: it changes nothing', 'view_only': True},
+                            status=403,
+                        )
+                    CURRENT_SESSION.set(None)
+                    return await handler(request)
+                session_token = access.paired_session(device, address=request.remote)
+            else:
+                session_token = request.cookies.get(COOKIE)
+                if access.session(session_token) is None:
+                    if request.method == 'GET' and not path.startswith('/api/'):
+                        remote = '?remote' if 'remote' in request.query else ''  # Back to the page as it was opened.
+                        raise web.HTTPFound(f'/login?next=/xr{remote}' if path == '/xr' else '/login')
+                    return web.json_response({'error': 'Log in to Helm first', 'login': True}, status=401)
             CURRENT_SESSION.set(session_token)
             if request.method == 'POST' and path not in OPEN_POSTS and not access.in_control(session_token):
                 payload = None
@@ -289,6 +390,7 @@ def create_app(
                 '/api/helm/teleop/pedal',
                 '/api/helm/teleop/route',
                 '/api/helm/teleop/zero',
+                '/api/helm/teleop/head/restart',
                 '/api/helm/teleop/target',
                 '/api/helm/teleop/receiver',
                 '/api/helm/settings/apply',
@@ -302,11 +404,23 @@ def create_app(
                 '/api/helm/teleop/tuning/save',
                 '/api/helm/teleop/tuning/restore',
                 '/api/helm/task',
+                '/api/helm/task/name',
+                '/api/helm/teleop/policy_task',
                 '/api/helm/teleop/grip_feedback',
+                '/api/helm/teleop/steady',
+                '/api/helm/teleop/replay',
                 '/api/helm/xr/zero',
                 '/api/helm/xr/preview',
+                '/api/helm/sim/view',
+                '/api/helm/teleop/head/look',
+                # Who holds Helm (with --access, a headset or a tablet logs in and takes control): no robot in it.
+                '/api/helm/control/claim',
+                '/api/helm/control/release',
+                '/api/helm/logout',
             }
-            if request.path not in allowed:
+            # Replay's Keep or Discard: a line beside the episode on this PC (helm.episode_worker), no robot in it.
+            review = request.path.startswith('/api/helm/episodes/') and request.path.endswith('/review')
+            if request.path not in allowed and not review:
                 raise ValueError('Simulation mode cannot operate or calibrate the physical robot')
             if request.path.endswith('/teleop/target') and payload.get('target') != 'pc':
                 raise ValueError('Simulation mode runs on this PC only')
@@ -324,6 +438,11 @@ def create_app(
         state['tune'] = tune.snapshot() if tune is not None else None
         state['gripper_zero'] = grippers.snapshot() if grippers is not None else None
         state['ups'] = ups.snapshot() if ups is not None else None
+        # Settings → Power: the pack as this release describes it, and whether software can cut the arms' power.
+        state['power'] = {
+            'ups_profile': power_profile if ups is not None else None,
+            'arms_cutoff': session.device.get('programmatic_power_cutoff'),
+        }
         state['calibration'] = calibration.snapshot() if calibration is not None else None
         state['head_alignment'] = head_alignment.snapshot() if head_alignment is not None else None
         state['maps'] = maps.snapshot() if maps is not None else None
@@ -332,6 +451,8 @@ def create_app(
             dict(joint_zero.snapshot(), restarts=restart is not None) if joint_zero is not None else None
         )
         state['mode'] = 'simulation' if simulation_only else 'robot'
+        state['agent'] = agent.snapshot() if agent is not None else None
+        state['arm_return'] = arm_return.snapshot() if arm_return is not None else None
         task = (state['teleop'] or {}).get('task')
         if simulation_only and task is not None:
             task['display_phase'] = task_phase(task.get('task') or {})
@@ -346,6 +467,7 @@ def create_app(
             state['telemetry'] = display.telemetry(state['telemetry'])
         state['action_token'] = token
         state['access'] = access.view(CURRENT_SESSION.get()) if access is not None else {'enabled': False}
+        state['pairing'] = pairing.snapshot() if pairing is not None else None
         state['bridge'] = bridge.snapshot() if bridge is not None else None
         state['network'] = None
         if network is not None:  # With the headset's links on the network and the access point.
@@ -364,6 +486,16 @@ def create_app(
 
     async def login_page(_request):
         return web.FileResponse(STATIC / 'login.html', headers={'Cache-Control': 'no-store'})
+
+    async def plate(_request):
+        """Before a login too (robot_plate): read from memory, so asking often costs the robot nothing."""
+        card = robot_plate(
+            plate_device,
+            session.asset_id,
+            ups.snapshot() if ups is not None else None,
+            simulation=simulation_only,
+        )
+        return web.json_response(card, headers={'Cache-Control': 'no-store'})
 
     async def login(request):
         """A password and a device name for a session cookie (helm.access)."""
@@ -402,6 +534,61 @@ def create_app(
         response = web.json_response({'ok': True})
         response.del_cookie(COOKIE, path='/')
         return response
+
+    async def pair(request):
+        """A computer trades a one-time code for a token of its own (helm.pairing). Before any login: the code is the
+        check. Over HTTPS only, or on loopback, so the token is never sent in the clear."""
+        from .pairing import PairingError
+
+        if not request.secure and request.remote not in LOOPBACK_ADDRESSES:
+            return web.json_response({'error': 'Pair with Helm over HTTPS only'}, status=403)
+        try:
+            payload = await request.json()
+        except Exception:  # noqa: BLE001 - not JSON
+            payload = None
+        if not isinstance(payload, dict) or not isinstance(payload.get('code'), str) or len(payload['code']) > 64:
+            raise ValueError('Pairing is {"code": "XXXX-XXXX", "device": "what this computer is"}')
+        try:
+            paired_token, device = await off_loop(
+                lambda: pairing.pair(payload['code'], device=payload.get('device'), address=request.remote)
+            )
+        except PairingError as exc:
+            return web.json_response({'error': str(exc)}, status=403)
+        print(f'Helm: paired {device["name"]} ({device["scope"]}) from {request.remote}', flush=True)
+        return web.json_response({'token': paired_token, 'device': device})
+
+    def person_only(what):
+        if CURRENT_PAIRED.get() is not None:
+            raise web.HTTPForbidden(
+                text=json.dumps({'error': f'Only a person logged in to Helm {what}'}), content_type='application/json'
+            )
+
+    async def pairing_code(request):
+        """A one-time code to pair a computer (helm.pairing), shown once to the person who made it."""
+        payload = await body(request)
+        person_only('makes a pairing code')
+        made_by = access.view(CURRENT_SESSION.get())['device'] or 'a person'
+        code, expires_at = await off_loop(
+            lambda: pairing.make_code(payload.get('name'), payload.get('scope', 'watch'), made_by=made_by)
+        )
+        return web.json_response(
+            {
+                'code': code,
+                'expires_in_s': round(expires_at - time.time()),
+                'pairing': pairing.snapshot(),
+            }
+        )
+
+    async def pairing_unpair(request):
+        """Unpair a computer: its token stops working at once. Any logged-in device may, as with stopping."""
+        payload = await body(request)
+        person_only('unpairs a device')
+        device = str(payload.get('id') or '')
+        if not await off_loop(lambda: pairing.unpair(device)):
+            raise ValueError(f'No paired device {device}')
+        access.drop_unpaired(pairing.device_ids())
+        print(f'Helm: unpaired {device}', flush=True)
+        return state_response()
 
     async def control_claim(request):
         """This device takes control of Helm (from whichever had it)."""
@@ -476,7 +663,8 @@ def create_app(
 
     def model_mapping():
         """Motor -> URDF joint, scale, offset and unit: how a recorded position poses the 3D model, as the stopped
-        reader's telemetry maps it (helm.telemetry.stopped_packet)."""
+        reader's telemetry maps it (helm.telemetry.stopped_packet), and the head's servos as its setup maps them
+        (neck.head.model_mapping): without them Replay left the neck still while the recording turned it."""
         from contextlib import nullcontext
 
         mapping, transmissions = getattr(session, 'mapping', None) or {}, getattr(session, 'transmissions', None) or []
@@ -493,6 +681,14 @@ def create_app(
                     unit='m',
                     offset=entry['joint_reference_m'] - scale * entry['motor_reference_rad'],
                 )
+        reference = teleop.head_reference() if hasattr(teleop, 'head_reference') else None
+        if reference is not None:
+            from robot_platform.neck.head import model_mapping as head_mapping
+
+            try:
+                rows.update(head_mapping(reference))
+            except (KeyError, TypeError, ValueError):
+                pass  # A reference that cannot map leaves the neck at rest, as before.
         return rows
 
     async def episode_get(request):
@@ -579,9 +775,25 @@ def create_app(
         jpeg = await off_loop(lambda: cameras.frame(request.match_info['role']))
         return web.Response(body=jpeg, content_type='image/jpeg', headers={'Cache-Control': 'no-store'})
 
+    async def sim_view_request(request):
+        """Aim the simulation's overview (simulation.live_cameras.ViewControl) where the page's view points it, held to
+        what it draws; each request keeps it drawn a few seconds. Simulation only."""
+        payload = await body(request)
+        if sim_view is None:
+            raise ValueError('The overview is only in simulation')
+        return web.json_response({'view': sim_view(payload)}, headers={'Cache-Control': 'no-store'})
+
+    async def teleop_head_look(request):
+        """Aim the running session's head for when no headset steers it (helm.head_teleop.HeadTeleop.aim)."""
+        payload = await body(request)
+        need_teleop()
+        return web.json_response(
+            {'look': await off_loop(lambda: teleop.head_look(payload))}, headers={'Cache-Control': 'no-store'}
+        )
+
     async def camera_live(request):
-        if simulation_only:
-            raise ValueError('Simulation mode cannot access physical cameras')
+        # In simulation `camera_video` relays the simulated cameras (helm.cli: camera_video.local_relay on the task
+        # scene's loopback endpoints); it is never a physical camera.
         if camera_video is None:
             raise ValueError('Live camera video is not configured')
         # WebSocket handshakes are GET: the ordinary POST origin guard does not apply.
@@ -603,7 +815,7 @@ def create_app(
         # A viewer may want some cameras only (?roles=head: the headset's screen), not every camera's frames; the
         # headset's 3D picture asks for the head camera's frames with their depth (?roles=head_depth).
         wanted = {role for role in request.query.get('roles', '').split(',') if role}
-        from .camera_video import DEPTH_ROLE
+        from .camera_video import DEPTH_ROLE, OVERVIEW_ROLE
 
         acquiring = asyncio.create_task(off_loop(lambda: camera_video.subscribe(depth=DEPTH_ROLE in wanted)))
         try:
@@ -639,8 +851,8 @@ def create_app(
                     for role, (header, jpeg) in frames.items():
                         if viewer_heartbeat['sequence'] is None or (wanted and role not in wanted):
                             continue
-                        if role == DEPTH_ROLE and role not in wanted:
-                            continue  # The head's depth goes only to a viewer that asks for it by name.
+                        if role in (DEPTH_ROLE, OVERVIEW_ROLE) and role not in wanted:
+                            continue  # The head's depth and the overview go only to a viewer that asks by name.
                         if header['sequence'] == sent.get(role):
                             continue
                         if video_backlog(transport) > VIDEO_BACKLOG:
@@ -788,10 +1000,15 @@ def create_app(
         payload = await body(request)
         need_teleop()
         replay, policy, headset_input = payload.get('replay'), payload.get('policy'), payload.get('headset', False)
-        if type(headset_input) is not bool:
-            raise ValueError('headset is true or false')
-        if sum((replay is not None, policy is not None, headset_input)) > 1:
-            raise ValueError('A session replays an episode, runs a policy or follows the headset: one of them')
+        agent_input = payload.get('agent', False)
+        if type(headset_input) is not bool or type(agent_input) is not bool:
+            raise ValueError('headset and agent are true or false')
+        if sum((replay is not None, policy is not None, headset_input, agent_input)) > 1:
+            raise ValueError(
+                'A session replays an episode, runs a policy, or follows the headset or an agent: one of them'
+            )
+        if agent_input and agent is None:
+            raise ValueError('Helm was started without the agent endpoint (--agent-token)')
         if replay is not None:
             from robot_platform.teleop.episode_source import validate_request
             from .episodes import EpisodeError
@@ -825,8 +1042,199 @@ def create_app(
                 **({'replay': replay} if replay is not None else {}),
                 **({'policy': policy} if policy is not None else {}),
                 **({'headset': True} if headset_input else {}),
+                **({'agent': True} if agent_input else {}),
             )
         return state_response()
+
+    async def agent_record(action):
+        """The agent's Record (helm.agent): the checks the page's Record passes."""
+        need_teleop()
+        if action == 'start_record':
+            power_ok()
+            if getattr(cameras, 'write_fault', None):
+                raise ValueError(cameras.write_fault)
+        await off_loop(lambda: teleop.task_action(action))
+
+    async def agent_start_session():
+        """An agent session started by the agent, with the checks the page's Start passes: in simulation after the task
+        scene; on the robot Live on both arms, only with the operator's grant (helm.agent.AgentGrant), which stands for
+        the live confirmation (the foot switch in reach; the arms hanging in their reference pose, which the start checks
+        again before any motor is powered)."""
+        need_teleop()
+        reason = agent.may_start()
+        if reason:
+            raise ValueError(reason)
+        if teleop.active:
+            raise ValueError('A session is already running: stop it first')
+        if simulation_only and not teleop.task_configured:
+            await off_loop(lambda: teleop.task_action('setup'))
+        power_ok()
+        if leaders is not None and leaders.running:
+            raise ValueError('Disconnect the leaders in the Leaders tab before starting a session')
+        not_checking()
+        if simulation_only:
+            if (
+                getattr(teleop, 'simulation', None) is None
+                or teleop.target != 'pc'
+                or teleop.receiver['mode'] != 'virtual'
+            ):
+                raise ValueError('Simulation mode needs the virtual receiver on this PC')
+        else:
+            if getattr(cameras, 'write_fault', None):
+                raise ValueError(cameras.write_fault)
+            if camera_change.locked():
+                raise ValueError('A camera change is running; wait for readback before starting')
+            if teleop.receiver != {'mode': 'live', 'arm': 'both'}:
+                teleop.set_receiver('live', 'both')
+            zero_settled()
+        async with camera_change:
+            await take_motors(arms=True)
+            teleop.start(agent=True, confirm=not simulation_only)
+
+    async def agent_return_arm(arm):
+        """The agent's Return to reference (helm.arm_return), with the operator's grant: it connects to read the arm,
+        offers and confirms the return from those readings (the grant stands for the operator's look at the arm; the
+        readings must be fresh and inside the swept range), and waits for the arm to arrive and be disabled."""
+        if simulation_only:
+            raise ValueError('The simulated arms start at their reference: there is nothing to return')
+        reason = agent.may_start()
+        if reason:
+            raise ValueError(reason)
+        need_tune()
+        if teleop is not None and teleop.active:
+            raise ValueError('Stop the session first (stop_session): an arm returns with no session running')
+        not_checking()
+        if tune.active:
+            raise ValueError('A sweep or a return is already running')
+        return await return_one(arm)
+
+    async def read_arm(arm):
+        """`arm`'s return offer (helm.arm_return) from fresh readings. Helm connects the stopped reader itself where
+        it is down (as Connect does: it reads the arm, motors off) and waits for its first reading."""
+        from . import arm_return as returns
+
+        loop = asyncio.get_running_loop()
+        if not link.running:
+            live_view.set_enabled(True)
+            link.connect()
+        deadline = loop.time() + returns.READ_WAIT_S
+        while True:
+            try:
+                return arm_return.show(arm)
+            except returns.NotRead:
+                if loop.time() > deadline:
+                    raise
+                await asyncio.sleep(0.3)
+
+    async def return_one(arm, started=None):
+        """Read `arm`, return it to its reference from that reading and wait until it is there and disabled.
+        `started(offer)` is told once it moves."""
+        loop = asyncio.get_running_loop()
+        offer = await read_arm(arm)
+        moving = [joint for joint in offer['joints'] if joint['moves']]
+        off = {joint['label']: round(joint['offset'], 3) for joint in moving}
+        if not moving:
+            arm_return.offer = None
+            return {'arm': arm, 'returned': False, 'note': 'Already at its reference'}
+        offer = arm_return.confirm(arm)
+        zero_settled()
+        power_ok()
+        await take_motors()
+        arm_return.start(offer)
+        if started is not None:
+            started(offer)
+        deadline = loop.time() + offer['seconds'] + 60.0
+        await asyncio.sleep(1.0)
+        while tune.active and loop.time() < deadline:
+            await asyncio.sleep(0.5)
+        view = tune.snapshot()
+        return {
+            'arm': arm,
+            'off_reference_rad': off,
+            'returned': not tune.active and not view.get('fault'),
+            'phase': view.get('phase'),
+            'message': view.get('message'),
+            'fault': view.get('fault'),
+        }
+
+    return_all_task = []  # The running Return to zero, so it is not collected while it runs.
+
+    async def run_return_all():
+        """Return to zero: the left arm, then the right, each read and returned (return_one); then both read again."""
+        run = arm_return.run
+        try:
+            for arm in ('left', 'right'):
+                run.update(arm=arm, message=f'Reading the {arm} arm.')
+
+                def moving(offer, arm=arm):
+                    run['message'] = f'Returning the {arm} arm: about {math.ceil(offer["seconds"])} s.'
+
+                result = await return_one(arm, moving)
+                if result.get('note'):
+                    run['arms'][arm] = 'already at zero'
+                elif result['returned']:
+                    run['arms'][arm] = 'returned'
+                else:
+                    raise ValueError(
+                        f'The {arm} arm did not finish returning: {result.get("fault") or result.get("message")}'
+                    )
+            # Read both again: an arm stopped on its way (Stop, the foot switch) is said to be where it is.
+            for arm in ('left', 'right'):
+                run.update(arm=arm, message=f'Checking the {arm} arm.')
+                offer = await read_arm(arm)
+                off = [joint['label'] for joint in offer['joints'] if joint['moves']]
+                if off:
+                    raise ValueError(
+                        f'The {arm} arm is still off its zero pose ({", ".join(off)}): press Return to zero again'
+                    )
+            run.update(phase='done', arm=None, message='Both arms are at their zero pose, disabled.')
+        except Exception as exc:
+            run.update(phase='failed', message=str(exc))
+        finally:
+            arm_return.offer = None
+            return_all_task.clear()
+
+    async def arms_return_all(request):
+        """Return to zero (helm.arm_return): one confirmed press returns both arms to their reference, the left and
+        then the right, and disables them. Helm connects to read them itself. Its progress is state.arm_return.run."""
+        payload = await body(request)
+        need_tune()
+        if payload != {'confirm': True}:
+            raise ValueError('Expected confirm: true')
+        if teleop is not None and teleop.active:
+            raise ValueError('Stop the session first: the arms return with no session running')
+        not_checking()
+        if return_all_task:
+            raise ValueError('The arms are already returning')
+        zero_settled()
+        power_ok()
+        arm_return.run = {'phase': 'running', 'arm': None, 'message': 'Connecting to read the arms.', 'arms': {}}
+        return_all_task.append(asyncio.create_task(run_return_all()))
+        return state_response()
+
+    async def agent_grant(request):
+        """Let the agent start live sessions and enable the motors itself, or stop letting it ({'enabled': bool}).
+        Switching it on needs the device in control; switching it off is a stop, open to any logged-in device."""
+        payload = await body(request)
+        if agent is None:
+            raise ValueError('Helm was started without the agent endpoint (--agent-token)')
+        if set(payload) != {'enabled'}:
+            raise ValueError('Expected enabled')
+        device = None
+        if access is not None:
+            from .access import COOKIE
+
+            device = (access.session(request.cookies.get(COOKIE)) or {}).get('device')
+        agent.grant.set(payload['enabled'], device)
+        return state_response()
+
+    if agent is not None:
+        agent.bind(
+            teleop=teleop,
+            camera_video=camera_video,
+            hooks={'record': agent_record, 'start_session': agent_start_session, 'return_arm': agent_return_arm},
+            simulation=simulation_only,
+        )
 
     async def task_action(request):
         payload = await body(request)
@@ -862,10 +1270,51 @@ def create_app(
         await off_loop(lambda: teleop.pedal(payload))
         return state_response()
 
+    async def teleop_policy_task(request):
+        payload = await body(request)
+        need_teleop()
+        if set(payload) != {'task'}:
+            raise ValueError('Expected task')
+        await off_loop(lambda: teleop.set_policy_task(payload['task']))
+        return state_response()
+
     async def teleop_grip_feedback(request):
         payload = await body(request)
         need_teleop()
         await off_loop(lambda: teleop.grip_feedback(payload))
+        return state_response()
+
+    async def task_name(request):
+        # The task each episode records, in the operator's words (data.task_text): nothing moves.
+        payload = await body(request)
+        need_teleop()
+        await off_loop(lambda: teleop.recording_task_change(payload))
+        return state_response()
+
+    async def teleop_steady(request):
+        payload = await body(request)
+        need_teleop()
+        await off_loop(lambda: teleop.steady(payload))
+        return state_response()
+
+    async def teleop_replay(request):
+        """Replay's controls on a running replay: play, pause, seek, speed, another episode (which Replay's library
+        must know as complete, as for a start) or the loop (TeleopCore.replay_control)."""
+        payload = await body(request)
+        need_teleop()
+        if payload.get('action') == 'episode':
+            from robot_platform.teleop.episode_source import check_episode
+            from .episodes import EpisodeError
+
+            need_episodes()
+            name = check_episode(payload.get('episode'))
+            try:
+                summary = (await off_loop(lambda: episodes.episode(name)))['summary']
+            except EpisodeError as exc:
+                raise ValueError(f'The episode could not be read: {exc}') from None
+            if not summary.get('complete'):
+                raise ValueError('Only a complete episode can be replayed on the arms')
+        await off_loop(lambda: teleop.replay(payload))
         return state_response()
 
     async def teleop_route(request):
@@ -973,6 +1422,13 @@ def create_app(
         await body(request)
         need_teleop()
         await off_loop(teleop.set_zero)
+        return state_response()
+
+    async def teleop_head_restart(request):
+        """Restart head: re-arm a faulted head where its receiver holds it, while the arms hold."""
+        await body(request)
+        need_teleop()
+        await off_loop(teleop.restart_head)
         return state_response()
 
     async def gripper_zero_run(request):
@@ -1406,38 +1862,6 @@ def create_app(
         tune.start(confirm=payload.get('confirm') is True)
         return state_response()
 
-    async def tune_return(request):
-        """Return an arm from where it rests to its reference. Without confirm: the offer, from the stopped link's
-        readings (the 3D view shows them). With confirm: the arm must still read as offered; the link disconnects
-        and the return starts from that pose."""
-        payload = await body(request)
-        need_tune()
-        if not set(payload) <= {'arm', 'confirm'} or payload.get('arm') not in ('left', 'right'):
-            raise ValueError('Expected arm (left or right), and optionally confirm')
-        if teleop is not None and teleop.active:
-            raise ValueError('Stop the teleop session before returning an arm')
-        not_checking()
-        if tune.active:
-            raise ValueError('Stop the sweep before returning an arm')
-        offer = tune.return_offer(payload['arm'])
-        if payload.get('confirm') is not True:
-            tune.offer = offer
-            return state_response()
-        shown, tune.offer = tune.offer, None
-        if (
-            not shown
-            or shown['arm'] != offer['arm']
-            or any(
-                abs(a['position'] - b['position']) > RETURN_MOVED_RAD for a, b in zip(shown['joints'], offer['joints'])
-            )
-        ):
-            raise ValueError('The arm moved since its pose was shown: look at it again, then confirm')
-        zero_settled()
-        power_ok()
-        await take_motors()  # The live receiver needs the CAN links; the reader must be down.
-        tune.start_return(offer['arm'], {row['motor']: row['position'] for row in offer['joints']})
-        return state_response()
-
     async def tune_key(request):
         payload = await body(request)
         need_tune()
@@ -1511,6 +1935,7 @@ def create_app(
     app.on_startup.append(startup)
     app.on_shutdown.append(shutdown)
     app.router.add_get('/api/helm/cameras/live', camera_live)
+    app.router.add_post('/api/helm/sim/view', sim_view_request)
     app.router.add_get('/xr', xr_page)
     app.router.add_post('/api/helm/network/ap', network_ap)
     app.router.add_get('/api/helm/xr', xr_socket)
@@ -1529,12 +1954,21 @@ def create_app(
     app.router.add_post('/api/helm/cameras/{role}', camera_set)
     app.router.add_get('/api/helm/cameras/{role}/frame', camera_frame)
     app.router.add_get('/api/helm/state', state)
+    if agent is not None:
+        app.router.add_route('*', '/mcp', agent.handle)
+        app.router.add_post('/api/helm/agent/grant', agent_grant)
+        app.on_startup.append(agent.watch)
+        app.on_cleanup.append(agent.unwatch)
+    app.router.add_get(ROBOT_PLATE, plate)
     if access is not None:
         app.router.add_get('/login', login_page)
         app.router.add_post('/api/helm/login', login)
         app.router.add_post('/api/helm/logout', logout)
         app.router.add_post('/api/helm/control/claim', control_claim)
         app.router.add_post('/api/helm/control/release', control_release)
+        app.router.add_post(PAIR, pair)
+        app.router.add_post('/api/helm/pairing/code', pairing_code)
+        app.router.add_post('/api/helm/pairing/unpair', pairing_unpair)
     app.router.add_post('/api/helm/connect', connect)
     app.router.add_post('/api/helm/disconnect', disconnect)
     app.router.add_post('/api/helm/connection', connection)
@@ -1542,16 +1976,22 @@ def create_app(
     app.router.add_post('/api/helm/limits/save', save)
     app.router.add_post('/api/helm/direction', direction)
     app.router.add_post('/api/helm/task', task_action)
+    app.router.add_post('/api/helm/task/name', task_name)
     app.router.add_post('/api/helm/teleop/start', teleop_start)
     app.router.add_post('/api/helm/teleop/stop', teleop_stop)
     app.router.add_post('/api/helm/teleop/key', teleop_key)
     app.router.add_post('/api/helm/teleop/pedal', teleop_pedal)
+    app.router.add_post('/api/helm/teleop/policy_task', teleop_policy_task)
     app.router.add_post('/api/helm/teleop/grip_feedback', teleop_grip_feedback)
+    app.router.add_post('/api/helm/teleop/steady', teleop_steady)
+    app.router.add_post('/api/helm/teleop/replay', teleop_replay)
     app.router.add_post('/api/helm/teleop/route', teleop_route)
     app.router.add_post('/api/helm/teleop/tuning/{action}', teleop_manual_tuning)
     app.router.add_get('/api/helm/settings', settings_get)
     app.router.add_post('/api/helm/settings/{action}', settings_action)
     app.router.add_post('/api/helm/teleop/zero', teleop_zero)
+    app.router.add_post('/api/helm/teleop/head/restart', teleop_head_restart)
+    app.router.add_post('/api/helm/teleop/head/look', teleop_head_look)
     app.router.add_post('/api/helm/teleop/target', teleop_target)
     app.router.add_post('/api/helm/teleop/receiver', teleop_receiver)
     app.router.add_post('/api/helm/leaders/connect', leaders_connect)
@@ -1573,7 +2013,7 @@ def create_app(
     app.router.add_post('/api/helm/maps/capture', map_capture)
     app.router.add_post('/api/helm/tune/configure', tune_configure)
     app.router.add_post('/api/helm/tune/start', tune_start)
-    app.router.add_post('/api/helm/tune/return', tune_return)
+    app.router.add_post('/api/helm/arms/return-all', arms_return_all)
     app.router.add_post('/api/helm/tune/key', tune_key)
     app.router.add_post('/api/helm/tune/stop', tune_stop)
     app.router.add_post('/api/helm/tune/save', tune_save)
@@ -1582,5 +2022,5 @@ def create_app(
     app.router.add_get('/api/helm/episodes/{session}/{episode}', episode_get)
     app.router.add_get('/api/helm/episodes/{session}/{episode}/frame/{index}/{role}', episode_frame)
     app.router.add_post('/api/helm/episodes/{session}/{episode}/review', episode_review)
-    app.router.add_static('/helm', STATIC, show_index=False)
+    app.router.add_get('/helm/{name:.*}', page_files(STATIC))
     return app

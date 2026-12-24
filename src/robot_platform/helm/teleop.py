@@ -31,12 +31,13 @@ from types import SimpleNamespace
 from robot_platform.control.guarded_config import CONTROL_LAW, arm_subset, derive_receiver, fit_motor_ranges, to_cad
 from robot_platform.control.joint_calibration import save_json
 from robot_platform.control.live_receiver import fault_detail
-from robot_platform.control.scheduling import prefer_responsive
+from robot_platform.control.scheduling import RECEIVER_PRIORITY, prefer_realtime, prefer_responsive
 from robot_platform.control.plain_data import plain_copy
+from robot_platform.data.task_text import clean as clean_task, remember as remember_task
 from .camera_watch import CameraWatch
 from .limits import utc_now
 from .recording import RecordingError, RecordingWriter
-from .pedals import Pedals
+from .pedals import Pedals, Steady
 from .session import WIRED
 from robot_platform.ops.ssh import TETHER
 
@@ -48,29 +49,51 @@ CYCLE_HISTORY = 100
 KEYS = frozenset('IETHXO')  # O: take over from the policy, or hand back to it (policy corrections).
 STILL_PENDING = 'Taking a still: resume once it is saved'  # The page says the same (static/teleop_mode.js).
 ENGAGED = ('ENGAGING', 'TELEOP')
-SOURCE_KINDS = ('episode', 'policy', 'headset')
+SOURCE_KINDS = ('episode', 'policy', 'headset', 'agent')
 OPENING = {
     'episode': 'reading the episode',
     'policy': 'loading the policy',
     'headset': "starting the headset's grab and drag",
+    'agent': "opening the agent's input",
 }
 REPLAY_SETTLE_S = 0.5  # After a replay's last frame, the arms follow it this long before the loop holds.
+# Replay's one press (Play on Minerva) steps Idle, Enable and Engage itself, each once the state before it has held this
+# long, as an operator's own presses would; an operator key, a fault or a held fault ends it.
+REPLAY_STEP_S = 0.4
+REPLAY_READ_S = 30.0
+# A playlist's episodes read before the arms move (TeleopCore._replay_preload), each about 0.3 MB for 14 joints at the
+# receiver's rate: at each episode's end the next comes from memory. Further ones are read as they come up.
+PRELOAD_MAX = 64  # Reading the next episode in its own process: given up after this.
 HELD = ('stopping', 'stopped')  # Receiver states in which it brakes or holds the arm itself.
 LOWERING_ATTEMPTS = 3  # Re-arms after the receiver stops the arm, before it is left held where it stopped.
+# A stop asked for in a fault lowers the arm first. When the arm cannot be re-armed for that (a joint over its
+# temperature limit, a drive silent) for this long, the session closes anyway and the arm goes limp where it was held,
+# as the fault message says a stop does. Without it the loop waited forever: Helm gave up after 45 s and the receiver
+# was left running, holding the arm, with no session to stop it (2026-12-22 right J2 71 C; 2026-12-23 left J6 silent).
+CLOSING_REARM_WAIT_S = 20.0
 # A re-arm the receiver refuses for these waits (it holds the arm meanwhile): a drive not answering, a joint over
 # a limit, or one still moving.
 WAIT_TO_REARM = ('feedback_stale', 'limit_violation', 'invalid_state')
 # A camera that drops off USB pauses the arms (helm.camera_watch): following stops, and a receiver trip for a late
 # cycle this soon after (the reconnect's hotplug burst stalls the loop) holds the arm where the receiver braked it
-# rather than lowering it (2026-11-01, the user: "pause and not shutdown when a camera drops out"). More such trips
-# than PAUSE_ATTEMPTS in PAUSE_WINDOW_S are lowered, as any other fault.
+# rather than lowering it (2026-11-01, the user: "pause and not shutdown when a camera drops out").
+# A late cycle's trip with no camera behind it is held the same way: the Jetson stalled for a moment (the kernel's
+# disk write-back on the control CPUs while an episode was written, ops.cpu_partition), and lowering a raised arm
+# drove it into the table (2026-12-18, the user: "shutting down the arms (instead of holding, so I have to quickly
+# move the table out of the way)").
+# Any other fault the receiver brakes the arm for is held there too, never lowered on its own: lowered to the
+# reference, the arms come down onto the table and fault in a worse way (2026-12-18, the user: "They should hold").
+# After such a fault Engage needs a new session; Return (X) lowers the arms once their path is clear, H disables
+# them, and stopping the session lowers them first, as from any hold. More re-arms than PAUSE_ATTEMPTS in
+# PAUSE_WINDOW_S, or a gripper the receiver set aside (the lifecycle holds no arm without it), leave the arm held by
+# the receiver itself, and Return (X) lowers it from there.
 HOST_STALL = ('command_expired', 'collision_expired')
 CAMERA_PAUSE_S = 10.0
 PAUSE_ATTEMPTS, PAUSE_WINDOW_S = 3, 60.0
 # A joint over the speed allowed where it is, reading after reading (the receiver's sustained_speed check), is braked
 # to a hold, and the arms are held there as after a camera drop rather than lowered: left J4 lurched into its lower
 # end in VR (2026-11-03; the user: "if this fault happens, it doesn't trigger full shutdown, just a hold"). Engage
-# (T) follows again. Pauses of either kind count together: more than PAUSE_ATTEMPTS in PAUSE_WINDOW_S are lowered.
+# (T) follows again. Re-arms of every kind count together: past PAUSE_ATTEMPTS in PAUSE_WINDOW_S the receiver holds.
 HOLD_TRIPS = ('sustained_speed',)
 
 
@@ -206,14 +229,23 @@ def source_misses(period_s):
 
 CYCLE_BUDGET_S = 0.035  # A cycle not dispatched this long after it started faults the session; a slower one
 # than its period only starts the next late (the receiver's lease and collision verdict still bound it).
-# A live session records every receiver tick (91 kB/s for both arms at 400 Hz) up to this much, about 90
-# minutes; its events go on being logged.
-RECORDING_BYTES = 512 * 1024 * 1024
+# A live session records every receiver tick and every cycle's record up to this much, about 8.7 hours at 550 kB/s, so
+# a full day's run (8 hours, as at a show) keeps its record to the end; its events go on being logged after. Both arms
+# measured 518 and 544 kB/s on 2026-12-20 (samples.f32 181 kB/s at 400 Hz, direct-latency.jsonl the rest), so the
+# 512 MiB first set here (for the samples alone, 91 kB/s then) filled in 17 minutes: that session's right-arm trip, 6
+# minutes later, had no cycle records. The write rate is unchanged; it only goes on longer (the evidence disk is 1 TB).
+RECORDING_BYTES = 16 * 1024 * 1024 * 1024
 RECORDING_FLUSH_S = 1.0
 # A status-only view at least this often, even when nothing changed and no cycle has time for a full view: Idle's
 # three receiver exchanges leave none, and Helm must still tell a quiet loop from a lost one (the pedals lock at
 # 750 ms). Status is computed every cycle anyway; sending it costs no control time.
 STATUS_HEARTBEAT_S = 0.25
+# A full view's cost goes out of the loop's budget once a cycle has room for the dearest one this long (run_loop's
+# publish_in_budget). Kept for good, one slow view (a page fault, a busy moment) left no cycle room enough again: in a
+# replay soak on 2026-12-21 no full view went for 5 minutes and Helm's joints and 3D view stood still. Forgotten after
+# this long, a view that is dear every time costs one late cycle start in that time, about its overrun.
+VIEW_COST_MEMORY_S = 30.0
+VIEW_COST_S = 0.003  # What a full view is assumed to cost before one has been timed.
 # The 3D views' pose (Helm's guide: the arms and the neck) alone, this often, in any cycle with POSE_COST_S left: a
 # full view, the only one that carried it, took ~3 ms of the arms' 10 ms cycle and, beside a live head's thread,
 # found room 30 times in 12 minutes of TELEOP (2026-10-31): Helm's 3D view and the headset's model stood still.
@@ -390,6 +422,10 @@ class TeleopCore:
 
         self.grip_feedback = GripFeedback(self.profile.get('grip_feedback'))
         self.grip_feedback.set(**(bundle.get('grip_feedback') or {}))  # Helm's saved strength and feel.
+        self.steady = None  # The leaders' targets without the shake that sets the arms wobbling (teleop.steady).
+        # The task each episode records (its language instruction), in the operator's words; changed in Helm at any
+        # time, and taken by the next episode to start (data.task_text).
+        self.recording_task = clean_task(bundle.get('recording_task') or '')
         self.period_s = loop_period_s(self.profile)
         self.collision_mode = self.profile['receiver'].get('collision_mode', 'enforced')
         receiver = bundle.get('receiver') or {'mode': 'virtual'}
@@ -438,20 +474,43 @@ class TeleopCore:
             spec = self.source_spec
             if not isinstance(spec, dict) or spec.get('kind') not in SOURCE_KINDS:
                 raise ValueError(
-                    'The loop follows the leaders, replays an episode, runs a policy or follows the headset'
+                    'The loop follows the leaders, replays an episode, runs a policy, or follows the headset or an agent'
                 )
             if spec['kind'] == 'headset':
                 from robot_platform.teleop.headset_source import validate_request
 
                 self.source_spec = validate_request(spec)
+            elif spec['kind'] == 'agent':
+                from robot_platform.teleop.agent_source import validate_request
+
+                self.source_spec = validate_request(spec)
             elif spec['kind'] == 'episode':
                 from robot_platform.teleop.episode_source import validate_request
 
-                if set(spec) - {'kind', 'episode', 'speed', 'root'}:
+                fields = ('episode', 'speed', 'play', 'loop', 'playlist')
+                if set(spec) - {'kind', 'root', *fields}:
                     raise ValueError('The loop follows the leaders, replays an episode or runs a policy')
                 self.source_spec = dict(
-                    validate_request({key: spec[key] for key in ('episode', 'speed') if key in spec}),
+                    validate_request({key: spec[key] for key in fields if key in spec}),
                     root=spec.get('root'),
+                )
+                # What the operator asked of the replay since: one press to play (`autoplay`), the loop, an engage
+                # once the arms hold (`engage`: after a seek, the next episode or the end of a loop), the next
+                # episode being read in its own process (`loading`), and what came of it.
+                self._replay = dict(
+                    autoplay=self.source_spec['play'],
+                    engage=False,
+                    loop=self.source_spec['loop'],
+                    playlist=list(self.source_spec['playlist']),
+                    loops=0,
+                    loading=None,
+                    error=None,
+                    since=None,
+                    state=None,
+                    cache={},  # {episode: (times, positions)} read ahead (_replay_preload).
+                    preloading=False,
+                    preloaded=None,  # The preload's result, handed to the loop (_replay_take_read).
+                    awaiting=None,  # The next episode, wanted at an episode's end while the preload still ran.
                 )
             else:
                 from robot_platform.teleop.policy_source import validate_request
@@ -479,13 +538,18 @@ class TeleopCore:
         self.fault = self.input_error = self.last_target = None
         # After a fault the receiver holds the arm: it is taken back and lowered (the lifecycle's shutdown).
         self._lowering, self._lowerings = False, 0
+        self._closing_wait_since = None  # lowering_stalled: when a stop began waiting on a re-arm.
         # A camera that dropped off USB (camera_watch, live sessions only) pauses the arms; a late cycle's trip just
         # after, or a joint over its speed (HOLD_TRIPS), is held where the receiver braked the arm (_pause), not
         # lowered.
         self.camera_watch = None
         self._camera_dropped = self._camera_dropped_at = None
         self._camera_hold = self._pausing = False
-        self._paused_by = None  # 'camera' or 'trip': what the pause in progress holds the arms after.
+        self._paused_by = None  # 'camera', 'stall', 'trip' or 'fault': what the pause in progress holds the arms after.
+        self._held_fault = None  # The fault the arms were held after (_pause): Engage needs a new session.
+        # Why Helm itself held following arms ({'cause', 'detail'}), until they follow again: the card says so
+        # (pedals.js). On 2026-12-19 a camera dropped off USB and the card read only "Hold · enabled".
+        self._hold_reason = None
         self._pauses = deque(maxlen=PAUSE_ATTEMPTS)
         self._land = False  # Closing: shut down (lower, then disable) before the receiver closes.
         self.late_targets, self.sequence, self.overruns = 0, 0, 0
@@ -505,6 +569,11 @@ class TeleopCore:
         self.recording_fault = None  # Evidence failure locks following, without becoming a receiver fault.
         self._recording_hold_confirmed = False
         self.task_capture = None
+        # A failed episode, or a capture that stopped, ends that recording only (_check_capture): the arms hold once
+        # (_episode_hold, with _episode_notice), and Engage and Record work again. The session's own evidence above
+        # still latches RECORDING FAILED.
+        self._episode_hold, self._episode_notice, self._episode_seen = False, None, None
+        self._capture_lost = None  # Why the capture stopped: nothing more records this session.
         self._capture_exchange_started = None
         self._pending_latency = None
         self._loop_timings = deque(maxlen=CYCLE_HISTORY)
@@ -525,10 +594,23 @@ class TeleopCore:
         # its own (helm.head_teleop.HeadProcess), never in the arms' loop nor their interpreter. Virtual, its harness
         # answers at once, and it cycles on the arms' ticks.
         self.head_process, self._head_loop, self._head_noticed = bool(self.live_arm), None, False
+        self._head_restarting = False  # A restart (restart_head) its process has not answered yet.
+        # A simulated replay's scene is its recording's (_take_recorded_scene): the cube's pose at its first frame, or
+        # None; and whether it is 'recorded', or the scene's 'own' start because the recording does not say.
+        self._recorded_cube = self._cube_start = None
+        if self.simulation is not None and self.simulation.get('task_scene') and self._source_kind == 'episode':
+            self._take_recorded_scene()
+        elif self.simulation is not None and self.simulation.get('task_scene') and self._source_kind == 'policy':
+            # A policy learned from grippers that stall on the cube, recorded or generated. Posed ones would close
+            # through it, as far as they are told, and throw it.
+            self.simulation = dict(self.simulation, grippers='driven')
         if bundle.get('head') is not None:
             from .head_teleop import HeadTeleop
 
-            self.head = HeadTeleop(bundle['head'], live=bool(self.live_arm), clock=self.clock)
+            files = bundle['head']
+            if self.simulation is not None:
+                files = dict(files, look=self._simulated_look())
+            self.head = HeadTeleop(files, live=bool(self.live_arm), clock=self.clock)
 
     # -- resources -------------------------------------------------------
 
@@ -543,9 +625,70 @@ class TeleopCore:
 
         harness = NativeControlHarness(config, initial)
         self.scheduling['receiver'] = prefer_responsive(harness.process.pid)
+        self.scheduling['receiver_realtime'] = prefer_realtime(RECEIVER_PRIORITY, harness.process.pid)
         harness.step(0)
         harness.timeout_s = 0.035
         return harness
+
+    def _simulated_neck(self):
+        """The task scene's neck (simulation.neck.neck_spec) from the head's profile, when the session has a head and
+        the simulation does not turn it off (`neck`: False); None draws the head camera fixed, as before."""
+        head = self.bundle.get('head') or {}
+        if (
+            not self.simulation.get('task_scene')
+            or not head.get('teleop_profile')
+            or not self.simulation.get('neck', True)
+        ):
+            return None
+        from robot_platform.simulation.neck import neck_spec
+
+        try:
+            return neck_spec(head['teleop_profile'])
+        except (OSError, ValueError, KeyError) as exc:
+            self._event('simulation_neck', drawn=False, reason=str(exc))
+            return None
+
+    def _simulated_look(self):
+        """Where a simulated head looks until a headset steers it, as the neck's CAD angles: the place on the table the
+        workcell's own head camera looks at, so the neck's camera sees the task as that one does; straight ahead, its
+        zero, without a task scene or where the neck cannot look there."""
+        from robot_platform.simulation.neck import JOINTS, Neck
+        from robot_platform.simulation.workcell import head_camera_target, resolve
+
+        spec = self._simulated_neck()
+        try:
+            target = None if spec is None else head_camera_target(resolve(self.simulation.get('workcell')))
+            if target is not None:
+                return Neck(spec).look_at(target)
+        except (OSError, ValueError, KeyError) as exc:
+            self._event('simulation_look', aimed=False, reason=str(exc))
+        return dict.fromkeys(JOINTS, 0.0)
+
+    def _take_recorded_scene(self):
+        """A simulated replay happens where its episode was recorded: the scene's table and bucket are the recording's,
+        the cube starts where it was at the first frame, and the grippers stall on it if they did then. An episode
+        that does not say (a robot's recording, say) is replayed in the scene as it is."""
+        from robot_platform.simulation.recorded_scene import recorded_scene
+
+        self._cube_start, recorded = 'own', None
+        try:
+            recorded = recorded_scene(self._episode_path())
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            # An episode that cannot be read at all stops the session where it is opened to be replayed.
+            print(f'Replay: the recorded scene could not be read: {exc}', flush=True)
+        if recorded is not None:
+            self.simulation = dict(self.simulation, workcell=recorded['workcell'], grippers=recorded['grippers'])
+            self._recorded_cube, self._cube_start = recorded['cube'], 'recorded'
+
+    def _place_recorded_cube(self):
+        """Start the simulated scene over with the cube where the replayed episode's first frame had it."""
+        cube, capture = getattr(self, '_recorded_cube', None), self.task_capture
+        if cube is None or capture is None:
+            return
+        try:
+            capture.command('reset', {'cube': cube})
+        except RuntimeError as exc:  # A scene that has stopped says so itself.
+            self._event('replay_cube', placed=False, reason=str(exc))
 
     def _open_simulation(self, derived, model, reference):
         from robot_platform.simulation.minerva_sim import open_simulation
@@ -565,8 +708,14 @@ class TeleopCore:
             task_scene=self.simulation.get('task_scene', False),
             visual_mode=self.simulation.get('visual_mode', 'collision_proxy'),
             workcell=self.simulation.get('workcell'),
+            live=self.simulation.get('live'),  # Where Helm's camera relay finds the cameras (helm.cli, --sim).
+            neck=self._simulated_neck(),
+            capture=self.simulation.get('capture'),
+            # A replay's, as recorded (_take_recorded_scene); a policy's own; else posed where they are told.
+            grippers=self.simulation.get('grippers'),
         )
         self.scheduling['receiver'] = prefer_responsive(receiver.harness.process.pid)
+        self.scheduling['receiver_realtime'] = prefer_realtime(RECEIVER_PRIORITY, receiver.harness.process.pid)
         return receiver
 
     def _open_receiver(self, config, device, reference):
@@ -587,7 +736,7 @@ class TeleopCore:
             maximum_lateness_us=live['maximum_lateness_us'],
         )
         evidence = Path.home() / 'minerva' / 'evidence' / time.strftime('live-%Y%m%dT%H%M%SZ', time.gmtime())
-        return LiveReceiver(
+        receiver = LiveReceiver(
             service,
             device=device,
             reference=reference,
@@ -595,6 +744,10 @@ class TeleopCore:
             directory=evidence,
             labels=self.labels,
         ).start()
+        if isinstance(getattr(self, 'scheduling', None), dict):
+            self.scheduling['receiver_realtime'] = receiver.realtime
+            self.scheduling['receiver_memory_locked_kb'] = receiver.memory_locked_kb
+        return receiver
 
     def _open_leaders(self, profile):
         from robot_platform.teleop.leader_bridge import SAMPLER_HZ, LatestLeaderInputs
@@ -684,6 +837,11 @@ class TeleopCore:
             for motor, route in routes.items()
         }
         routes = build_routes(routes, self.ranges, self.derived['joint_map'], usable, opens, anchors)
+        if self.steady is None:
+            from robot_platform.teleop.steady import SteadyArms
+
+            self.steady = SteadyArms(self.period_s, {}, self.bundle.get('steady') or 'off')
+        self.steady.limits = {r['actuator']: (r['follower_min'], r['follower_max']) for r in routes}
         # One live arm routes from one leader; the mapper takes exactly the leaders it routes.
         self.route_leaders = {route['leader'] for route in routes}
         self.scales = {
@@ -782,7 +940,7 @@ class TeleopCore:
             self.policy_worker = self.open_policy(
                 self.source_spec['policy'],
                 [joint['name'] for joint in derived['config']['joints']],
-                policy_context(derived, self.period_s),
+                policy_context(derived, self.period_s, task=self.source_spec.get('task')),
                 cameras=cameras,
             )
             self._closers.append(self.policy_worker.close)
@@ -841,6 +999,10 @@ class TeleopCore:
             harness = self.open_simulation(derived, model, reference)
             self._closers.append(harness.close)
             self.task_capture = getattr(harness, 'task_view', None)
+            self._place_recorded_cube()
+            if hasattr(harness, 'capture_label'):
+                # The scene records who drives each frame and the lifecycle state, as the robot's capture does.
+                harness.capture_label = self._capture_label
             self._start_recording(harness, derived['config'])
             actuators = getattr(harness, 'actuators', None)
             self._event('simulation', nominal=harness.nominal, **({'actuators': actuators} if actuators else {}))
@@ -865,6 +1027,7 @@ class TeleopCore:
         budget = self.profile['receiver'].get('compute_budget_s')
         # Model joints outside this receiver (the other arm, if one is live) stay at the reference pose.
         fixed = {name: pose[name] for name in pose if name not in derived['joint_map']}
+        self._fixed_pose = fixed
         if self.collision_mode == 'disabled':
             compiler = None
         elif self.collision_mode == 'advisory':
@@ -958,6 +1121,10 @@ class TeleopCore:
                 # The arms run on without the head; its card shows why it did not start.
                 self.head.fault = f'The head did not start: {exc}'
                 self._event('head_fault', reason=self.head.fault)
+            else:
+                # A simulation's neck follows the virtual head (simulation.task_scene): its readings go with the arms'.
+                if hasattr(getattr(self, 'harness', None), 'head_sample') and hasattr(self.head, 'sample'):
+                    self.harness.head_sample = self.head.sample
         # Full garbage-collector passes over the CAD/collision object graphs took
         # 30+ ms, longer than a cycle's budget. Freeze everything long-lived so
         # later passes only walk new objects; reference counting still frees.
@@ -970,11 +1137,13 @@ class TeleopCore:
             # active; restore cyclic collection only after its resources close.
             self._gc_enabled_before_direct = gc.isenabled()
             gc.disable()
-        if self.simulation and hasattr(self.harness, 'advance'):
+        if self.simulation and hasattr(self.harness, 'catch_up'):
             # The simulated arms tick in real time from when their receiver opened, one plant step and harness
             # call per 2.5 ms tick. Catch them up now: building took longer than a cycle's budget, and the first
-            # cycle's exchange would otherwise simulate all of it (a 108 ms first cycle faulted a replay).
-            self.harness.advance()
+            # cycle's exchange would otherwise simulate all of it (a 108 ms first cycle faulted a replay). Until they
+            # are level: a trained policy takes 6 s to load, those 6 s took 2 s to simulate, and the first cycle had
+            # the 2 s still to do (0.4 s, which faulted every such session).
+            self.harness.catch_up()
         if self.head is not None and not self.head.fault and self.head_process:
             # The head's process placed itself and its service off the arms' CPUs; it takes the arms' actions as its
             # loop (post, pending), and closes with the head. This process still runs threads beside the arms' loop
@@ -1001,6 +1170,11 @@ class TeleopCore:
                     ' Take over (O or pedal B): the arms hold, then Resume aligns them to your leaders; '
                     'O or B again hands back to the policy the same way.'
                 )
+        elif self._source_kind == 'agent':
+            self.message += (
+                ' AGENT: an AI agent drives the arms through Helm (its MCP endpoint) once you Enable (E). It may '
+                'Engage, move, Hold and Return; Hold (T), Return (X), Disable (H) and the foot switch stay yours.'
+            )
         elif self._source_kind == 'headset':
             self.message += (
                 ' HEADSET: Engage (T) raises a hanging arm to its ready pose at the alignment speed and '
@@ -1011,7 +1185,10 @@ class TeleopCore:
             self.message += (
                 f" REPLAY at {self.source.speed:g}×: Engage (T) first aligns the arms to the episode's "
                 'first frame, then replays it; Hold pauses it.'
-            )
+            ) + {
+                'recorded': ' The cube starts where the recording had it.',
+                'own': " The recording does not say where its cube was: it starts at the scene's own place.",
+            }.get(self._cube_start, '')
 
     @property
     def _source_kind(self):
@@ -1041,7 +1218,12 @@ class TeleopCore:
     def _open_source(self, names):
         """The episode to replay, for this receiver's joints: on the robot from ~/minerva/evidence, on this PC from
         Helm's --episodes directory (the bundle's root). Replay's own name check finds the file. Or the policy,
-        once its worker has loaded it."""
+        once its worker has loaded it. Or the agent's input."""
+        if self._source_kind == 'agent':
+            from robot_platform.teleop.agent_source import AgentSource
+
+            self._event('agent')
+            return AgentSource(names, self.derived['report'])
         if self._source_kind == 'headset':
             from robot_platform.teleop.headset_source import HeadsetSource
 
@@ -1054,25 +1236,305 @@ class TeleopCore:
             from robot_platform.teleop.policy_source import PolicySource
 
             info = self.policy_worker.ready()
+            active_task = info.get('task') or self.source_spec.get('task') or None
+            self._policy_task = active_task or ''
             self._event(
                 'policy',
                 policy=self.source_spec['policy'],
                 name=info['name'],
                 action_dt=info['action_dt'],
                 cameras=info['camera_roles'],
+                task=active_task,
                 describe=info.get('describe'),
             )
-            return PolicySource(names, action_dt=info['action_dt'], policy=SimpleNamespace(name=info['name']))
-        from robot_platform.helm.episode_worker import resolve_episode
+            usable = {row['motor']: tuple(row['usable']) for row in self.derived['report']}
+            return PolicySource(
+                names,
+                action_dt=info['action_dt'],
+                policy=SimpleNamespace(name=info['name']),
+                # The simulated arms only: on the robot Engage aligns to the policy's own first action, as ever.
+                start=info.get('start_pose') if self.simulation is not None else None,
+                replan_s=info.get('replan_s'),
+                task=active_task,
+                # The leaders' own ranges (_mapper): a policy's small overshoot is held at the end of one.
+                ranges=[usable[name] for name in names],
+            )
         from robot_platform.teleop.episode_source import EpisodeSource
 
         spec = self.source_spec
-        root = Path(spec.get('root') or Path.home() / 'minerva' / 'evidence').expanduser().resolve()
-        path = resolve_episode(root, spec['episode'])
-        source = EpisodeSource.load(path, names, speed=spec['speed'], episode=spec['episode'])
+        source = EpisodeSource.load(self._episode_path(), names, speed=spec['speed'], episode=spec['episode'])
+        r = getattr(self, '_replay', None)
+        if r is not None and r['loop'] == 'list' and len(r['playlist']) > 1:
+            # The rest of the playlist before the arms are powered: autoplay waits for it (`loading`).
+            self._replay_preload(r['playlist'], names, first=(spec['episode'], source), hold=True)
         self._event(
-            'replay', episode=spec['episode'], speed=spec['speed'], duration_s=source.duration, frames=len(source.times)
+            'replay',
+            episode=spec['episode'],
+            speed=spec['speed'],
+            duration_s=source.duration,
+            frames=len(source.times),
+            **({'cube_start': self._cube_start, 'cube': self._recorded_cube} if self._cube_start else {}),
         )
+        return source
+
+    def _episode_path(self, name=None):
+        """The file of the episode to replay (or of `name`)."""
+        from robot_platform.helm.episode_worker import resolve_episode
+
+        roots = self.source_spec.get('root') or Path.home() / 'minerva' / 'evidence'  # One folder or several.
+        return resolve_episode(roots, name or self.source_spec['episode'])
+
+    # -- live replay, driven from Replay (helm.static.replay) --------------------------------------------------------
+
+    def replay_control(self, payload):
+        """Change a running replay (teleop.episode_source.validate_control): play or pause it, seek, set its speed,
+        play another episode, or loop. Every move this asks of the arms goes the way Engage does: a seek or another
+        episode while the arms follow holds them, then engages again, so they reach the new frame at the alignment
+        speed; Hold, Return, Disable, the pedals and the foot switch are unchanged."""
+        from robot_platform.teleop.episode_source import validate_control
+
+        if self._source_kind != 'episode':
+            raise ValueError('No replay is running')
+        change, r, source = validate_control(payload), self._replay, getattr(self, 'source', None)
+        if source is None:
+            raise ValueError('The replay is still opening its episode')
+        state = self.session.lifecycle.state if self.session else None
+        action = change['action']
+        if action in ('play', 'seek', 'episode') and self._replay_blocked():
+            raise ValueError(self._replay_blocked())
+        if action == 'pause':
+            source.paused, r['autoplay'], r['engage'] = True, False, False
+        elif action == 'play':
+            if source.finished:
+                source.rewind()
+            source.paused = False
+            if state in ('DISABLED', 'IDLE'):
+                r['autoplay'] = True  # Powered, held and engaged, each in turn.
+            elif state == 'HOLD':
+                r['engage'] = True
+        elif action == 'seek':
+            source.seek(change['time_s'])
+            if state in ENGAGED or state == 'HOLD':
+                r['engage'] = True  # Held, then engaged again: the arms align to the frame at the alignment speed.
+        elif action == 'speed':
+            source.set_speed(change['speed'])
+            self.source_spec['speed'] = source.speed
+        elif action == 'episode':
+            self._replay_read(change['episode'], play=True)
+        else:
+            r['loop'], r['playlist'] = change['loop'], change['playlist']
+            if r['loop'] == 'list':
+                self._replay_preload(r['playlist'], list(source.names))
+        self._event('replay_change', **change)
+        return self._replay_view()
+
+    def _replay_blocked(self):
+        """Why the replay cannot move the arms now ('' when it can)."""
+        if self.fault:
+            return f'The session faulted: {self.fault}'
+        if getattr(self, '_held_fault', None):
+            return f'Held after a fault ({self._held_fault}): Return (X) lowers the arms; play needs a new session'
+        if self.live_arm and self._powered and self.session and self.session.lifecycle.state == 'DISABLED':
+            return 'The arms were disabled: stop the session and start a new one to play again'
+        return ''
+
+    def _replay_step(self, previous):
+        """The action Replay asks this cycle, or None: one press's Idle, Enable and Engage, each once the state before
+        it has held REPLAY_STEP_S; or, after a seek, the next episode or a loop's end, a hold and an engage again."""
+        r, now = self._replay, self.clock()
+        if r['state'] != previous:
+            r['state'], r['since'] = previous, now
+        if self._replay_blocked():
+            r['autoplay'] = r['engage'] = False
+            return None
+        if r['loading'] is not None:
+            return None  # The next episode is still being read: the arms hold or follow the last as they are.
+        if previous in ENGAGED and r['engage']:
+            if previous == 'ENGAGING':
+                r['engage'] = False  # Already aligning: it follows the new frame at the alignment speed.
+                return None
+            return 'disengage'
+        settled = now - r['since'] >= REPLAY_STEP_S
+        if r['autoplay']:
+            if not settled:
+                return None
+            if previous == 'DISABLED' and not (self.live_arm and self._powered):
+                return 'idle'  # Live, the receiver's enable permit is single-use (_replay_blocked).
+            if previous == 'IDLE':
+                return 'enable'
+            r['autoplay'] = False
+            if previous == 'HOLD':
+                self.source.paused = False
+                return 'engage'
+            return None
+        if r['engage'] and previous == 'HOLD':
+            r['engage'] = False
+            return 'engage'
+        return None
+
+    def _replay_next(self, source):
+        """At the end of an episode: loop on (True), or stop there (False)."""
+        r = self._replay
+        if r['loop'] == 'episode':
+            source.rewind()
+            source.paused, r['engage'] = False, True
+            r['loops'] += 1
+            self._event('replay_loop', episode=self.source_spec['episode'], loops=r['loops'])
+            return True
+        if r['loop'] == 'list' and r['playlist']:
+            names, current = r['playlist'], self.source_spec['episode']
+            following = (names.index(current) + 1) if current in names else 0
+            if following >= len(names):
+                following, r['loops'] = 0, r['loops'] + 1
+            name = names[following]
+            if name in r['cache']:
+                r['read'] = (name, self._cached_source(name), None, True)  # From memory: nothing is read now.
+            elif r['preloading']:
+                r['awaiting'] = r['loading'] = name  # The preload brings it; the arms hold at this end meanwhile.
+            else:
+                self._replay_read(name, play=True)
+            return True
+        return False
+
+    def _cached_source(self, name):
+        from robot_platform.teleop.episode_source import EpisodeSource
+
+        times, positions = self._replay['cache'][name]
+        return EpisodeSource(self.source.names, times, positions, episode=name)
+
+    def _replay_preload(self, playlist, joints, *, first=None, hold=False):
+        """Read a playlist's episodes (up to PRELOAD_MAX) for this receiver's joints in one process of their own, off
+        the loop's CPUs, into the replay's cache: at each episode's end the next then comes from memory, with nothing
+        started or read while the arms move. In the replay soaks of 2026-12-21 every stall of the arms' receiver came
+        within 0.25 s of an episode's end, while the next one's reading process ran. With `hold` (the session's start)
+        autoplay waits for it, so it runs before the arms are powered. `first`: (name, source) already read."""
+        import subprocess
+        import sys
+        import threading
+
+        r = self._replay
+        if first is not None:
+            r['cache'][first[0]] = (first[1].times, first[1].positions)
+        wanted = [n for n in dict.fromkeys(playlist) if n not in r['cache']][: max(0, PRELOAD_MAX - len(r['cache']))]
+        if not wanted or r['preloading']:
+            return
+        r['preloading'], r['preloaded'] = True, None
+        if hold:
+            r['loading'] = 'the playlist'
+        code = (
+            'import os, sys; sys.path[:0] = [p for p in sys.argv[1].split("\\n") if p]\n'
+            'try:\n    os.nice(10)\nexcept (OSError, AttributeError):\n    pass\n'
+            'from robot_platform.teleop.episode_source import main; raise SystemExit(main(sys.argv[2:]))'
+        )
+
+        def read():
+            from robot_platform.control.scheduling import prefer_background_thread
+            from robot_platform.teleop.episode_source import decode_many
+
+            prefer_background_thread()
+            found = {}
+            try:
+                paths = [str(self._episode_path(name)) for name in wanted]
+                done = subprocess.run(
+                    [sys.executable, '-c', code, '\n'.join(sys.path), '--many', ','.join(joints), *paths],
+                    capture_output=True,
+                    timeout=REPLAY_READ_S + len(wanted),
+                )
+                if done.returncode:
+                    raise ValueError((done.stderr.decode(errors='replace').strip().splitlines() or ['unreadable'])[-1])
+                for name, result in zip(wanted, decode_many(done.stdout)):
+                    if not isinstance(result, str):
+                        found[name] = result
+            except Exception as exc:  # The episodes are read one by one as they come up instead.
+                r['preload_error'] = str(exc)
+            r['preloaded'] = found
+
+        threading.Thread(target=read, name='replay-preload', daemon=True).start()
+
+    def _replay_read(self, name, *, play):
+        """Read episode `name` for this receiver's joints in its own process, off the loop's CPUs: reading a file never
+        holds up a control cycle. It comes back as raw float64 (episode_source.encode) and this thread builds the
+        source, so nothing here holds the interpreter for long: a JSON parse of it once held the loop's cycles about
+        10 ms (2026-12-21). The loop takes it once read (_replay_take_read)."""
+        import subprocess
+        import sys
+        import threading
+
+        from robot_platform.teleop.episode_source import EpisodeSource, check_episode, decode
+
+        r, names = self._replay, list(self.source.names)
+        check_episode(name)
+        if r['loading'] is not None:
+            raise ValueError(f'Still reading {r["loading"]}')
+        r['loading'], r['error'], r['read'] = name, None, None
+        code = (
+            'import os, sys; sys.path[:0] = [p for p in sys.argv[1].split("\\n") if p]\n'
+            'try:\n    os.nice(10)\nexcept (OSError, AttributeError):\n    pass\n'
+            'from robot_platform.teleop.episode_source import main; raise SystemExit(main(sys.argv[2:]))'
+        )
+
+        def read():
+            from robot_platform.control.scheduling import prefer_background_thread
+
+            prefer_background_thread()  # Its process starts there too, at normal priority (SCHED_RESET_ON_FORK).
+            try:
+                path = self._episode_path(name)
+                done = subprocess.run(
+                    [sys.executable, '-c', code, '\n'.join(sys.path), str(path), ','.join(names)],
+                    capture_output=True,
+                    timeout=REPLAY_READ_S,
+                )
+                if done.returncode:
+                    error = done.stderr.decode(errors='replace').strip()
+                    raise ValueError(error.splitlines()[-1] if error else 'unreadable')
+                times, positions = decode(done.stdout)
+            except Exception as exc:
+                r['read'] = (name, None, f'{name} could not be read: {exc}', play)
+                return
+            try:  # Built here, off the loop: the loop only swaps it in, at its own speed then.
+                source = EpisodeSource(names, times, positions, episode=name)
+            except ValueError as exc:
+                r['read'] = (name, None, f'{name} cannot be replayed: {exc}', play)
+                return
+            r['read'] = (name, source, None, play)
+
+        threading.Thread(target=read, name='replay-read', daemon=True).start()
+
+    def _replay_take_read(self, previous):
+        """The source this cycle: a next episode read meanwhile takes over, paused at its first frame, and the arms
+        hold, then engage to it; one that could not be read leaves the last in place, saying why."""
+        r = self._replay
+        preloaded = r.get('preloaded')
+        if preloaded is not None:  # The preload's episodes, merged on the loop's own thread.
+            r['cache'].update(preloaded)
+            r['preloading'], r['preloaded'] = False, None
+            if r['loading'] == 'the playlist':
+                r['loading'] = None
+            waiting, r['awaiting'] = r['awaiting'], None
+            if waiting is not None:
+                r['loading'] = None
+                if waiting in r['cache']:
+                    r['read'] = (waiting, self._cached_source(waiting), None, True)
+                else:
+                    self._replay_read(waiting, play=True)
+        read = r.get('read')
+        if read is None:
+            return self.source
+        r['read'], r['loading'] = None, None
+        name, source, error, play = read
+        if source is None:
+            r['error'], r['autoplay'], r['engage'] = error, False, False
+            self.message = f'{self._receiver_name} · {previous} · Replay: {error}'
+            self._event('replay_read_failed', episode=name, error=error)
+            return self.source
+        source.set_speed(self.source.speed)  # The speed now: it may have changed while the episode was read.
+        source.paused = not play
+        self.source, self.source_spec['episode'] = source, name
+        self._event('replay', episode=name, speed=source.speed, duration_s=source.duration, frames=len(source.times))
+        if previous in ('HOLD', *ENGAGED):
+            r['engage'] = True  # Held, then engaged to its first frame at the alignment speed.
+        elif play:
+            r['autoplay'] = True
         return source
 
     def close(self):
@@ -1100,7 +1562,9 @@ class TeleopCore:
             except Exception as exc:
                 reason = str(exc) or type(exc).__name__
                 failures.append(reason)
-                self.fail(self.fault or reason)
+                # The first step that failed says why: on 2026-12-20 the head's landing failed, and the recording,
+                # not waited for because of it, headed the message.
+                self.fail(self.fault or failures[0])
         finally:
             try:
                 if self._frozen:
@@ -1119,8 +1583,9 @@ class TeleopCore:
                 if self.live_arm
                 else 'Teleop stopped. The virtual receiver is closed.'
             )
-        if failures:
-            self.message += ' Closing reported: ' + '; '.join(failures)
+        others = [failure for failure in failures if failure != self.fault]  # The headline is not repeated.
+        if others:
+            self.message += ' Closing reported: ' + '; '.join(others)
 
     def fail(self, reason):
         self.phase, self.fault = 'fault', reason
@@ -1230,6 +1695,20 @@ class TeleopCore:
         self.grip_feedback.set(**payload)
         return self.grip_feedback.snapshot()
 
+    def set_recording_task(self, text):
+        """The task the next episode records (data.task_text): one recording now keeps the task it started with."""
+        self.recording_task = clean_task(text)
+        self._event('recording_task', task=self.recording_task)
+        return self.recording_task
+
+    def set_steady(self, value):
+        """Steady arms' level (teleop.steady.LEVELS), taken once the arms follow nothing."""
+        if self.steady is None:
+            raise ValueError('This session has no leaders to steady')
+        self.steady.set(value)
+        self._event('steady', level=value)
+        return self.steady.snapshot()
+
     def _leader_target(self, engaged):
         from robot_platform.teleop.leader_routes import unwrap_samples
 
@@ -1266,7 +1745,8 @@ class TeleopCore:
         if age + margin >= self.session.lifecycle.target_max_age_s:
             self.late_targets += 1
             return None, None
-        return target, None
+        # `last_target` stays the leaders' own: a repeated sample goes through the filter again as itself.
+        return self.steady.apply(target, self.clock(), following=engaged), None
 
     def queue_tuning(self, payload):
         from .manual_tuning import validate
@@ -1377,9 +1857,7 @@ class TeleopCore:
                     # error for the loop, never interrupt the receiver stop RPC.
                     self._recording_error = str(exc)
                     return
-                self._recorded += len(data)
-                if self._recorded >= RECORDING_BYTES:
-                    self._event('recording_full', bytes=self._recorded)
+                self._count_recorded(len(data))
 
         transport.on_result = on_result
         self._event('session', receiver=self.live_arm, collision=self.collision_mode, joints=names)
@@ -1425,6 +1903,9 @@ class TeleopCore:
     def task_action(self, action):
         if action == 'start_record' and self._source_kind == 'episode':
             raise ValueError('A replay is not recorded: a replayed episode is not a human demonstration')
+        if action == 'start_record' and self._source_kind == 'headset':
+            # As on the robot, which opens no capture for one (TeleopSession.start); the simulation's scene would.
+            raise ValueError('A headset session is not recorded yet')
         if (
             action == 'start_record'
             and self._source_kind == 'policy'
@@ -1435,33 +1916,99 @@ class TeleopCore:
             raise ValueError(
                 'A policy rollout is recorded on the robot only: this capture would label its frames human'
             )
+        if (
+            action == 'start_record'
+            and self._source_kind == 'agent'
+            and self.task_capture is not None
+            and not getattr(self.task_capture, 'labels', False)
+        ):
+            raise ValueError("This capture would label the agent's frames human: it cannot record an agent session")
         if self.recording_fault:
             raise ValueError('Recording failed; stop this session before starting another episode')
         if self.task_capture is None:
-            raise ValueError('Set up the task before starting this session')
+            raise ValueError(self._no_capture_reason())
+        if action == 'start_record' and getattr(self, '_capture_lost', None):
+            raise ValueError(
+                f'Recording stopped in this session ({self._capture_lost}): stop the session and start it again to '
+                'record'
+            )
         state = self.session.lifecycle.state if self.session else None
         if action == 'reset' and (self.live_arm or state not in ('DISABLED', 'IDLE')):
             raise ValueError('Reset is only available with the simulated receiver disabled or idle')
         if action == 'start_record' and (self.fault or state not in ('HOLD', 'TELEOP')):
             raise ValueError('Hold or engage both arms before recording')
-        result = self.task_capture.command(action)
+        task = (
+            (getattr(self, 'recording_task', '') or getattr(self, '_policy_task', ''))
+            if action == 'start_record'
+            else ''
+        )
+        # Each start names the task its episode records; a capture is asked with no task when none is named.
+        result = (
+            self.task_capture.command(action, {'language_instruction': task})
+            if task
+            else self.task_capture.command(action)
+        )
         if isinstance(result, dict) and 'id' in result:
             self.pedals.capture_command(action, result)
         return result
 
+    def set_policy_task(self, task):
+        """Switch a running policy session's language task instruction while the policy is not driving the arms."""
+        from robot_platform.teleop.policy_source import normalize_task
+
+        if self._source_kind != 'policy' or self.source is None or self.policy_worker is None:
+            raise ValueError('Start a policy session before setting a policy task')
+        recording = (self.task_capture.snapshot() if self.task_capture else {}).get('recording') or {}
+        if recording.get('active') or recording.get('state') in ('starting', 'recording', 'stopping', 'finishing'):
+            raise ValueError('Stop the recording before changing the policy task')
+        state = self.session.lifecycle.state if self.session else None
+        policy_driving = getattr(self, 'driver', None) != 'leaders'
+        if policy_driving and state in ('ENGAGING', 'TELEOP'):
+            raise ValueError('Hold (T) before switching the policy task')
+        cleaned = normalize_task(task)
+        if not cleaned:
+            raise ValueError('Enter a non-empty policy task instruction')
+        self.policy_worker.set_task(cleaned)
+        self.source.set_task(cleaned)
+        self._policy_task = cleaned
+        self._event('policy_task', task=cleaned, lifecycle=state)
+        return {'task': cleaned}
+
+    def _no_capture_reason(self):
+        """Why this session records nothing, as Helm decided when it started (TeleopSession._session_capture)."""
+        bundle = getattr(self, 'bundle', None) or {}
+        return bundle.get('task_capture_unavailable') or 'This session records nothing'
+
     def _capture_label(self):
         """Who drives the frames the capture records now (data.task_capture's authority) and the lifecycle state: in a
-        policy session the policy's frames, or a correction while the operator's leaders drive; otherwise human. The
+        policy session the policy's frames, or a correction while the operator's leaders drive; in an agent session the
+        agent's; otherwise human. The
         state lets the export leave out the holds and the alignments between drivers."""
         state = self.session.lifecycle.state if getattr(self, 'session', None) is not None else None
         authority = (
             'human'
             if self._source_kind is None
+            else 'agent'
+            if self._source_kind == 'agent'
             else 'correction'
             if getattr(self, 'driver', None) == 'leaders'
             else 'policy'
         )
         return {'authority': authority, 'lifecycle': state}
+
+    def _record_ready(self, task):
+        """Whether Record is offered now, steadily over the capture's readiness (helm.pedals.Steady)."""
+        steady = getattr(self, '_steady', None)
+        if steady is None:
+            steady = self._steady = Steady()
+        return steady.see(task, self.clock())
+
+    def _task_status(self):
+        capture = getattr(self, 'task_capture', None)
+        if capture is None:
+            return None
+        task = capture.snapshot()
+        return dict(task, record_ready=self._record_ready(task))
 
     def _pedal_context(self, task=None):
         state = self.session.lifecycle.state if self.session else None
@@ -1481,7 +2028,8 @@ class TeleopCore:
         task = self._pedal_task
         if self.task_capture is not None and hasattr(self.task_capture, 'health'):
             # Scalar health only; never copy images or wait on a writer in a control cycle.
-            task = dict(task or {}, **self.task_capture.health())
+            health = self.task_capture.health()
+            task = dict(task or {}, **health, record_ready=self._record_ready(health))
         return self.pedals.prepare(payload, self._pedal_context(task), self.clock())
 
     def finish_pedal(self, intent, *, error=None, command_id=None):
@@ -1493,18 +2041,51 @@ class TeleopCore:
 
     def _check_recording(self):
         if self.task_capture is not None:
-            health = getattr(self.task_capture, 'health', None)
-            task = health() if health is not None else self.task_capture.snapshot()
-            recording = task.get('recording') or {}
-            error = task.get('error') or recording.get('error')
-            if task.get('failed') or (
-                error and (recording.get('active') or recording.get('state') in ('failed', 'aborted'))
-            ):
-                raise RecordingError(error or 'Task capture failed')
+            self._check_capture()
         if self._recording_error is not None:
             raise RecordingError(self._recording_error)
         if self._recorder is not None:
             self._recorder.check()
+
+    def _check_capture(self):
+        """A failed episode, or a capture that stopped, ends that recording, never the session: the left wrist camera
+        dropped off USB 6 s into an episode (live-20261109T004323Z) and RECORDING FAILED then locked following, Engage
+        and recording, and stopped the session's event log, until the session was stopped. Now the arms hold once
+        (as when a camera drops off USB), the failure goes into the event log, and Engage follows again; Record starts
+        the next episode, the failed one's partial file kept with its reason. The session's own evidence (samples,
+        events) failing still latches RECORDING FAILED (_poll_recording)."""
+        health = getattr(self.task_capture, 'health', None)
+        task = health() if health is not None else self.task_capture.snapshot()
+        self._record_ready(task)  # Each tick's word, so that Record is offered steadily between them.
+        recording = task.get('recording') or {}
+        if task.get('failed'):
+            if getattr(self, '_capture_lost', None) is None:
+                self._capture_lost = task.get('error') or recording.get('error') or 'Task capture stopped'
+                self._event('capture_failed', error=self._capture_lost, file=recording.get('path'))
+                # Only an episode it was recording holds the arms; between episodes nothing they do changes.
+                recorded = recording.get('active') or recording.get('state') in ('recording', 'failed', 'aborted')
+                self._episode_hold = bool(recorded)
+                self._episode_notice = (
+                    f'Recording stopped: {self._capture_lost}.'
+                    + (' The arms hold: Engage (T) follows again.' if recorded else '')
+                    + ' Stop the session and start it again to record.'
+                )
+                if not recorded:
+                    self.message = self._episode_notice
+            return
+        error = recording.get('error')
+        if recording.get('state') not in ('failed', 'aborted') or not error:
+            return
+        episode = recording.get('episode') or (recording.get('path'), error)  # Each failed episode once.
+        if episode == getattr(self, '_episode_seen', None):
+            return
+        self._episode_seen = episode
+        self._event('episode_failed', error=error, file=recording.get('path'), frames=recording.get('frames'))
+        self._episode_hold = True
+        self._episode_notice = (
+            f'Episode failed: {error}. Its partial file is kept. The arms hold: Engage (T) follows again, and Record '
+            'starts the next episode.'
+        )
 
     def _recording_notice(self):
         state = self.session.lifecycle.state if self.session else None
@@ -1582,6 +2163,9 @@ class TeleopCore:
         from robot_platform.teleop.guarded_lifecycle import minerva_action
 
         self._input_timing = {}
+        if getattr(self, '_head_restarting', False) and not self.head.restart_pending:
+            self._head_restarting = False
+            self._head_restarted(self.head.restart_refused)
         if getattr(self, '_head_loop', None) is not None and self.head.fault and not self._head_noticed:
             # The head faulted in its own process: the arms hold this cycle, as after a failed inline head cycle.
             self._head_noticed = self._head_hold = True
@@ -1596,14 +2180,15 @@ class TeleopCore:
             self._event('camera_dropped', camera=dropped)
         pausing = getattr(self, '_pausing', False)
         if self.fault:
-            if pausing and key != 'H':
+            if pausing and key not in ('H', 'X'):
                 self._head_cycle(None, started)  # The head follows on while the arms are taken back to a hold.
             else:
                 self._head_after_fault(key, started)
-            # The receiver stopped itself and revoked the lease. It holds the arm: take it back there and
-            # lower it, keeping the original reason on screen; a new session is needed to follow again. After a
-            # camera dropped out, or a joint over its speed, it is held there instead, and Engage (T) follows again
-            # (_pause).
+            # The receiver stopped itself and revoked the lease. It holds the arm: take it back there and hold it
+            # (_pause), keeping the original reason on screen. After a late cycle (a camera that dropped out, or the
+            # host stalling) or a joint over its speed Engage (T) follows again; after any other fault a new session
+            # is needed to follow again. A fault during Return (X) goes on lowering the arm (_lower), and Return
+            # (X) lowers an arm the receiver holds once the operator has cleared its path.
             if key == 'H':
                 self._lowering = self._pausing = False
                 try:
@@ -1619,16 +2204,28 @@ class TeleopCore:
                         f'{self._receiver_name} FAULT · {self.fault} · Disabled at your request: the arm '
                         'is limp where it was. Stop the session and start it again.'
                     )
+            elif key == 'X' and not self._lowering and self._held():
+                self._pausing, self._lowering, self._lowerings = False, True, 0
+                self.message = (
+                    f'{self._receiver_name} FAULT · {self.fault} · {self._set_aside()}Lowering {self._the_arm} to '
+                    'the reference at your request…'
+                )
+                self._lower(started)
             elif pausing:
                 self._pause(started)
             elif self._lowering:
                 self._lower(started)
+            elif key == 'X':  # The page offers X in a fault: say why it moves nothing.
+                self.message = (
+                    f'{self._receiver_name} FAULT · {self.fault} · [X] Nothing to lower: the receiver no longer holds '
+                    f'{self._the_arm}. Stop the session and start it again.'
+                )
             return
         lifecycle = self.session.lifecycle
         previous = lifecycle.state
         engaged = previous in ENGAGED
         action = minerva_action(key, previous) if key else None
-        notice, switched = None, False
+        notice, switched, cause = None, False, None  # cause: why Helm holds following arms itself (_hold_reason).
         if key == 'O':
             action, notice, switched = self._switch_driver(previous)
         if self._land:
@@ -1640,23 +2237,30 @@ class TeleopCore:
             self._hold = False
             if engaged and action not in ('disable', 'shutdown'):
                 action = 'disengage'  # A new zero never overrides H/X or a session stop.
-                notice = 'Leader zero set. Holding: engage (T) to follow from it.'
+                notice, cause = 'Leader zero set. Holding: engage (T) to follow from it.', 'new zero'
         if getattr(self, '_head_hold', False):
             self._head_hold = False
             if engaged and action not in ('disable', 'shutdown'):
-                action = 'disengage'
+                action, cause = 'disengage', 'head fault'
                 notice = (
-                    f'{self.head.fault} · The arms hold: Engage (T) follows again without the head; stop '
-                    'the session to start the head again.'
+                    f'{self.head.fault} · The arms hold: Engage (T) follows again without the head. Restart head '
+                    '(the Head card) re-arms it where its receiver holds it, while the arms hold.'
                 )
         if getattr(self, '_camera_hold', False):
             self._camera_hold = False
             if engaged and action not in ('disable', 'shutdown'):
-                action = 'disengage'
+                action, cause = 'disengage', 'camera dropped'
                 notice = (
                     f'Paused: {self._camera_dropped} dropped off USB. The arms hold: Engage (T) follows again '
                     'once it is back.'
                 )
+        if getattr(self, '_episode_hold', False):
+            self._episode_hold = False  # Once per failed episode (_check_capture).
+            if engaged and action not in ('disable', 'shutdown'):
+                action = 'disengage'
+            elif action in ('enable', 'engage'):
+                action = None  # A key queued with the failure never beats its hold: press it again.
+            notice, cause = self._episode_notice, 'episode failed'
         capture_hold = False
         if self.recording_fault and action not in ('disable', 'shutdown'):
             # Never poll/reuse leader targets or allow a queued enable/engage
@@ -1690,9 +2294,24 @@ class TeleopCore:
             )
             self.last_target = target  # The joint rows show the headset's target where a leader's would be.
             if source.hold_wanted(previous) and action is None:
-                action = 'disengage'
+                action, cause = 'disengage', 'from the headset'
                 notice = 'Held from the headset (B/Y). Engage (T) follows again from where the arms are.'
+        elif key != 'H' and not self.recording_fault and source is not None and self._source_kind == 'agent':
+            target = self._agent_exchange(previous, self.clock())
+            self.input_error = None if target is not None or previous not in ENGAGED else 'No reading yet: holding'
+            self.last_target = target  # The joint rows show the agent's target where a leader's would be.
+            wanted = source.action_wanted(previous)
+            if wanted is not None and action is None:
+                action, cause = wanted, 'by the agent'
+                notice = (
+                    'Engaged by the agent: it drives the arms. Hold (T), Return (X) and Disable (H) stay yours.'
+                    if wanted == 'engage'
+                    else 'Held by the agent. Engage (T) follows it again from where the arms are.'
+                )
         elif key != 'H' and not self.recording_fault and source is not None and self._source_kind == 'episode':
+            source = self._replay_take_read(previous)  # A next episode read meanwhile takes over before an engage.
+            if action == 'engage' and key:
+                source.paused = False  # The operator's Engage (T) plays on, as it always did.
             if action == 'engage' and source.finished:
                 source.rewind()  # Engage after the end replays from the start, aligning back to it first.
             target, self.input_error = source.target(previous, self.clock()), None
@@ -1703,11 +2322,18 @@ class TeleopCore:
                 and source.finished
                 and self.clock() - source.finished_at >= REPLAY_SETTLE_S
             ):
-                action = 'disengage'
-                notice = (
-                    'Replay finished: holding its last pose. Engage (T) replays it again from the start; '
-                    'Return (X) lowers the arms.'
-                )
+                action, cause = 'disengage', 'replay finished'
+                if self._replay_next(source):
+                    notice = 'Replay finished: holding its last pose, then the loop goes on (Hold or Pause stops it).'
+                else:
+                    notice = (
+                        'Replay finished: holding its last pose. Engage (T) or Play replays it again from the start; '
+                        'Return (X) lowers the arms.'
+                    )
+            if key:
+                self._replay['autoplay'] = False  # The operator's own keys take over from the one press.
+            elif action is None:
+                action = self._replay_step(previous)
         elif key != 'H' and not self.recording_fault:
             self._send_grip_feedback(previous)
             target, self.input_error = self._leader_target(engaged)
@@ -1724,6 +2350,12 @@ class TeleopCore:
             # The live receiver spent its single-use enable permit; enabling again needs a
             # new session, which checks the reference pose and the watchdogs again.
             notice = f'[{key}] The arm was disabled. Stop the session and start a new one to enable it again.'
+            action = None
+        if action == 'engage' and getattr(self, '_held_fault', None):
+            notice = (
+                f'[{key}] Engage needs a new session after the fault: {self._held_fault}. The arms hold where they '
+                'stopped: Return (X) lowers them once their path is clear, H disables them.'
+            )
             action = None
         if action == 'engage' and target is None and policy_drives:
             notice = (
@@ -1792,11 +2424,14 @@ class TeleopCore:
                 else str(exc)
             )
             camera = reason in HOST_STALL and self._camera_pause_due(started)
-            if previous in ('HOLD', *ENGAGED) and (camera or self._trip_hold_due(status, started)) and self._held():
-                self._pausing, self._paused_by = True, 'camera' if camera else 'trip'
+            stall = reason in HOST_STALL and self._pauses_left(started)
+            trip = self._trip_hold_due(status, started)
+            if previous in ('HOLD', *ENGAGED) and self._held():
+                self._pausing = True
+                self._paused_by = 'camera' if camera else 'stall' if stall else 'trip' if trip else 'fault'
                 self._head_cycle(None, started)
                 self.message = (
-                    f'{self._receiver_name} PAUSED · {self.fault} · '
+                    f'{self._receiver_name} {"PAUSED" if camera or stall or trip else "FAULT"} · {self.fault} · '
                     + (f'{self._camera_dropped} dropped off USB and the receiver' if camera else 'The receiver')
                     + f' braked {self._the_arm} to a hold; taking it back there…'
                 )
@@ -1819,6 +2454,11 @@ class TeleopCore:
         self._head_cycle(action if record.get('accepted') else None, started)
         self.sequence += 1
         current = lifecycle.state
+        playing = current == 'TELEOP' and previous != 'TELEOP' and self._source_kind == 'episode'
+        if playing and source.t == 0.0:
+            # Playback starts now, the arms at the first frame: aligning may have knocked the cube, and a replay from
+            # the start again finds it wherever the last one left it.
+            self._place_recorded_cube()
         self._powered = self._powered or current != 'DISABLED'
         blocked = record.get('blocked')
         if blocked and self._shown_block != blocked.split(' (')[0]:
@@ -1844,6 +2484,14 @@ class TeleopCore:
                 )
         if self.recording_fault and not self.fault:
             self.message = self._recording_notice()
+        if current == 'HOLD' and previous in ENGAGED and key not in ('T', 'O'):
+            # Helm held following arms itself (T is the operator's, from a key or pedal B; O hands over a policy).
+            # The lifecycle holds on its own when the leaders go quiet (its reason says so).
+            if cause is None and lifecycle.reason and lifecycle.reason.startswith('Leader input lost'):
+                cause = 'leader input lost'
+            self._hold_reason = {'cause': cause or 'held by Helm', 'detail': self.message}
+        elif current != 'HOLD':
+            self._hold_reason = None
 
     def _head_cycle(self, action, started):
         """The head's cycle with the arms' action (helm.head_teleop); a fault in it holds the arms next cycle. In
@@ -1884,11 +2532,87 @@ class TeleopCore:
         if getattr(self, 'head', None) is not None:
             self.head.pose(yaw, pitch)
 
+    def _head_restart_refusal(self):
+        """Why the head cannot restart now (restart_head), or None: it faulted in a running session, its receiver
+        can be asked (it started, and its process runs on), and the arms hold, with no fault of their own: a head
+        re-armed beside following arms would hold where it stopped while they moved."""
+        head = getattr(self, 'head', None)
+        if head is None:
+            return 'This session has no head'
+        if self.phase != 'running' or self.session is None:
+            return 'Restart the head in a running session'
+        if getattr(self, '_head_restarting', False):
+            return 'The head is restarting'
+        if not head.fault:
+            return 'The head has no fault to restart from'
+        if not getattr(head, 'restartable', False):
+            return 'The head never started or its process ended: stop the session to start it again'
+        if self.fault or self.landing:
+            return "The arms' own fault ends the session: stop it to start the head again"
+        if self.session.lifecycle.state in ('ENGAGING', 'TELEOP', 'SHUTDOWN'):
+            return 'Hold the arms first (T): the head restarts while they hold'
+        return None
+
+    def restart_head(self):
+        """The operator's Restart head: re-arm the faulted head where its receiver holds it (HeadTeleop.restart),
+        holding; Engage (T) then follows with it. In its own process (live) the outcome comes back in its status
+        (`_head_restarted`, at a later tick); virtual, at once. Raises ValueError when it cannot."""
+        refusal = self._head_restart_refusal()
+        if refusal:
+            raise ValueError(refusal)
+        self._event('head_restart', reason=self.head.fault)
+        if getattr(self, '_head_loop', None) is not None:
+            self.head.restart()
+            self._head_restarting = True
+            self.message = f'{self._receiver_name} · Restarting the head where its receiver holds it…'
+            return {'restarting': True}
+        try:
+            self.head.restart()
+        except ValueError as exc:
+            self._head_restarted(str(exc))
+            raise
+        self._head_restarted(None)
+        return {'restarting': False}
+
+    def _head_restarted(self, refused):
+        """A restart's outcome. Re-armed, the head's next fault is noticed (and holds the arms) as its first was."""
+        if refused is None and not self.head.fault:
+            self._head_noticed = False
+            self._event('head_restarted')
+            self.message = (
+                f'{self._receiver_name} · HOLD · The head is re-armed where its receiver held it and holds there. '
+                'Engage (T) follows with it.'
+            )
+        else:
+            self._event('head_restart_refused', reason=refused or self.head.fault)
+            self.message = (
+                f'{self._receiver_name} · The head did not restart: {refused or self.head.fault}. The arms hold: '
+                'Engage (T) follows without the head, or stop the session to start it again.'
+            )
+
+    def head_look(self, request):
+        """Aim the head for when no headset steers it (helm.head_teleop.HeadTeleop.aim): it goes there while the arms
+        hold or follow. Never during an episode: its camera's view is part of what the episode shows."""
+        head = getattr(self, 'head', None)
+        if head is None or head.session is None:
+            raise ValueError('This session has no head')
+        if head.fault:
+            raise ValueError(f'The head faulted: {head.fault}')
+        capture = getattr(self, 'task_capture', None)
+        health = getattr(capture, 'health', None) or getattr(capture, 'snapshot', None)
+        if health is not None and (health().get('recording') or {}).get('active'):
+            raise ValueError('An episode is recording: stop it before moving the head')
+        return head.aim(request)
+
     def _head_status(self):
         head = getattr(self, 'head', None)
         if head is None:
             return None
-        return head.status() if head.session is not None else {'state': None, 'fault': head.fault}
+        status = head.status() if head.session is not None else {'state': None, 'fault': head.fault}
+        # Whether the Head card's Restart head can act now, and while one is under way.
+        status['restartable'] = status.get('fault') is not None and self._head_restart_refusal() is None
+        status['restarting'] = bool(getattr(self, '_head_restarting', False))
+        return status
 
     def _held(self):
         """Whether the receiver brakes or holds the arm itself (after a trip, or the stop a failed cycle asked
@@ -1936,14 +2660,7 @@ class TeleopCore:
         except Exception as exc:
             self._record(session.last_cycle or {}, failure=str(exc))
             if getattr(exc, 'reason', None) in WAIT_TO_REARM and self._held():
-                dropped = (self.harness.last or {}).get('hardware_dropped') if self.harness else None
-                self.message = f'{self._receiver_name} FAULT · {self.fault} · ' + (
-                    f'{dropped}. The receiver holds the arm on the other drives and cannot re-arm it this session. '
-                    'Support the arm, then press H to disable it (it goes limp).'
-                    if dropped
-                    else f'The receiver holds the arm; waiting to re-arm it ({exc.reason}). If it stays held, support '
-                    'the arm, then press H to disable it (it goes limp).'
-                )
+                self.message = self._rearm_refused('FAULT', exc.reason)
             if not self._held():  # The receiver cut the arm's torque: nothing left to lower.
                 self._lowering = False
                 self.message = (
@@ -1973,59 +2690,99 @@ class TeleopCore:
         )
 
     def _pause(self, started):
-        """After a camera dropped out and the receiver braked the arm for a late cycle, or after it braked the arm
-        for a joint over its speed (HOLD_TRIPS): take the arm back where the receiver holds it, as _lower does, and
-        hold it there (the lifecycle's shutdown disengaged at once, to HOLD) instead of lowering it. The fault
-        clears; Engage (T) follows again. Another trip while it is taken back tries again, PAUSE_ATTEMPTS times in
-        PAUSE_WINDOW_S, then the arm is lowered as after any other fault."""
+        """After the receiver braked the arm for a fault while it held or followed: take the arm back where the
+        receiver holds it, as _lower does, and hold it there (the lifecycle's shutdown disengaged at once, to HOLD)
+        instead of lowering it. After a late cycle (HOST_STALL: a camera that dropped out, or the host stalling) or a
+        joint over its speed (HOLD_TRIPS) the fault clears and Engage (T) follows again; after any other fault the
+        arms hold and Engage needs a new session (_held_fault). Another trip while it is taken back tries again, up
+        to PAUSE_ATTEMPTS re-arms in PAUSE_WINDOW_S; past them the receiver holds the arm itself."""
         session = self.session
-        camera = getattr(self, '_paused_by', None) != 'trip'
+        paused_by = getattr(self, '_paused_by', None)
+        camera = paused_by == 'camera'
         try:
             if session.lifecycle.state == 'FAULT':
                 if not self._pauses_left(started):
-                    self._pausing, self._lowering, self._lowerings = False, True, 0
+                    self._pausing = False
                     self.message = (
                         f'{self._receiver_name} FAULT · {self.fault} · The receiver stopped the arms '
                         f'{PAUSE_ATTEMPTS} times in a minute'
                         + (' after cameras dropped out' if camera else '')
-                        + '; lowering to the reference, then disabling…'
+                        + ' and holds them where they stopped. Return (X) lowers them once their path is clear (move '
+                        'the table first); H disables them (they go limp); stopping the session lowers them first.'
                     )
+                    return
+                if self._set_aside():
+                    self._hold_without_gripper()
                     return
                 if session.recover():
                     self._pauses.append(started)
                     self.message = (
-                        f'{self._receiver_name} PAUSED · {self.fault} · {self._set_aside()}Re-armed '
-                        'where the receiver held it; holding it there…'
+                        f'{self._receiver_name} {"FAULT" if paused_by == "fault" else "PAUSED"} · {self.fault} · '
+                        'Re-armed where the receiver held it; holding it there…'
                     )
+                return
+            if self._set_aside():  # A gripper went quiet as it was re-armed: the receiver brakes the arm again.
+                session.fault('A gripper is set aside: the arm is held where the receiver stops it')
+                self._hold_without_gripper()
                 return
             record = session.cycle(action='disengage', target=None, started_at=started)
             self._record(record)
-            if session.lifecycle.state == 'HOLD':
+            if session.lifecycle.state == 'HOLD' and paused_by == 'fault':
+                self._pausing, self._held_fault, self.fault = False, self.fault, None
+                self.message = (
+                    f'{self._receiver_name} · HOLD · HELD AFTER A FAULT: {self._held_fault}. The arms hold where the '
+                    'receiver stopped them. Return (X) lowers them once their path is clear (move the table first); '
+                    'H disables them (they go limp). Engage needs a new session.'
+                )
+            elif session.lifecycle.state == 'HOLD':
                 self._pausing = False
                 self.message = (
                     f'{self._receiver_name} · HOLD · PAUSED: {self._camera_dropped} dropped off USB and '
                     f'a late cycle stopped the arms ({self.fault}). They hold where the receiver stopped '
                     'them: Engage (T) follows again once the camera is back.'
                     if camera
+                    else f'{self._receiver_name} · HOLD · PAUSED: a late command stopped the arms '
+                    f'({self.fault}). They hold where the receiver stopped them: Engage (T) follows again.'
+                    if paused_by == 'stall'
                     else f'{self._receiver_name} · HOLD · PAUSED: the receiver stopped the arms '
                     f'({self.fault}). They hold where it stopped them: Engage (T) follows again.'
                 )
+                cause = 'camera dropped' if camera else 'late command' if paused_by == 'stall' else 'speed trip'
+                self._hold_reason = {'cause': cause, 'detail': self.message}
                 self.fault = None
         except Exception as exc:
             self._record(session.last_cycle or {}, failure=str(exc))
-            if self._held():  # The next cycle takes it back again, or lowers it once the attempts are spent.
+            if self._held():  # The next cycle tries again; past PAUSE_ATTEMPTS the receiver holds it itself.
                 if getattr(exc, 'reason', None) in WAIT_TO_REARM:
-                    self.message = (
-                        f'{self._receiver_name} PAUSED · {self.fault} · The receiver holds the arm; '
-                        f'waiting to re-arm it ({exc.reason}). If it stays held, support the arm, then '
-                        'press H to disable it (it goes limp).'
-                    )
+                    self.message = self._rearm_refused('PAUSED', exc.reason)
                 return
             self._pausing = False
             self.message = (
                 f'{self._receiver_name} FAULT · {self.fault} · The receiver stopped itself ({exc}). '
                 'Stop the session and start it again.'
             )
+
+    def _hold_without_gripper(self):
+        """A gripper the receiver set aside (it stopped answering): the lifecycle holds no arm without it, only lowers
+        it (teleop.lifecycle), so the receiver holds the arm on its other drives and the operator lowers it."""
+        self._pausing = False
+        self.message = (
+            f'{self._receiver_name} FAULT · {self.fault} · {self._set_aside()}The receiver holds {self._the_arm} on '
+            'the other drives; Helm cannot hold it without the gripper. Move the table out of its path, then press X '
+            'to lower it to the reference without the gripper; H disables it (it goes limp).'
+        )
+
+    def _rearm_refused(self, state, reason):
+        """What the operator reads while the receiver holds the arm and refuses to re-arm it (WAIT_TO_REARM): a drive
+        that dropped out is named, as it cannot come back this session."""
+        dropped = (self.harness.last or {}).get('hardware_dropped') if self.harness else None
+        return f'{self._receiver_name} {state} · {self.fault} · ' + (
+            f'{dropped}. The receiver holds the arm on the other drives and cannot re-arm it this session. '
+            'Support the arm, then press H to disable it (it goes limp).'
+            if dropped
+            else f'The receiver holds the arm; waiting to re-arm it ({reason}). If it stays held, support '
+            'the arm, then press H to disable it (it goes limp).'
+        )
 
     def _set_aside(self):
         """The grippers the receiver set aside (they stopped answering; the arm is lowered without them), as the
@@ -2049,7 +2806,39 @@ class TeleopCore:
             return False
         if not self.fault and self.session.lifecycle.state in ('HOLD', 'ENGAGING', 'TELEOP'):
             self._land = True
+        lowering, lowerings = getattr(self, '_lowering', False), getattr(self, '_lowerings', 0)
+        if self.fault and not lowering and lowerings < LOWERING_ATTEMPTS and self._held():
+            # Stopped while the receiver holds the arm after a fault (or a pause takes it back there): lower it, as a
+            # stop does from a hold, rather than closing the receiver with the arm held up (it would go limp there).
+            self._pausing, self._lowering, self._lowerings = False, True, 0
         return self.landing
+
+    def lowering_stalled(self, now):
+        """While a stop waits to lower a faulted arm: True once the arm has not been lowering (its lifecycle is not
+        in SHUTDOWN) for CLOSING_REARM_WAIT_S, so the loop closes the receiver rather than wait forever. An arm that
+        is on its way down is never cut short."""
+        session = self.session
+        waiting = (
+            bool(self.fault)
+            and getattr(self, '_lowering', False)
+            and session is not None
+            and session.lifecycle.state != 'SHUTDOWN'
+        )
+        if not waiting:
+            self._closing_wait_since = None
+            return False
+        since = getattr(self, '_closing_wait_since', None)
+        if since is None:
+            self._closing_wait_since = now
+            return False
+        if now - since < CLOSING_REARM_WAIT_S:
+            return False
+        self._lowering = False
+        self.message = (
+            f'{self._receiver_name} FAULT · {self.fault} · Stop: {self._the_arm} could not be re-armed for '
+            f'lowering in {CLOSING_REARM_WAIT_S:g} s, so the receiver was closed and its torque cut where it was held.'
+        )
+        return True
 
     @property
     def landing(self):
@@ -2112,7 +2901,14 @@ class TeleopCore:
             except RecordingError as exc:
                 self._recording_error = str(exc)
                 return
-            self._recorded += len(encoded.encode('utf-8'))
+            self._count_recorded(len(encoded.encode('utf-8')))
+
+    def _count_recorded(self, size):
+        """Count bytes written to the session's record; the write that fills it says so, whichever file it went to (the
+        cycle records filled it on 2026-12-20, and no event said the record had stopped)."""
+        before, self._recorded = self._recorded, self._recorded + size
+        if before < RECORDING_BYTES <= self._recorded:
+            self._event('recording_full', bytes=self._recorded)
 
     def finish_cycle(self, started, scheduled, completed, skipped_slots=0):
         """Measure commands, prior trace write, tick/flush and UI construction on one clock.
@@ -2193,6 +2989,8 @@ class TeleopCore:
             'phase': self.phase,
             'message': self.message,
             'fault': self.fault,
+            'held_fault': getattr(self, '_held_fault', None),
+            'hold_reason': getattr(self, '_hold_reason', None),
             'recording_fault': self.recording_fault,
             'trial': deepcopy(self.profile.get('trial')),
             'position_only': self.profile['receiver'].get('direct', {}).get('position_only', False),
@@ -2222,11 +3020,18 @@ class TeleopCore:
                 'blocked': getattr(self.compiler, 'blocked', 0),
                 'holding': self.session.blocked if self.session else None,
             },
-            'task': self.task_capture.snapshot() if getattr(self, 'task_capture', None) is not None else None,
+            'task': self._task_status(),
+            'recording_task': getattr(self, 'recording_task', ''),
+            # Why Record is unavailable all session, else why it stopped (the Task card says so).
+            'task_unavailable': self._no_capture_reason()
+            if getattr(self, 'task_capture', None) is None
+            else getattr(self, '_capture_lost', None),
             'grip_feedback': self._grip_status(),
+            'steady': self.steady.snapshot() if getattr(self, 'steady', None) is not None else None,
             'replay': self._replay_view(),
             'policy': self._policy_view(),
             'headset': self._headset_view(),
+            'agent': self._agent_view(),
             'head': self._head_status(),
             'scheduling': self.scheduling,
             'cycle_ms': None,
@@ -2246,17 +3051,32 @@ class TeleopCore:
         """A replay session's episode and playback position; before its episode is read, just which one."""
         if self._source_kind != 'episode':
             return None
+        cube = getattr(self, '_cube_start', None)  # Simulated with a task scene: 'recorded' or the scene's 'own'.
+        r = getattr(self, '_replay', None) or {}
+        control = dict(
+            loop=r.get('loop', 'off'),
+            playlist=list(r.get('playlist') or []),
+            loops=r.get('loops', 0),
+            loading=r.get('loading'),
+            error=r.get('error'),
+            starting=bool(r.get('autoplay')),
+            realigning=bool(r.get('engage')),
+            blocked=self._replay_blocked() or None,
+        )
         if getattr(self, 'source', None) is not None:
-            return self.source.snapshot()
+            return dict(self.source.snapshot(), cube=cube, **control)
         spec = self.source_spec
         return dict(
+            cube=cube,
             episode=spec['episode'],
             speed=spec['speed'],
             time_s=None,
             duration_s=None,
             frame=None,
             frames=None,
+            paused=False,
             finished=False,
+            **control,
         )
 
     def _policy_view(self):
@@ -2317,6 +3137,62 @@ class TeleopCore:
             self.vr_worker.seed(*seed)
         return target
 
+    def _measured(self):
+        """The receiver's last measured motor positions ({motor: rad})."""
+        last = self.harness.last or {}
+        names = (last.get('status') or {}).get('joint_names') or [j['name'] for j in self.derived['config']['joints']]
+        return {name: row['position'] for name, row in zip(names, last.get('feedback') or [])}
+
+    def _agent_exchange(self, state, now):
+        """This cycle's target from the agent's moves, and its look handed to the head."""
+        source = self.source
+        target = source.target(state, now, self._measured())
+        look = source.look_due(now)
+        if look is not None:
+            self.head_pose(*look)
+        return target
+
+    def _agent_view(self):
+        """An agent session's moves, targets and readings (helm.agent reads them)."""
+        if self._source_kind != 'agent':
+            return None
+        if getattr(self, 'source', None) is None:
+            return dict(loading=True)
+        return self.source.snapshot(self.clock(), self._measured())
+
+    def agent_command(self, request):
+        """An agent's request from Helm (helm.agent): 'setup' answers what Helm checks moves with; the rest go to the
+        agent's source (teleop.agent_source.AgentSource.command)."""
+        if self._source_kind != 'agent':
+            raise ValueError('This session is not an agent session: start one with the Agent input')
+        if self.phase != 'running' or getattr(self, 'source', None) is None or self.session is None:
+            raise ValueError('The agent session is still starting')
+        if self.fault:
+            raise ValueError(f'The session faulted: {self.fault}')
+        if isinstance(request, dict) and request.get('op') == 'setup':
+            return self._agent_setup()
+        return self.source.command(request, self.session.lifecycle.state, self.clock())
+
+    def _agent_setup(self):
+        """What Helm checks an agent's moves with: the model, the receiver's motors and their map to the model's
+        joints, the usable ranges and the agent's speeds, and the pose of the model joints outside this receiver."""
+        from robot_platform.teleop.agent_source import joint_speeds
+
+        names = list(self.source.names)
+        keys = ('motor', 'cad_joint', 'scale', 'offset', 'usable', 'opens', 'receiver_cap')
+        return {
+            'model': str(self._model_path),
+            'names': names,
+            'report': [{key: row.get(key) for key in keys} for row in self.derived['report']],
+            'joint_map': plain_copy(self.derived['joint_map']),
+            'cad_limits': {joint: list(bounds) for joint, bounds in self.derived['cad_limits'].items()},
+            'fixed': dict(getattr(self, '_fixed_pose', None) or {}),
+            'reference': {joint['name']: joint['zero_position'] for joint in self.derived['lifecycle']},
+            'speeds': joint_speeds(self.derived['report'], names),
+            'period_s': self.period_s,
+            'collision_mode': self.collision_mode,
+        }
+
     def _headset_view(self):
         """A headset session's arms: each one's grip, tracking, clamp and conditioning, from the worker."""
         if self._source_kind != 'headset':
@@ -2324,6 +3200,13 @@ class TeleopCore:
         if getattr(self, 'source', None) is None:
             return dict(loading=True)
         return self.source.snapshot(self.clock())
+
+    def _felt(self, names, positions):
+        """The simulated arms' positions as a recording has them: a driven gripper's is the scene's, stalled on what it
+        holds. The receiver reads its own joint instead, closed as far as it was told."""
+        capture = getattr(self, 'task_capture', None)
+        grippers = ((capture.snapshot().get('task') or {}).get('grippers') if capture is not None else None) or {}
+        return [float(grippers[n]['q']) if n in grippers else q for n, q in zip(names, positions)]
 
     def _policy_exchange(self, state, now):
         """Collect the worker's answers, then hand it this cycle's observation if the source wants a chunk."""
@@ -2333,7 +3216,7 @@ class TeleopCore:
                 source.failed(reply['request'], reply['error'])
             else:
                 source.receive(reply['request'], reply['chunk'], now, inference_ms=reply.get('inference_ms'))
-        purpose = source.wants(state)
+        purpose = source.wants(state, now)
         if purpose is None:
             return
         last = self.harness.last or {}
@@ -2349,6 +3232,8 @@ class TeleopCore:
             'effort': [feedback[n].get('effort') for n in source.names],
             'qcmd': [commands[n]['position'] for n in source.names],
         }
+        if self.simulation is not None:
+            observation['q'] = self._felt(source.names, observation['q'])
         self._policy_requests += 1
         self.policy_worker.ask(self._policy_requests, now, observation)
         source.asked(self._policy_requests, now, purpose)
@@ -2442,7 +3327,7 @@ def run_loop(commands, views, core, *, silence_s=None):
     outbox = {'view': None, 'pose': None, 'replies': [], 'closing': False}
     cached_view = None
     published_status = None
-    view_cost_s = 0.003
+    view_costs = deque()  # (when, cost) of the full views timed in the last VIEW_COST_MEMORY_S.
     next_view_at = None
     sent_at = None  # When the last view of either kind was queued.
     pose_at = None  # When the 3D views' pose last went, with a full view or alone.
@@ -2518,15 +3403,20 @@ def run_loop(commands, views, core, *, silence_s=None):
         published_status = status_key(status)
         queue_view(view, None)
 
+    def view_cost(now):
+        while view_costs and view_costs[0][0] < now - VIEW_COST_MEMORY_S:
+            view_costs.popleft()
+        return max((cost for _, cost in view_costs), default=VIEW_COST_S)
+
     def publish_in_budget(deadline, changed):
-        nonlocal next_view_at, view_cost_s
+        nonlocal next_view_at
         now = clock()
-        if (changed or now >= next_view_at) and deadline - now >= view_cost_s + 0.0005:
+        if (changed or now >= next_view_at) and deadline - now >= view_cost(now) + 0.0005:
             publish()
             completed = clock()
-            # An unforeseen spike remains in full-loop deadline accounting and
-            # raises future admission cost. No command/recorder work is skipped.
-            view_cost_s = max(view_cost_s, completed - now)
+            # An unforeseen spike remains in full-loop deadline accounting and raises the admission cost for
+            # VIEW_COST_MEMORY_S, never for good. No command/recorder work is skipped.
+            view_costs.append((completed, max(VIEW_COST_S, completed - now)))
             next_view_at = completed + 0.1
 
     def reply(request, error, result=None):
@@ -2620,10 +3510,56 @@ def run_loop(commands, views, core, *, silence_s=None):
                         reply(request, None, core.task_action(action))
                     except Exception as exc:
                         reply(request, str(exc) or type(exc).__name__)
+                elif message[0] == 'policy_task':
+                    view_changed = True
+                    _, request, new_task = message
+                    try:
+                        if closing:
+                            raise ValueError('The session is shutting down')
+                        reply(request, None, core.set_policy_task(new_task))
+                    except Exception as exc:
+                        reply(request, str(exc) or type(exc).__name__)
                 elif message[0] == 'head_pose':
                     core.head_pose(message[1], message[2])  # Latest only; no reply, no view change.
                 elif message[0] == 'hands':
                     core.headset_hands(message[1])  # Latest only; no reply, no view change.
+                elif message[0] == 'agent':
+                    view_changed = True
+                    _, request, payload = message
+                    try:
+                        if closing:
+                            raise ValueError('The session is shutting down')
+                        reply(request, None, core.agent_command(payload))
+                    except Exception as exc:
+                        reply(request, str(exc) or type(exc).__name__)
+                elif message[0] == 'head_look':
+                    view_changed = True
+                    _, request, payload = message
+                    try:
+                        reply(request, None, core.head_look(payload))
+                    except Exception as exc:
+                        reply(request, str(exc) or type(exc).__name__)
+                elif message[0] == 'recording_task':
+                    view_changed = True
+                    _, request, payload = message
+                    try:
+                        reply(request, None, core.set_recording_task(payload))
+                    except Exception as exc:
+                        reply(request, str(exc) or type(exc).__name__)
+                elif message[0] == 'steady':
+                    view_changed = True
+                    _, request, payload = message
+                    try:
+                        reply(request, None, core.set_steady(payload))
+                    except Exception as exc:
+                        reply(request, str(exc) or type(exc).__name__)
+                elif message[0] == 'replay':
+                    view_changed = True
+                    _, request, payload = message
+                    try:
+                        reply(request, None, core.replay_control(payload))
+                    except Exception as exc:
+                        reply(request, str(exc) or type(exc).__name__)
                 elif message[0] == 'grip_feedback':
                     view_changed = True
                     _, request, payload = message
@@ -2636,6 +3572,15 @@ def run_loop(commands, views, core, *, silence_s=None):
                     _, request, *arguments = message
                     try:
                         reply(request, None, (core.route if message[0] == 'route' else core.set_zero)(*arguments))
+                    except Exception as exc:
+                        reply(request, str(exc) or type(exc).__name__)
+                elif message[0] == 'head_restart':
+                    view_changed = True
+                    _, request = message
+                    try:
+                        if closing:
+                            raise ValueError('The session is shutting down')
+                        reply(request, None, core.restart_head())
                     except Exception as exc:
                         reply(request, str(exc) or type(exc).__name__)
                 elif message[0] == 'manual_tuning':
@@ -2707,7 +3652,8 @@ def run_loop(commands, views, core, *, silence_s=None):
             if direct:
                 next_start, skipped = next_scheduled_slot(scheduled, completed, core.period_s)
                 core.finish_cycle(started, scheduled, completed, skipped)
-            if closing and not core.landing:
+            stalled = getattr(core, 'lowering_stalled', None)  # Cores without a faulted arm to lower have none.
+            if closing and (not core.landing or (stalled is not None and stalled(completed))):
                 return
             scheduled = next_start if direct else started + core.period_s
             remaining = scheduled - clock()
@@ -2734,7 +3680,7 @@ def _process_main(commands, views, bundle):
     run_loop(commands, views, core)
 
 
-def policy_context(derived, period_s):
+def policy_context(derived, period_s, *, task=None):
     """What a policy's reset(context) learns of the receiver (evaluation.runner's TrialContext, minus the scene):
     its motor-to-model map, and each joint's usable range and reference pose, in its joint order."""
     report = {row['motor']: row for row in derived['report']}
@@ -2745,6 +3691,7 @@ def policy_context(derived, period_s):
         'lower': [report[n]['usable'][0] for n in names],
         'upper': [report[n]['usable'][1] for n in names],
         'home': [report[n]['home'] for n in names],
+        **({'task': task} if task else {}),
     }
 
 
@@ -2776,9 +3723,10 @@ class TeleopSession:
         self.helm, self.leaders = helm, leaders  # leaders: the Leaders workspace holding saved ranges.
         # Helm on Minerva (helm.bridge.BridgeHub): the operator PC's GELLO bridge serves each session's leader link.
         self.bridge = bridge
-        # Helm's --episodes: a local copy of the recordings, where a replay on this PC reads its episode. A loop on
-        # the robot reads the robot's own.
-        self.episodes_root = Path(episodes).resolve() if episodes is not None else None
+        # Helm's --episodes (and with --sim the simulation's own recordings): local folders of recordings, where a
+        # replay on this PC reads its episode (helm.episode_worker.sessions). A loop on the robot reads the robot's.
+        episodes = [episodes] if isinstance(episodes, (str, Path)) else list(episodes or [])
+        self.episodes_roots = [Path(root).resolve() for root in episodes] or None
         self.profile_path = Path(profile_path).resolve()
         self.profile = load_profile(self.profile_path)
         self.routes_path = routes_path(runs, helm.asset_id)
@@ -2793,6 +3741,16 @@ class TeleopSession:
         self.grip_defaults = GripFeedback(self.profile.get('grip_feedback')).settings()
         self.grip_saved = self._load_grip_settings()
         self.grip_settings = dict(self.grip_defaults, **self.grip_saved)
+        # Steady arms' level (teleop.steady), kept for every later session.
+        self.steady_path = Path(runs) / (helm.asset_id + '-teleop') / 'steady-arms.json'
+        self.steady_level = self._load_steady()
+        # The task each episode records (data.task_text), in the operator's own words, and the ones named before:
+        # kept for every later session.
+        self.recording_task_path = Path(runs) / (helm.asset_id + '-teleop') / 'recording-task.json'
+        self.recording_task, self.recording_tasks = self._load_recording_task()
+        # Where the operator last aimed the head (head_look), for every later session; a simulation's own starts at
+        # its table each time.
+        self.head_aim_path = Path(runs) / (helm.asset_id + '-teleop') / 'head-aim.json'
         self.core_factory = core_factory  # Tests: run a core in a thread instead of a process.
         self.leader_factory = leader_factory  # Previews/tests: 'module:function' instead of USB leaders.
         if target not in self.TARGETS:
@@ -2804,8 +3762,7 @@ class TeleopSession:
             raise ValueError('The simulated Minerva runs on this PC')
         self.sim_directory = Path(runs) / (helm.asset_id + '-sim')
         self.capture_profile = Path(capture_profile).resolve() if capture_profile is not None else None
-        self.task_configured = False
-        self.task_capture_config = None
+        self.task_configured = False  # The simulator's task scene is chosen (Set up task, simulation only).
         self.target, self.edge_factory = target, edge_factory  # edge_factory: tests build the EdgeWorker.
         # Or live on one arm, or both ({'mode': 'live', 'arm': 'left' | 'right' | 'both'}); virtual may enforce the
         # two-arm bound ({'mode': 'virtual', 'collision': 'motion'}).
@@ -2868,6 +3825,37 @@ class TeleopSession:
         worker = self._worker
         return worker is not None and worker.is_alive()
 
+    def recording_unavailable(self):
+        """Why a session started now would record nothing, or None; the capture profile itself is read and checked
+        when the session starts (_session_capture)."""
+        if self.simulation is not None:
+            if self.simulation.get('task_scene'):
+                return None
+            return 'Recording in the simulator needs its task scene: Set up task before the session'
+        if self.receiver != {'mode': 'live', 'arm': 'both'}:
+            return 'Recording needs both arms live: choose Live and Both, then start a session'
+        if self.capture_profile is None:
+            return 'Helm was started without a capture profile (--capture-profile), so it cannot record'
+        return None
+
+    def _session_capture(self):
+        """The capture a session records with ({'task_capture': config}), else why it has none
+        ({'task_capture_unavailable': reason}). Every session on Live both arms prepares it from the capture profile
+        Helm started with, so Record works in any of them: there is no setup step before the session (2026-11-08: a
+        session started without it could never record). The simulator's capture comes with its task scene, chosen
+        before the session (Set up task)."""
+        reason = self.recording_unavailable()
+        if reason is not None:
+            return {'task_capture_unavailable': reason}
+        if self.simulation is not None:
+            return {}  # The simulated scene's own capture (the harness's task view).
+        from .task_capture import validate_config
+
+        try:
+            return {'task_capture': validate_config(json.loads(self.capture_profile.read_text(encoding='utf-8')))}
+        except (OSError, ValueError) as exc:
+            return {'task_capture_unavailable': f'The capture profile cannot be used: {exc}'}
+
     def _bundle(self):
         helm = self.helm
         return {
@@ -2883,17 +3871,51 @@ class TeleopSession:
             'receiver': dict(self.receiver),
             'leader_ranges': deepcopy(self.leaders.saved) if self.leaders is not None else None,
             'servo': self._servo(),
-            **({'task_capture': deepcopy(self.task_capture_config)} if self.task_capture_config is not None else {}),
+            **self._session_capture(),
             **(
-                {'simulation': dict(self.simulation, directory=str(self.sim_directory))}
+                {
+                    'simulation': dict(
+                        self.simulation, directory=str(self.sim_directory), capture=self._simulated_capture()
+                    )
+                }
                 if self.simulation is not None and self.receiver['mode'] == 'virtual'
                 else {}
             ),
             **({'manual_tuning': self.manual.bundle()} if self.manual else {}),
             **({'operator_settings': self.settings.bundle()} if self.settings and self.settings.enabled else {}),
             'grip_feedback': dict(self.grip_settings),
+            'steady': self.steady_level,
+            'recording_task': self.recording_task,
             'head': self._head_bundle(),
         }
+
+    def _simulated_capture(self):
+        """What the simulation records: the capture profile's camera roles and rate (--capture-profile, else the
+        robot's own: three cameras at 15 Hz), as the robot's capture and the generator record."""
+        from robot_platform.ops.release import ROOT
+        from .task_capture import validate_config
+
+        profile = Path(self.capture_profile or ROOT / 'config/devices/minerva-task-capture.json')
+        config = validate_config(json.loads(profile.read_text(encoding='utf-8')))
+        return {'camera_roles': list(config['camera_roles']), 'hz': config['hz']}
+
+    def _policy_cameras(self, local):
+        """The cameras a policy session reads (teleop.policy_worker.CaptureCameras), or None: on the robot the camera
+        nodes of the capture profile (--capture-profile); in simulation the simulated cameras, read the robot's way: the
+        capture profile's rate, bounds, roles and size (the robot's own profile without --capture-profile) on the
+        simulation's endpoints. They draw once the task is set up, which opens the scene."""
+        from .task_capture import validate_config
+
+        if not local and self.capture_profile is not None:
+            return validate_config(json.loads(self.capture_profile.read_text(encoding='utf-8')))
+        live = (self.simulation or {}).get('live')
+        if not live:
+            return None
+        from robot_platform.ops.release import ROOT
+        from robot_platform.simulation.live_cameras import capture_profile
+
+        profile = Path(self.capture_profile or ROOT / 'config/devices/minerva-task-capture.json')
+        return validate_config(capture_profile(json.loads(profile.read_text(encoding='utf-8')), live))
 
     def _head_bundle(self):
         """The head's files for this session (helm.head_teleop), or None: a virtual session always has a head (its
@@ -2930,8 +3952,95 @@ class TeleopSession:
                 'servo': load_servo(paths['servo']),
                 'camera': head.load_document(paths['camera']),
                 'twin': twin,
+                'aim': self._load_head_aim(),
             }
         except (OSError, ValueError, KeyError):
+            return None
+
+    def head_reference(self):
+        """The head's saved reference (Limits → Head), or in simulation its nominal one; None where there is neither.
+        Replay poses the 3D model's neck from a recording's raw head readings with it (helm.server model_mapping),
+        whichever receiver is chosen."""
+        from robot_platform.control.servo_calibration import servo_path
+        from robot_platform.neck import head
+        from robot_platform.ops.release import ROOT
+
+        try:
+            directory = servo_path(
+                self.helm.profile_path, self.helm.asset_id, getattr(self.helm, 'operator_files', None)
+            ).parent
+            reference = head.load_document(head.files(directory, self.helm.asset_id)['reference'])
+            if reference is None and self.simulation is not None:
+                reference = head.virtual_reference(head.load_profile(ROOT / head.PROFILE))
+            return reference
+        except (OSError, ValueError, KeyError):
+            return None
+
+    def _load_steady(self):
+        from robot_platform.teleop.steady import level
+
+        try:
+            return level(json.loads(self.steady_path.read_text(encoding='utf-8'))['level'])
+        except (OSError, ValueError, TypeError, KeyError):
+            return 'off'  # Never set, or unreadable: the next change rewrites it.
+
+    def steady(self, payload):
+        """Steady arms ({'level'}: teleop.steady.LEVELS): saved for every later session, and taken by the running one
+        once its arms follow nothing."""
+        from robot_platform.teleop.steady import level
+
+        if not isinstance(payload, dict) or set(payload) != {'level'}:
+            raise ValueError('Steady arms takes a level')
+        wanted = level(payload['level'])
+        if self._view.get('phase') == 'running' and self._view.get('steady') is not None:
+            self._request('steady', wanted)
+        self.steady_level = wanted
+        self.steady_path.parent.mkdir(parents=True, exist_ok=True)
+        self.steady_path.write_text(json.dumps({'level': wanted}) + '\n', encoding='utf-8')
+        return wanted
+
+    def _load_recording_task(self):
+        """(task, the operator's earlier tasks, newest first) as saved; ('', []) when never named or unreadable: the
+        next change rewrites it."""
+        try:
+            saved = json.loads(self.recording_task_path.read_text(encoding='utf-8'))
+            task = clean_task(saved['task'])
+            earlier = [clean_task(old) for old in saved.get('recent', [])]
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            return '', []
+        return task, remember_task(earlier, task)
+
+    def recording_task_change(self, payload):
+        """The task each episode records ({'task'}: the operator's words, data.task_text; '' for none): saved for
+        every later session, and taken by the running one from its next episode. An episode recording now keeps the
+        task it started with."""
+        if not isinstance(payload, dict) or set(payload) != {'task'}:
+            raise ValueError('The recording task takes a task')
+        task = clean_task(payload['task'])
+        if self.active:
+            if self._view.get('phase') != 'running':
+                raise ValueError('The session is starting or ending: change the task once it runs or has ended')
+            if 'recording_task' in self._view:  # A session that records takes it now; a head-only one never records.
+                self._request('recording_task', task)
+        self.recording_task, self.recording_tasks = task, remember_task(self.recording_tasks, task)
+        self.recording_task_path.parent.mkdir(parents=True, exist_ok=True)
+        self.recording_task_path.write_text(
+            json.dumps({'task': task, 'recent': self.recording_tasks}, indent=1) + '\n', encoding='utf-8'
+        )
+        return task
+
+    def _load_head_aim(self):
+        """The operator's last aim of the head ({neck joint: CAD rad}), or None: its zero. An unreadable file is None
+        too; the next aim rewrites it."""
+        from robot_platform.neck import clearance
+
+        if self.simulation is not None:
+            return None
+        try:
+            saved = json.loads(self.head_aim_path.read_text(encoding='utf-8'))
+            aim = {joint: float(saved[axis]) for axis, joint in (('pan', clearance.PAN), ('tilt', clearance.TILT))}
+            return aim if all(math.isfinite(value) for value in aim.values()) else None
+        except (OSError, ValueError, TypeError, KeyError):
             return None
 
     def _load_grip_settings(self):
@@ -2983,28 +4092,32 @@ class TeleopSession:
 
     def task_action(self, action):
         if action == 'setup':
+            # The simulator's task scene (cube, table, bucket), chosen before its session. On the robot every Live both
+            # arms session records (_session_capture): there is nothing to set up.
             with self._lock:
-                if self.active:
-                    raise ValueError('Stop the session before task setup')
-                if self.simulation is not None:
-                    self.simulation['task_scene'] = True
-                else:
-                    if self.receiver != {'mode': 'live', 'arm': 'both'}:
-                        raise ValueError('Select Live both arms before task setup')
-                    if self.capture_profile is None:
-                        raise ValueError(
-                            'Live capture needs --capture-profile with verified camera identities and clocks'
-                        )
-                    from .task_capture import validate_config
-
-                    self.task_capture_config = validate_config(
-                        json.loads(self.capture_profile.read_text(encoding='utf-8'))
+                if self.simulation is None:
+                    raise ValueError(
+                        'Nothing to set up on the robot: every session on Live both arms can record. Start one and '
+                        'press Record while the arms hold or follow'
                     )
+                if self.active:
+                    raise ValueError('Stop the session before choosing the task scene')
+                self.simulation['task_scene'] = True
                 self.task_configured = True
             return
         if action not in ('reset', 'start_record', 'stop_record'):
             raise ValueError('Unknown task action')
         return self._request('task', action)
+
+    def set_policy_task(self, task):
+        from robot_platform.teleop.policy_source import normalize_task
+
+        cleaned = normalize_task(task)
+        if not cleaned:
+            raise ValueError('Enter a non-empty policy task instruction')
+        if self._view.get('phase') != 'running':
+            raise ValueError('Start a policy session first')
+        return self._request('policy_task', cleaned)
 
     def set_target(self, target):
         if target not in self.TARGETS:
@@ -3084,17 +4197,23 @@ class TeleopSession:
             bundle['receiver'] = dict(self.receiver, motor_models=motor_models(self.helm.device, ROOT))
         return bundle
 
-    def start(self, *, confirm=False, replay=None, policy=None, headset=False):
+    def start(self, *, confirm=False, replay=None, policy=None, headset=False, agent=False):
         """Start a session. `replay` ({'episode': '<session>/<name>', 'speed': 0.25 | 0.5 | 1}): a recorded episode
         drives the arms in place of the leaders (live replay, teleop.episode_source); it is never recorded.
         `policy` ({'policy': spec}): a policy drives them (policy mode, teleop.policy_source); on the arms only a
         trained checkpoint or hold_still. `headset`: the operator's controllers drive them by grab and drag (Helm's
-        Headset input, teleop.headset_source); not recorded yet."""
+        Headset input, teleop.headset_source); not recorded yet. `agent`: an AI agent drives them through Helm's MCP
+        endpoint (helm.agent, teleop.agent_source) once the operator has enabled the motors; recorded, its frames
+        labelled agent."""
         source = None
-        if sum((replay is not None, policy is not None, headset is True)) > 1:
-            raise ValueError('A session replays an episode, runs a policy or follows the headset: one of them')
+        if sum((replay is not None, policy is not None, headset is True, agent is True)) > 1:
+            raise ValueError(
+                'A session replays an episode, runs a policy, or follows the headset or an agent: one of them'
+            )
         if headset is True:
             source = {'kind': 'headset'}
+        if agent is True:
+            source = {'kind': 'agent'}
         if replay is not None:
             from robot_platform.teleop.episode_source import validate_request
 
@@ -3112,16 +4231,11 @@ class TeleopSession:
             if self.active:
                 raise ValueError('Teleop is already running')
             if head and source is not None:
-                raise ValueError('A replay, a policy or the headset drives the arms: choose Left, Right or Both for it')
+                raise ValueError(
+                    'A replay, a policy, the headset or an agent drives the arms: choose Left, Right or Both for it'
+                )
             if self.simulation is not None and (self.target != 'pc' or self.receiver['mode'] != 'virtual'):
                 raise ValueError('Simulation mode needs the virtual receiver on this PC')
-            if (
-                source is None
-                and not head
-                and self.task_capture_config is not None
-                and self.receiver != {'mode': 'live', 'arm': 'both'}
-            ):
-                raise ValueError('Configured task capture requires Live both arms')
             if self._tuning_lock.locked():
                 raise ValueError('Wait for the tuning operation before starting')
             if self.receiver['mode'] == 'live' and getattr(self.helm, 'connection', 'tether') not in WIRED:
@@ -3159,7 +4273,7 @@ class TeleopSession:
                 source is not None
                 and source['kind'] == 'episode'
                 and self.target == 'pc'
-                and self.episodes_root is None
+                and self.episodes_roots is None
             ):
                 raise ValueError(
                     'A replay on this PC reads its episode from a local copy (start Helm with '
@@ -3177,22 +4291,31 @@ class TeleopSession:
                         'Limits → Head first'
                     )
                 bundle.pop('task_capture', None)  # Nothing is recorded: the arms are not in the session.
+                bundle['task_capture_unavailable'] = 'A session of the head alone records nothing'
             if source is not None and source['kind'] == 'episode':
                 # The episode on this PC from Helm's --episodes; on the robot from its own recordings.
-                bundle['source'] = dict(source, root=str(self.episodes_root) if local and self.episodes_root else None)
+                bundle['source'] = dict(
+                    source, root=[str(root) for root in self.episodes_roots] if local and self.episodes_roots else None
+                )
                 bundle.pop('task_capture', None)  # A replay is never recorded: no capture process.
+                bundle['task_capture_unavailable'] = (
+                    'A replay is not recorded: a replayed episode is not a demonstration'
+                )
             elif source is not None:
                 bundle['source'] = dict(source)
                 if source['kind'] == 'headset' or self.receiver != {'mode': 'live', 'arm': 'both'}:
-                    # A rollout is recorded on both live arms only, its frames labelled policy or correction; the
-                    # cameras feed the policy beside the capture. A headset session is not recorded yet.
-                    bundle.pop('task_capture', None)
-                if source['kind'] == 'policy' and not local and self.capture_profile is not None:
-                    from .task_capture import validate_config
-
-                    bundle['policy_cameras'] = validate_config(
-                        json.loads(self.capture_profile.read_text(encoding='utf-8'))
-                    )
+                    # On the robot a rollout is recorded on both live arms only, its frames labelled policy or
+                    # correction; the cameras feed the policy beside the capture. In simulation the scene records it,
+                    # labelled the same way. A headset session is not recorded yet.
+                    if bundle.pop('task_capture', None) is not None:
+                        bundle['task_capture_unavailable'] = (
+                            'A headset session is not recorded yet'
+                            if source['kind'] == 'headset'
+                            else 'Recording needs both arms live: choose Live and Both, then start a session'
+                        )
+                cameras = self._policy_cameras(local) if source['kind'] == 'policy' else None
+                if cameras is not None:
+                    bundle['policy_cameras'] = cameras
             if local:
                 context = multiprocessing.get_context('spawn')
                 # One-way pipes: commands to the loop, state back from it.
@@ -3239,9 +4362,12 @@ class TeleopSession:
                     evidence=self.link_evidence,
                     **(
                         {
-                            'name': {'episode': 'The replay', 'policy': 'The policy', 'headset': 'The headset'}[
-                                source['kind']
-                            ]
+                            'name': {
+                                'episode': 'The replay',
+                                'policy': 'The policy',
+                                'headset': 'The headset',
+                                'agent': 'The agent',
+                            }[source['kind']]
                         }
                         if source
                         else {}
@@ -3302,7 +4428,12 @@ class TeleopSession:
                 )
             )
             policy_view = (
-                dict(spec=source['policy'], policy=None, loading=True)
+                dict(
+                    spec=source['policy'],
+                    policy=None,
+                    loading=True,
+                    **({'task': source['task']} if 'task' in source else {}),
+                )
                 if source is not None and source['kind'] == 'policy'
                 else None
             )
@@ -3315,6 +4446,7 @@ class TeleopSession:
                 replay=pending,
                 policy=policy_view,
                 headset=dict(loading=True) if source == {'kind': 'headset'} else None,
+                agent=dict(loading=True) if source == {'kind': 'agent'} else None,
             )
             self._guide = None
             self._conn, self._views, self._worker = command_writer, view_reader, worker
@@ -3463,12 +4595,44 @@ class TeleopSession:
             # The loop on the robot keeps no files; Helm saves the operator's edits here.
             save_route_edits(self.routes_path, self.profile, self.helm.asset_id, edits)
 
+    def replay(self, payload, timeout=5.0):
+        """A change to the running replay from Replay's controls (teleop.episode_source.validate_control): play,
+        pause, seek, speed, another episode or the loop. Its loop does it (TeleopCore.replay_control)."""
+        from robot_platform.teleop.episode_source import validate_control
+
+        change = validate_control(payload)
+        if self._view.get('phase') not in ('running', 'starting') or self._view.get('replay') is None:
+            raise ValueError('No replay is running: Play on Minerva starts one')
+        return self._request('replay', change, timeout=timeout)
+
+    def agent(self, payload, timeout=5.0):
+        """An agent's request to the running agent session (helm.agent; TeleopCore.agent_command)."""
+        if self._view.get('phase') != 'running':
+            raise ValueError('No session is running: the operator starts an agent session in Helm (input Agent)')
+        return self._request('agent', payload, timeout=timeout)
+
+    def head_look(self, payload, timeout=5.0):
+        """Aim the running session's head for when no headset steers it ({'pan', 'tilt'}, CAD rad, or {'table': True};
+        helm.head_teleop.HeadTeleop.aim), and keep the aim for every later session."""
+        if self._view.get('phase') != 'running':
+            raise ValueError('Start a teleop session first')
+        self._wait_for_still()
+        aim = self._request('head_look', payload, timeout=timeout)
+        if self.simulation is None:
+            self.head_aim_path.parent.mkdir(parents=True, exist_ok=True)
+            self.head_aim_path.write_text(json.dumps(aim) + '\n', encoding='utf-8')
+        return aim
+
     def set_zero(self, timeout=5.0):
         """The leaders' pose now becomes the zero; saved through the Leaders workspace."""
         zero = self._request('zero', timeout=timeout)
         if self.leaders is not None:
             self.leaders.store_reference(zero)
         return zero
+
+    def restart_head(self, timeout=5.0):
+        """Re-arm a faulted head where its receiver holds it, while the arms hold (TeleopCore.restart_head)."""
+        return self._request('head_restart', timeout=timeout)
 
     def stop(self, timeout=45.0):
         # The loop lowers an enabled arm before it closes the receiver: seconds at the shutdown speed.
@@ -3536,11 +4700,15 @@ class TeleopSession:
                 receiver_choices=choices if self.simulation is None else ['virtual'],
                 simulation=self.simulation is not None,
                 task_configured=self.task_configured,
+                recording_unavailable=self.recording_unavailable(),
                 observation_age_ms=age,
                 status_age_ms=status_age,
                 control_law=law,
                 control_law_next=upcoming,
                 grip_settings=dict(self.grip_settings),
+                steady_level=self.steady_level,
+                recording_task_saved=self.recording_task,
+                recording_tasks=list(self.recording_tasks),
                 tuning=self.manual.snapshot(can_apply=allowed, reason=reason) if self.manual else {'enabled': False},
             )
 

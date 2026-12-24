@@ -259,11 +259,13 @@ def serve(start, commands, views, *, root=ROOT, core_factory=None, scheduling=No
 
 def main():
     import signal
-    from robot_platform.control.scheduling import prefer_responsive
+    from robot_platform.control.scheduling import LOOP_PRIORITY, lock_memory, prefer_realtime, prefer_responsive
 
     # First, before the session starts its threads: they, the receiver and any other child inherit the host's
-    # control CPUs (control.scheduling). Live task capture moves itself back off them.
-    scheduling = prefer_responsive()
+    # control CPUs (control.scheduling). Live task capture moves itself back off them. This thread runs the loop:
+    # real-time where the robot user may (control.scheduling.prefer_realtime), its later threads not. Its pages stay
+    # in RAM where that user may lock them (lock_memory): one read back from the disk would hold up a cycle.
+    scheduling = list(prefer_responsive()) + prefer_realtime(LOOP_PRIORITY) + lock_memory()
     # A dropped channel must still let the loop close the receiver cleanly.
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
     stdin, stdout = sys.stdin.buffer, sys.stdout.buffer

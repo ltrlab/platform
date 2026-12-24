@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from robot_platform.helm.pedals import Pedals, OFFER_S
+from robot_platform.helm.pedals import OFFER_S, READY_HOLD_S, RENEW_S, Pedals, Steady
 from robot_platform.helm.teleop import TeleopCore, run_loop
 from tests.unit.test_helm_teleop import FakeCore, FakeLink, FakeTeleop, ROOT
 
@@ -102,6 +102,66 @@ def test_duplicate_lost_reply_expired_offer_and_state_change_do_not_advance():
     # Reloaded browser can restart its counter on a fresh offered revision.
     new = edge(p, c, identity=1, now=2.0)
     assert p.prepare(new, c, 2.0)['action'] == 'engage'
+
+
+def test_a_press_sent_as_its_offer_is_renewed_still_counts_for_the_offers_own_life():
+    """The page's offer is up to a status old when the press leaves it: an offer replaced only as it expired refused
+    every press sent just before that as stale (2026-12-17)."""
+    p, c = Pedals(), context()
+    first = edge(p, c, now=1.0)
+    renewed = edge(p, c, identity=2, now=1.0 + RENEW_S)
+    assert renewed['revision'] != first['revision']
+    assert p.prepare(first, c, 1.0 + OFFER_S - 0.01)['action'] == 'idle'  # Its own 750 ms, no more.
+    with pytest.raises(ValueError, match='stale'):  # One press acts once: the newer offer went with it.
+        p.prepare(renewed, c, 1.0 + OFFER_S - 0.01)
+    late = Pedals()
+    first = edge(late, c, now=1.0)
+    edge(late, c, identity=2, now=1.0 + RENEW_S)
+    with pytest.raises(ValueError, match='stale'):
+        late.prepare(first, c, 1.0 + OFFER_S)
+    changed = Pedals()
+    first = edge(changed, c, now=1.0)
+    edge(changed, c, identity=2, now=1.0 + RENEW_S)
+    with pytest.raises(ValueError, match='stale'):  # What the pedal does changed: neither offer stands.
+        changed.prepare(first, context('HOLD'), 1.0 + RENEW_S)
+
+
+def test_record_is_offered_steadily_while_the_captures_readiness_flickers():
+    """On the robot `capture_ready` changed 17 times a second, and each change withdrew pedal A's offer."""
+    p, steady, c = Pedals(), Steady(), context('TELEOP')
+    offers = set()
+    for tick in range(300):  # Three seconds at 100 Hz, ready 40 ms of each 100.
+        now = 1.0 + tick / 100
+        task = {'available': True, 'capture_ready': tick % 10 < 4, 'recording': {'active': False, 'state': 'idle'}}
+        c['task'] = dict(task, record_ready=steady.see(task, now))
+        a = p.view(c, now)['actions']['a']
+        assert a['enabled'] and a['action'] == 'start_record'
+        offers.add(a['revision'])
+    assert len(offers) <= 3 / RENEW_S + 1
+    gone = {'available': True, 'capture_ready': False}  # A camera that stops is said within half a second.
+    assert steady.see(gone, 4.0) and not steady.see(gone, 4.0 + READY_HOLD_S)
+    assert steady.see({'available': True, 'capture_ready': True}, 5.0)
+    assert not steady.see({'available': True, 'capture_ready': True, 'failed': True}, 5.01)  # A failed one at once.
+    assert not steady.see(None, 5.02) and not Steady().see(gone, 5.0)
+
+
+def test_a_refused_start_leaves_record_offered_and_a_failed_capture_does_not():
+    p, c = Pedals(), context('HOLD')
+    refused = {'id': 4, 'action': 'start_record', 'state': 'failed', 'error': 'head: no fresh head pose sample'}
+    idle = {'active': False, 'state': 'idle'}
+    c['task'] = {'capture_ready': True, 'recording': idle, 'error': refused['error'], 'last_command': refused}
+    assert p.view(c, 1.0)['actions']['a']['enabled']
+    c['task'] = {'capture_ready': True, 'recording': idle, 'failed': True, 'error': 'capture worker exited'}
+    a = p.view(c, 1.0)['actions']['a']
+    assert not a['enabled'] and 'Recording stopped in this session' in a['reason']
+    for changes, reason in (
+        ({'task': None}, 'records nothing'),
+        ({'state': 'IDLE', 'task': {'capture_ready': True}}, 'while the arms hold or follow'),
+        ({'task': {'capture_ready': False}}, 'fresh cameras'),
+        ({'task': {'capture_ready': True, 'last_command': {'id': 5, 'state': 'pending'}}}, 'to answer'),
+    ):
+        a = Pedals().view(dict(context('HOLD'), **changes), 1.0)['actions']['a']
+        assert not a['enabled'] and reason in a['reason'], (changes, a)
 
 
 @pytest.mark.parametrize('bad', [{'session_id': 'old'}, {'press_id': True}, {'revision': False}, {'pedal': 'x'}])

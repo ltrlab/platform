@@ -43,6 +43,43 @@ def test_bridge_uses_age_plus_round_trip_not_unrelated_clock_values():
     assert client.poll()['left'].sequence == 2
 
 
+def test_uneven_request_travel_does_not_read_as_a_fast_hand():
+    """Two samples 12 ms apart on the board, the first request quick and the second 9 ms on its way: from the requests
+    alone they look 3 ms apart, and a hand moving at 5 rad/s like one at 20."""
+    clock, travel, taken = [10.0], [0.0], [0.0]
+
+    def exchange(request):
+        clock[0] += travel[0]
+        row = dict(raw_positions=[0] * 7, sequence=int(taken[0] * 1000) + 1, age_s=0.002, joystick=[0] * 4)
+        stamp = int(taken[0] * 1000) + 500
+        row.update(board_sample_ms=stamp, board_reply_ms=stamp + 1)
+        leaders = {name: dict(row, usb_serial=item['usb_serial']) for name, item in PROFILE['leaders'].items()}
+        return dict(protocol_version=1, epoch='boot', nonce=request['nonce'], leaders=leaders)
+
+    client = LeaderSnapshotClient(exchange, PROFILE, clock=lambda: clock[0])
+    first = client.poll()['left']
+    clock[0], travel[0], taken[0] = 10.003, 0.009, 0.012
+    second = client.poll()['left']
+    assert second.sampled_at - first.sampled_at == pytest.approx(0.011)  # The board's 12 ms less its 1 ms tick.
+    # Never newer than the age the leaders' computer gave it on answering, at 10.012.
+    assert second.sampled_at <= second.received_at - 0.002
+
+
+def test_the_board_clock_never_makes_a_sample_newer_than_its_age_allows():
+    clock, stamp = [10.0], [500]
+
+    def exchange(request):
+        row = dict(raw_positions=[0] * 7, sequence=stamp[0], age_s=0.004, joystick=[0] * 4)
+        row.update(board_sample_ms=stamp[0], board_reply_ms=stamp[0] + 1)
+        leaders = {name: dict(row, usb_serial=item['usb_serial']) for name, item in PROFILE['leaders'].items()}
+        return dict(protocol_version=1, epoch='boot', nonce=request['nonce'], leaders=leaders)
+
+    client = LeaderSnapshotClient(exchange, PROFILE, clock=lambda: clock[0])
+    client.poll()
+    clock[0], stamp[0] = 10.010, 900  # A board clock gone wrong: 400 ms in 10.
+    assert client.poll()['left'].sampled_at == pytest.approx(10.006)
+
+
 @pytest.mark.parametrize('failure', ['skew', 'late'])
 def test_bridge_skips_late_or_skewed_samples_without_latching(failure):
     board, clock = Inputs(), [10.0]

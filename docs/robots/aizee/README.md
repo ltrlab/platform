@@ -72,7 +72,6 @@ breaks nothing.
 | `scripts/aizee-can-up`, `aizee-can-reset`, `aizee-reset-usb-can`, `/etc/sudoers.d/aizee-can` | Bringing up and resetting the CAN adapters | Installed helpers and sudoers, the unit's profile, several scripts |
 | `AIZEE_SSH_KEY_FILE`, `AIZEE_TARGET` | Environment variables the deploy tools read | `ops/`, scripts, the operator's shell |
 | `AIZEE_CONFIG` | The older `motor_control` service's profile | The units that set it, `rust/motor_control` |
-| `aizee-rover` | The production Jetson's hostname | The unit's profile, the GELLO bridge's discovery, `ops/network.py`, its certificate |
 | `/home/ltr/aizee` | Where the older units expect a checkout | The units and the provenance strings already recorded |
 | `AIZEE-OPENRB-LEADER` | The identity the leader firmware reports | Firmware (a reflash), `teleop/openrb.py`, `python/teleop` |
 | `AIZEE_SIM`, `~/aizee-sim` | The training server's working folder | `scripts/training_server/`, the server |

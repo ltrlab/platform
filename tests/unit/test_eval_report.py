@@ -5,7 +5,7 @@ import json
 import pytest
 
 from robot_platform.evaluation import report as reports, stats, trials
-from robot_platform.evaluation.__main__ import main
+from robot_platform.evaluation.__main__ import default_out, main
 from robot_platform.evaluation.grid import DEFAULT_X, DEFAULT_Y, GridSpec, cube_poses
 from robot_platform.simulation.task_scene import CUBE_START
 
@@ -161,6 +161,11 @@ def test_grid_is_fixed_by_its_seed_and_stays_in_the_reachable_area():
         GridSpec(nx=0)
 
 
+def test_a_trained_policys_report_folder_is_a_name_every_system_allows():
+    out = default_out('lerobot:act:handoff-1', 'armplant')
+    assert out.name.startswith('lerobot-act-handoff-1-armplant-') and ':' not in out.name
+
+
 def test_cli_compare_power_grid_and_report(tmp_path, capsys):
     assert main(['compare', '3/10', '9/10']) == 0
     assert 'DIFFER' in capsys.readouterr().out
@@ -180,3 +185,21 @@ def test_cli_compare_power_grid_and_report(tmp_path, capsys):
     assert saved['source'] == 'real' and saved['outcomes']['timeout'] == 1
     assert saved['protocol']['grid']['seed'] == 0 and len(saved['protocol']['cube_poses']) == 10
     assert (tmp_path / 'out/report.md').read_text().startswith('# Minerva evaluation: example')
+
+
+def test_a_place_task_succeeds_without_a_handoff_and_a_handoff_task_does_not():
+    stages = {'pickup': 2.0, 'handoff': None, 'bucket': 5.0}
+    assert trials.required('place') == ('pickup', 'bucket') and trials.required() == trials.STAGES
+    assert trials.reached(stages, 'place') == {'pickup': True, 'handoff': False, 'bucket': True}
+    assert not trials.reached(stages)['bucket']
+    placed = dict(record(0, 'success', pickup=2.0, bucket=5.0), task='place')
+    assert trials.validate(placed)['reached']['bucket']
+    # A record that names no task is a handoff trial, as every record before tasks was.
+    assert trials.validate(record(1, 'timeout'))['task'] == 'handoff'
+    with pytest.raises(ValueError, match='every stage its task requires'):
+        trials.validate(record(2, 'success', pickup=2.0, bucket=5.0))
+    # A place trial that passed the block over anyway keeps its handoff time, in order.
+    passed = dict(record(3, 'success', pickup=2.0, handoff=3.0, bucket=5.0), task='place')
+    assert trials.validate(passed)['reached'] == {'pickup': True, 'handoff': True, 'bucket': True}
+    with pytest.raises(ValueError, match='task must be'):
+        trials.validate(dict(record(4, 'timeout'), task='stack'))

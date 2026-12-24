@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {
+  canSwitchPolicyTask,
   driverText,
   HOLD_STILL,
   policyLabel,
@@ -9,7 +10,7 @@ import {
   switchLabel,
 } from '../../src/robot_platform/helm/static/policy.js';
 
-// The choices: hold_still always, then each exported policy; one Minerva could not read is listed but not offered.
+// The choices: hold_still always, then each exported or remote LAN policy; one Minerva could not read is listed but not offered.
 const options = policyOptions({
   policies: [
     {
@@ -19,6 +20,17 @@ const options = policyOptions({
       fps: 15,
       camera_roles: ['left_wrist', 'right_wrist', 'head'],
     },
+    {
+      name: 'smolvla-001',
+      path: '/home/ltr/minerva/policies/smolvla-001',
+      kind: 'minerva_remote_policy',
+      spec: 'remote:/home/ltr/minerva/policies/smolvla-001',
+      policy_type: 'smolvla',
+      fps: 15,
+      camera_roles: ['left_wrist', 'right_wrist', 'head'],
+      endpoint: 'tcp://127.0.0.1:5580',
+      task: 'Pick up the cube and hand it over.',
+    },
     { name: 'broken', path: '/home/ltr/minerva/policies/broken', error: 'policy.pt is missing' },
   ],
 });
@@ -27,17 +39,21 @@ assert.deepEqual(
   [
     [HOLD_STILL, false],
     ['lerobot:/home/ltr/minerva/policies/act-002', false],
+    ['remote:/home/ltr/minerva/policies/smolvla-001', false],
     ['lerobot:/home/ltr/minerva/policies/broken', true],
   ],
 );
 assert.match(options[1].label, /^act-002 · act 15 fps · 3 cameras$/);
-assert.match(options[2].label, /policy\.pt is missing/);
+assert.match(options[2].label, /^smolvla-001 · smolvla 15 fps · 3 cameras · remote$/);
+assert.equal(options[2].task, 'Pick up the cube and hand it over.');
+assert.match(options[3].label, /policy\.pt is missing/);
 assert.deepEqual(
   policyOptions(null).map((option) => option.value),
   [HOLD_STILL],
 ); // Minerva unreachable: hold_still only.
 
 assert.equal(policyLabel('lerobot:/home/ltr/minerva/policies/act-002'), 'act-002');
+assert.equal(policyLabel('remote:/home/ltr/minerva/policies/smolvla-001'), 'smolvla-001');
 assert.equal(policyLabel('lerobot:C:\\policies\\act-003\\'), 'act-003');
 assert.equal(policyLabel(HOLD_STILL), HOLD_STILL);
 
@@ -75,4 +91,12 @@ assert.match(policyNote('TELEOP', you), /^You drive the arms with the leaders: a
 assert.match(policyNote('HOLD', you), /^You drive next: line up the leaders/);
 assert.match(policyNote('ENGAGING', you), /to your leaders/);
 assert.match(policyNote('IDLE', you), /^You drive first/);
+assert.equal(canSwitchPolicyTask('HOLD', policy), true);
+assert.equal(canSwitchPolicyTask('IDLE', policy), true);
+assert.equal(canSwitchPolicyTask('DISABLED', policy), true);
+assert.equal(canSwitchPolicyTask('TELEOP', policy), false);
+assert.equal(canSwitchPolicyTask('ENGAGING', policy), false);
+assert.equal(canSwitchPolicyTask('TELEOP', you), true); // Leaders drive; policy is paused.
+assert.equal(canSwitchPolicyTask('HOLD', policy, true), false); // Recording active: task locked.
+assert.equal(canSwitchPolicyTask('HOLD', { ...policy, loading: true }), false);
 console.log('policy mode page checks passed');

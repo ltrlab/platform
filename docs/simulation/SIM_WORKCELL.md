@@ -20,7 +20,7 @@ Measured on the bench on 2026-10-16:
 | Cube | wood, about 1.5 in (38.1 mm) on a side |
 | Appearance | black table with silver trim, cardboard box, wood cubes |
 
-Not measured yet. These are placeholders and should be measured:
+Not measured yet. These are placeholders and should be measured ([how](REAL2SIM.md#measure): the bench, a fingertip touch-off, a scan as a check):
 - **Table position.** Where it is relative to the robot, and whether the robot is centred on the long side. Its near edge relative to the tags comes from the head camera ("The robot's interim place"), so the table follows the rectangle's interim offset.
 - **Bucket.** Wall and bottom thickness. Its size, place, turn and rim height are estimated from the head camera's depth and the tags ("The head camera's depth"), not taped.
 - **Table details.** Thickness, the floor height and the trim width.

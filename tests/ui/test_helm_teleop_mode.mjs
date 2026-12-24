@@ -30,12 +30,13 @@ assert.equal(sessionMode('calibrate'), 'calibrate');
 
 // Each mode's cards: Direct records, Calibrate takes stills, Policy chooses a policy; the leaders' trigger feel
 // shows whenever leaders drive the arms.
-const cards = (task, calibration, policyStart, grip, headset = false) => ({
+const cards = (task, calibration, policyStart, grip, headset = false, agent = false) => ({
   task,
   calibration,
   policyStart,
   grip,
   headset,
+  agent,
 });
 assert.deepEqual(modeCards('direct'), cards(true, false, false, true));
 assert.deepEqual(modeCards('calibrate'), cards(false, true, false, true));
@@ -55,7 +56,13 @@ assert.deepEqual(modeCards('direct', { input: 'headset', replaying: true }), car
 assert.deepEqual(modeCards('direct', { input: 'headset', headOnly: true }), cards(false, false, false, false));
 
 // The inputs; an unknown or missing choice is the leaders. A running session shows its own input.
-assert.deepEqual(INPUTS, ['gello', 'headset']);
+assert.deepEqual(INPUTS, ['gello', 'headset', 'agent']);
+// The agent input (helm/agent.py): its own card, no trigger feel, and Direct records it (frames labelled agent).
+assert.deepEqual(modeCards('direct', { input: 'agent' }), cards(true, false, false, false, false, true));
+assert.deepEqual(modeCards('policy', { input: 'agent' }), cards(true, false, true, true));
+assert.deepEqual(modeCards('direct', { input: 'agent', replaying: true }), cards(false, false, false, false));
+assert.equal(sessionInput('gello', { phase: 'running', agent: { following: false } }), 'agent');
+assert.equal(sessionInput('agent', { phase: 'stopped' }), 'agent');
 assert.equal(knownInput('headset'), 'headset');
 assert.equal(knownInput(undefined), 'gello');
 assert.equal(sessionInput('headset', { phase: 'stopped', headset: { arms: {} } }), 'headset');

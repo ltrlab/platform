@@ -1,13 +1,27 @@
 import { SettingsPanel } from './settings.js';
 import { LiveCameraView } from './camera_live.js';
 import { PedalControls, presentation, recordingLabel, recordingMode, StateOrder } from './pedals.js';
-import { LiveReplayCard, ReplayView, replayTelemetry } from './replay.js';
-import { driverText, HOLD_STILL, policyLabel, policyNote, policyOptions, policyStats, switchLabel } from './policy.js';
+import { steadyView } from './steady.js';
+import { LiveReplayCard, ReplayView, replayTelemetry, linkedEpisode } from './replay.js';
+import {
+  canSwitchPolicyTask,
+  driverText,
+  HOLD_STILL,
+  policyLabel,
+  policyNote,
+  policyOptions,
+  policyStats,
+  switchLabel,
+} from './policy.js';
 import { GRIP_SETTINGS, gripLive, gripSettingText, gripSliderValue, gripView } from './grip.js';
 import { upsView } from './ups.js';
+import { powerView } from './power.js';
 import { bridgeView, headsetLinks, networkView } from './network.js';
-import { headView } from './head.js';
+import { headView, lookView, signedDegrees } from './head.js';
+import { taskNameView, taskView, tidyTask } from './task_view.js';
+import { agentView } from './agent_view.js';
 import { HeadsetMirror } from './headset_mirror.js';
+import { SimOverview } from './sim_overview.js';
 import { headSetupView } from './head_setup.js';
 import {
   captureBlock,
@@ -85,7 +99,7 @@ const pauseStill = new PauseStill(); // Calibrate: the still a pause takes.
 const responseMeta = new WeakMap(),
   stateOrder = new StateOrder();
 let requestId = 0;
-let pendingConfirm = null; // An open live confirmation: {kind: 'start' | 'stop', arm}
+let pendingConfirm = null; // An open live confirmation: {kind: 'start' | 'stop' | 'grant', arm}
 
 const signed = (q, digits = 3) =>
   q == null || !Number.isFinite(q) ? '—' : `${q < 0 ? '−' : '+'}${Math.abs(q).toFixed(digits)}`;
@@ -527,6 +541,7 @@ function render(state) {
   renderTeleop(state.teleop);
   replayView?.setTeleop(state.teleop, state.mode);
   renderGripFeedback(state.teleop);
+  renderSteady(state.teleop);
   renderHead(state);
   renderHeadset(state);
   renderHeadSetup(state);
@@ -535,6 +550,7 @@ function render(state) {
   renderMaps(state);
   renderRecording(state);
   renderUps(state.ups);
+  renderPower(state);
   renderAccess(state);
   renderTune(state.tune, state);
   renderCheck(state.check);
@@ -564,6 +580,7 @@ function renderAccess(state) {
     bridgePill.title = bridge.title;
   }
   renderNetwork(state.network);
+  renderPairing(state.pairing);
   const access = state.access || {},
     pill = $('access-pill'),
     claim = $('access-claim');
@@ -630,6 +647,72 @@ $('network-ap').onclick = () => {
   act('/api/helm/network/ap', { on: !view.apOn }, view.apOn ? 'Access point off.' : 'Access point on.');
 };
 
+// Settings → Paired devices (helm/pairing.py): computers like the Kitchen, each with a token of its own, paired by a
+// one-time code made here and typed there. The code is shown once, here, and never again.
+function pairingAge(seconds) {
+  if (seconds == null) return 'not seen since Helm started';
+  if (seconds < 90) return `seen ${Math.round(seconds)} s ago`;
+  return `seen ${Math.round(seconds / 60)} min ago`;
+}
+let pairingShown = null; // The name the code on screen pairs, until it is used or runs out.
+function renderPairing(pairing) {
+  $('pairing-make').disabled = !pairing;
+  if (!pairing) {
+    $('pairing-devices').replaceChildren();
+    $('pairing-status').textContent = 'Helm runs on this PC: only Helm on Minerva pairs devices.';
+    return;
+  }
+  const rows = (pairing.devices || []).map((device) => {
+    const item = document.createElement('li');
+    const words = document.createElement('span');
+    words.textContent =
+      `${device.name}: ${device.scope === 'operate' ? 'operate' : 'watch'}, paired ${device.paired_at || ''}` +
+      `${device.paired_from ? ` from ${device.paired_from}` : ''}, ${pairingAge(device.last_seen_s)}`;
+    const unpair = document.createElement('button');
+    unpair.type = 'button';
+    unpair.textContent = 'Unpair';
+    unpair.onclick = () => {
+      if (!window.confirm(`Unpair ${device.name}? Its token stops working at once; it needs a new code to pair again.`))
+        return;
+      act('/api/helm/pairing/unpair', { id: device.id }, `Unpaired ${device.name}.`);
+    };
+    item.append(words, unpair);
+    return item;
+  });
+  for (const code of pairing.codes || []) {
+    const item = document.createElement('li');
+    item.dataset.tone = 'muted';
+    item.textContent = `A code for ${code.name} (${code.scope}) is waiting: ${Math.max(0, Math.ceil(code.expires_in_s / 60))} min left.`;
+    rows.push(item);
+  }
+  $('pairing-devices').replaceChildren(...rows);
+  if (pairingShown && !(pairing.codes || []).some((code) => code.name === pairingShown)) {
+    // The code shown here was used, or ran out: it is no longer worth showing.
+    const paired = (pairing.devices || []).some((device) => device.name === pairingShown);
+    $('pairing-code').hidden = true;
+    $('pairing-status').textContent = paired ? `${pairingShown} is paired.` : 'The code ran out unused.';
+    pairingShown = null;
+  }
+  if (!rows.length && !pairingShown && !$('pairing-status').textContent)
+    $('pairing-status').textContent = 'No paired devices.';
+}
+$('pairing-make').onclick = async () => {
+  const name = $('pairing-name').value.trim(),
+    scope = $('pairing-scope').value;
+  if (!name) return say('Name the device the code pairs, like kitchen.', 'bad');
+  try {
+    const made = await request('/api/helm/pairing/code', { name, scope });
+    const shown = $('pairing-code');
+    shown.hidden = false;
+    shown.textContent = `${made.code}  pairs ${name} to ${scope}, once, for ${Math.round(made.expires_in_s / 60)} minutes.`;
+    $('pairing-status').textContent = 'Type it into that computer now. It is not shown again.';
+    pairingShown = name.split(/\s+/).join(' ').slice(0, 40);
+    renderPairing(made.pairing);
+  } catch (error) {
+    say(error.message, 'bad');
+  }
+};
+
 function renderUps(ups) {
   const view = upsView(ups);
   const pill = $('ups-pill');
@@ -643,11 +726,142 @@ function renderUps(ups) {
   banner.hidden = !view.banner;
   banner.textContent = view.banner?.text || '';
   banner.dataset.tone = view.banner?.tone || '';
+  pill.setAttribute('aria-label', `${view.title}. Open Settings, Power.`);
+}
+// The battery pill opens Settings → Power (power.js), the page that tells the UPS, the Jetson and the motors' supply.
+$('ups-pill').onclick = () => {
+  showTab('settings');
+  settingsPanel.show('power');
+};
+
+function clock(at) {
+  const time = typeof at === 'number' ? new Date(at * 1000) : at ? new Date(at) : null;
+  return time && !Number.isNaN(time.getTime())
+    ? time.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+    : '';
+}
+function definitions(host, rows) {
+  host.replaceChildren(
+    ...rows.flatMap(([term, value]) => {
+      const dt = document.createElement('dt'),
+        dd = document.createElement('dd');
+      dt.textContent = term;
+      dd.textContent = value;
+      return [dt, dd];
+    }),
+  );
+}
+function renderPower(state) {
+  if ($('settings-power').hidden) return; // Drawn while on screen only; the page reads the latest state when shown.
+  const view = powerView(state);
+  const ups = view.ups;
+  $('power-ups').dataset.tone = ups.tone;
+  $('power-ups-headline').textContent = ups.headline;
+  $('power-ups-fill').style.width = `${ups.level ?? 0}%`;
+  $('power-ups-summary').textContent = ups.summary;
+  definitions(
+    $('power-ups-rows'),
+    ups.rows.map(([term, value, extra]) =>
+      extra?.since ? [term, `${value} since ${clock(extra.since) || 'a moment ago'}`] : [term, value],
+    ),
+  );
+  $('power-ups-notes').replaceChildren(
+    ...ups.notes.map((note) => {
+      const line = document.createElement('p');
+      line.textContent = note;
+      return line;
+    }),
+  );
+  $('power-ups-history').hidden = !ups.events.length;
+  $('power-ups-events').replaceChildren(
+    ...ups.events.map((event) => {
+      const item = document.createElement('li'),
+        when = document.createElement('time');
+      when.textContent = clock(event.at);
+      if (event.at) when.dateTime = event.at;
+      item.append(when, document.createTextNode(event.text));
+      return item;
+    }),
+  );
+  const jetson = view.jetson;
+  $('power-jetson-status').textContent = jetson
+    ? 'Read with the UPS, every 2 s.'
+    : state.ups
+      ? 'Not read now: Minerva is not heard.'
+      : 'Helm runs in simulation here: there is no Jetson to read.';
+  definitions($('power-jetson-rows'), [
+    ...(jetson?.up ? [['Up', jetson.up]] : []),
+    ...(jetson?.zones || []).map((zone) => [zone.zone, zone.text]),
+  ]);
+  const arms = view.arms;
+  $('power-arms-status').textContent = arms.status;
+  $('power-arms-status').dataset.tone = arms.tone;
+  $('power-arms-summary').textContent = arms.summary ? `Supply ${arms.summary}` : '';
+  $('power-arms-summary').hidden = !arms.summary;
+  $('power-arms-sides').replaceChildren(
+    ...arms.sides
+      .filter((side) => side.drives.length)
+      .map((side) => {
+        const table = document.createElement('table'),
+          caption = table.createCaption(),
+          head = table.createTHead().insertRow();
+        caption.textContent = side.title;
+        for (const title of ['Drive', 'Supply', 'Temperature']) {
+          const cell = document.createElement('th');
+          cell.scope = 'col';
+          cell.textContent = title;
+          head.append(cell);
+        }
+        const body = table.createTBody();
+        for (const drive of side.drives) {
+          const row = body.insertRow();
+          const name = document.createElement('th');
+          name.scope = 'row';
+          name.textContent = drive.label;
+          row.append(name);
+          const volts = row.insertCell();
+          volts.textContent = drive.volts;
+          if (drive.age) {
+            const age = document.createElement('small');
+            age.textContent = drive.age;
+            volts.append(age);
+          }
+          volts.dataset.stale = String(drive.stale);
+          const heat = row.insertCell();
+          heat.textContent = drive.temperature;
+          heat.dataset.stale = String(drive.temperatureStale);
+        }
+        return table;
+      }),
+  );
+  $('power-arms-note').textContent = arms.note;
+  const head = view.head;
+  $('power-head-status').textContent = head.status;
+  $('power-head-status').dataset.tone = head.tone;
+  $('power-head-servos').replaceChildren(
+    ...head.servos.map((servo) => {
+      const line = document.createElement('p');
+      line.textContent = [servo.label, servo.volts, servo.temperature, servo.torque, servo.alarms]
+        .filter(Boolean)
+        .join(' · ');
+      return line;
+    }),
+  );
 }
 
 // Gripper force feedback: the leader trigger pushes open while the robot's gripper squeezes, only while following.
 // Teleop shows the switch and a force bar per gripper; Settings → Grippers holds the saved maximum and strength.
 let gripPending = false;
+// Steady arms (steady.js): the leaders' shake that sets Minerva's arms wobbling, taken out of their commands.
+function renderSteady(teleop) {
+  const view = steadyView(teleop);
+  $('t-steady').hidden = !view.shown;
+  for (const button of document.querySelectorAll('[data-steady]'))
+    button.setAttribute('aria-pressed', String(button.dataset.steady === view.level));
+  $('steady-note').textContent = view.text;
+}
+for (const button of document.querySelectorAll('[data-steady]'))
+  button.onclick = () => act('/api/helm/teleop/steady', { level: button.dataset.steady });
 // The head and the headset steering it (head.js).
 function renderHead(state) {
   const view = headView(state.teleop, state.xr, location.host);
@@ -656,15 +870,73 @@ function renderHead(state) {
   $('head-readout').className = view.fault ? 'bad' : 'muted';
   $('head-headset').textContent = view.headset;
   $('head-zero').disabled = !view.zero;
+  $('head-restart').hidden = !view.restart;
+  const look = lookView(state.teleop);
+  $('head-look').hidden = !look;
+  if (look) {
+    for (const id of ['head-pan', 'head-tilt', 'head-look-table', 'head-look-ahead'])
+      $(id).disabled = Boolean(look.locked);
+    $('head-look-table').hidden = !look.table;
+    $('head-look-note').textContent =
+      look.locked || (state.mode === 'simulation' ? 'Not kept in simulation.' : 'Kept for later sessions.');
+  }
+  if (!look || performance.now() - headAimedAt < 1000) return; // The sliders are the operator's while they move them.
+  for (const axis of ['pan', 'tilt']) {
+    const slider = $(`head-${axis}`);
+    Object.assign(slider, { min: look[axis].min, max: look[axis].max });
+    slider.value = look[axis].value;
+    showAim(axis);
+  }
 }
+// The head's sliders: the newest aim, at most ten a second.
+let headAim = null,
+  headAimedAt = -Infinity;
+const showAim = (axis) =>
+  ($(`head-${axis}-value`).textContent = signedDegrees((Number($(`head-${axis}`).value) * Math.PI) / 180));
+async function aimHead(aim) {
+  try {
+    await request('/api/helm/teleop/head/look', aim);
+  } catch (error) {
+    say(error.message, 'bad');
+  }
+}
+for (const axis of ['pan', 'tilt']) {
+  $(`head-${axis}`).oninput = (event) => {
+    if (!headAim)
+      setTimeout(() => {
+        const aim = headAim;
+        headAim = null;
+        aimHead(aim);
+      }, 100);
+    headAimedAt = performance.now();
+    headAim = { ...headAim, [axis]: (Number(event.target.value) * Math.PI) / 180 };
+    showAim(axis);
+  };
+}
+for (const [id, aim] of [
+  ['head-look-table', { table: true }],
+  ['head-look-ahead', { pan: 0, tilt: 0 }],
+])
+  $(id).onclick = () => {
+    headAimedAt = -Infinity;
+    aimHead(aim);
+  };
 $('head-zero').onclick = () =>
   act('/api/helm/xr/zero', {}, "Zeroed: where the headset looks is the head's straight ahead.");
+$('head-restart').onclick = () => act('/api/helm/teleop/head/restart', {}, 'Restarting the head…');
 
 // Settings → Headset: the headset's state, Zero, the 3D view's preview and what the headset shows (headset_mirror.js).
 const headsetMirror = new HeadsetMirror({
   picture: $('headset-picture'),
   strip: $('headset-strip'),
   panel: $('headset-panel'),
+});
+// helm --sim: the whole task scene while it runs, drawn by the simulation and orbited here (sim_overview.js).
+const simOverview = new SimOverview({
+  canvas: $('sim-overview'),
+  status: $('sim-overview-status'),
+  reset: $('sim-overview-reset'),
+  post: (view) => request('/api/helm/sim/view', view),
 });
 function renderHeadset(state) {
   const view = headView(state.teleop, state.xr, location.host),
@@ -825,8 +1097,8 @@ $('grip-defaults').onclick = () => setGripFeedback({ reset: true }, 'Saved: the 
 
 // Recording, seen from the leader arms: a frame round the whole window and a big badge over the view, red while
 // recording (with the time since this page saw it start), amber while it starts or saves; a short green "Saved", or
-// red "Recording failed", when it ends.
-const REC_FLASH_MS = { saved: 5000, failed: 10000 };
+// red "Recording failed", when it ends, or "Did not start".
+const REC_FLASH_MS = { saved: 5000, failed: 10000, refused: 8000 };
 let recIndicator = { mode: 'off', since: null, shown: 'off', until: 0, elapsed: 0 };
 function recClock(ms) {
   const s = Math.max(0, Math.floor(ms / 1000));
@@ -840,7 +1112,7 @@ function renderRecording(state) {
   if (['recording', 'finishing'].includes(mode) && recIndicator.since !== null)
     recIndicator.elapsed = now - recIndicator.since;
   if (mode !== recIndicator.mode) {
-    if (['saved', 'failed'].includes(mode) && ['recording', 'starting', 'finishing'].includes(recIndicator.mode)) {
+    if (mode in REC_FLASH_MS && ['recording', 'starting', 'finishing'].includes(recIndicator.mode)) {
       recIndicator.shown = mode;
       recIndicator.until = now + REC_FLASH_MS[mode];
     } else if (['starting', 'recording', 'finishing'].includes(mode)) {
@@ -851,15 +1123,20 @@ function renderRecording(state) {
     if (!['recording', 'finishing'].includes(mode)) recIndicator.since = null;
     recIndicator.mode = mode;
   }
-  if (['saved', 'failed'].includes(recIndicator.shown) && now > recIndicator.until) recIndicator.shown = 'off';
+  if (recIndicator.shown in REC_FLASH_MS && now > recIndicator.until) recIndicator.shown = 'off';
   const shown = recIndicator.shown;
   document.body.dataset.recording = shown;
   $('rec-badge').hidden = shown === 'off';
   $('rec-frame').hidden = !['starting', 'recording', 'finishing'].includes(shown);
   $('rec-text').textContent =
-    { starting: 'REC starting', recording: 'REC', finishing: 'Saving', saved: 'Saved', failed: 'Recording failed' }[
-      shown
-    ] || 'REC';
+    {
+      starting: 'REC starting',
+      recording: 'REC',
+      finishing: 'Saving',
+      saved: 'Saved',
+      failed: 'Recording failed',
+      refused: 'Did not start',
+    }[shown] || 'REC';
   $('rec-time').textContent =
     ['recording', 'finishing', 'saved'].includes(shown) && recIndicator.elapsed ? recClock(recIndicator.elapsed) : '';
   const title = shown === 'recording' ? `● REC ${recClock(recIndicator.elapsed)} · Helm` : 'Helm';
@@ -1385,10 +1662,12 @@ function renderTaskViewer(state, cameras = false) {
   }
   $('model-view').hidden = paused;
   $('task-window-note').hidden = !taskWindow;
-  $('model-heading').textContent = paused ? 'LIVE TELEMETRY' : 'MODEL & TELEMETRY';
+  simOverview.update(state, taskWindow); // Streamed and asked for only while the task scene runs in simulation.
+  $('model-heading').textContent = taskWindow ? 'TASK SCENE' : paused ? 'LIVE TELEMETRY' : 'MODEL & TELEMETRY';
 }
 
 function renderTask(state) {
+  renderTaskName(state);
   const t = state.teleop,
     task = t?.task || {},
     configured = !!t?.task_configured;
@@ -1396,44 +1675,34 @@ function renderTask(state) {
     simulation = state.mode === 'simulation';
   const recording = task.recording || {},
     active = recording.active === true || recording.state === 'recording';
-  const pending = task.last_command?.state === 'pending';
-  $('task-mode').textContent = simulation ? 'SIMULATED CONTACT TASK' : 'BIMANUAL ROBOT CAPTURE';
+  const view = taskView(state);
   $('task-capability').textContent = simulation
     ? `${task.display_visual || 'Camera appearance is not reported yet.'} Dynamic object contacts with posed fingers; simulated arm response is not a validated coupled physics model. No synthetic grasp attachment.`
     : teleopView(t).mode === 'policy'
       ? "Records a policy rollout: the policy's stretches and your corrections in one episode, each frame labelled with who drove it. The export keeps each stretch and leaves out the holds and alignments between them."
-      : 'Records the current guarded receiver and existing camera streams. Both arms and grippers must be healthy; camera timing must be verified.';
-  $('task-setup').disabled = running || !t;
-  $('task-setup').textContent = configured ? 'Task configured' : 'Set up task';
+      : 'Every session on Live both arms can record, with no setup, while the arms hold or follow. An episode that fails is kept as a partial file, and the next one starts in the same session.';
+  $('task-setup').hidden = !view.setup.shown; // The simulator's task scene; the robot needs no setup.
+  $('task-setup').disabled = !view.setup.enabled;
+  $('task-setup').textContent = configured ? 'Task scene chosen' : 'Set up task';
   $('task-reset').hidden = !simulation;
   $('task-reset').disabled =
     !!t?.recording_fault || !task.available || !running || active || !['DISABLED', 'IDLE'].includes(t?.state);
-  $('task-record').disabled =
-    !task.available ||
-    !task.capture_ready ||
-    !running ||
-    active ||
-    pending ||
-    task.failed ||
-    t?.recording_fault ||
-    !['HOLD', 'TELEOP'].includes(t?.state);
-  $('task-stop').disabled = !!t?.recording_fault || !running || !active || pending;
+  const button = $('task-record');
+  button.disabled = !view.record.enabled;
+  button.title = view.record.reason || (active ? 'Save this episode' : 'Start recording an episode');
+  button.dataset.action = view.record.action;
+  button.querySelector('span').textContent = view.record.label;
+  $('task-last').hidden = !view.last;
+  $('task-last').textContent = view.last || '';
   const progress = task.task || {};
   $('task-state').textContent =
-    t?.recording_fault || task.error
-      ? 'Task needs attention.'
-      : !configured
-        ? 'Task not configured.'
-        : !running
-          ? 'Ready to start a session. Task controls do not enable motors.'
-          : task.display_phase ||
-            progress.phase ||
-            progress.stage ||
-            (task.available ? 'Task ready.' : 'Preparing task…');
+    simulation && running && !active && !view.failure && view.record.enabled
+      ? task.display_phase || progress.phase || progress.stage || view.status
+      : view.status;
   $('task-cameras').hidden = simulation;
   $('task-cameras').textContent =
     task.camera_summary || 'Camera preflight starts with the bimanual session; all configured streams are required.';
-  const summary = recording.state || (active ? 'recording' : configured ? 'idle' : 'not started');
+  const summary = recording.state || (active ? 'recording' : running ? 'idle' : 'not started');
   $('task-recording').textContent =
     `Recording: ${summary}` +
     (Number.isFinite(recording.frames) ? ` · ${recording.frames} frames` : '') +
@@ -1444,22 +1713,69 @@ function renderTask(state) {
         : ''
       : task.cameras
         ? ` · cameras: ${Object.entries(task.cameras)
-            .map(([name, c]) => `${name} ${c.fresh ? 'fresh' : c.error || 'waiting'}`)
+            .map(([name, c]) => `${name} ${c.error || (c.fresh || task.record_ready ? 'fresh' : 'waiting')}`)
             .join(', ')}`
         : '');
-  const error = t?.recording_fault || task.error || recording.error || task.last_command?.error || '';
+  // What the status line above does not say: the session's own log failing, or the capture.
+  const error = t?.recording_fault || (task.failed && task.error) || '';
   $('task-error').hidden = !error;
   $('task-error').textContent = error;
 }
 for (const [id, action] of [
   ['task-setup', 'setup'],
   ['task-reset', 'reset'],
-  ['task-record', 'start_record'],
-  ['task-stop', 'stop_record'],
 ]) {
   $(id).onclick = () =>
-    act('/api/helm/task', { action }, action === 'setup' ? 'Task configured; start the session when ready.' : null);
+    act('/api/helm/task', { action }, action === 'setup' ? 'Task scene chosen; start the session when ready.' : null);
 }
+let recordAskedAt = -Infinity;
+$('task-record').onclick = () => {
+  const { action } = $('task-record').dataset;
+  // The button turns into Finish once the episode runs: a double click must not end what it just started.
+  if (action === 'stop_record' && performance.now() - recordAskedAt < 1500) return;
+  if (action === 'start_record') recordAskedAt = performance.now();
+  act('/api/helm/task', { action });
+};
+
+// The Task box: the task each episode records, in the operator's words (task_view.js taskNameView). A poll never
+// overwrites what is being typed: the box follows Helm only while it holds what Helm last put there, unfocused.
+let taskNameSynced = null;
+function renderTaskName(state) {
+  const box = $('task-name-text');
+  if (taskNameSynced === null || (box.value === taskNameSynced && document.activeElement !== box)) {
+    const { inUse } = taskNameView(state, null);
+    box.value = taskNameSynced = inUse;
+  }
+  const view = taskNameView(state, box.value);
+  $('task-name').classList.toggle('missing', view.missing);
+  $('task-name-use').disabled = !view.use.enabled;
+  $('task-name-note').textContent = view.note;
+  const list = $('task-name-earlier'),
+    key = JSON.stringify(view.earlier);
+  if (list.dataset.key !== key) {
+    list.replaceChildren(
+      ...view.earlier.map((text) => Object.assign(document.createElement('option'), { value: text })),
+    );
+    list.dataset.key = key;
+  }
+}
+$('task-name').onsubmit = (event) => {
+  event.preventDefault();
+  const box = $('task-name-text'),
+    task = tidyTask(box.value);
+  act('/api/helm/task/name', { task }, () => {
+    box.value = taskNameSynced = task;
+    if (last) renderTaskName(last);
+    return task ? `Each new episode records “${task}”.` : 'New episodes record no task.';
+  });
+};
+$('task-name-text').oninput = () => last && renderTaskName(last);
+$('task-name-text').onkeydown = (event) => {
+  if (event.key !== 'Escape' || taskNameSynced === null) return;
+  $('task-name-text').value = taskNameSynced; // Back to the task in use.
+  if (last) renderTaskName(last);
+};
+$('task-name-text').onblur = () => last && renderTaskName(last);
 
 // ---- Minerva Check -------------------------------------------------------------
 const CHECK_ICON = { pass: '✓', warn: '!', fail: '✕', skip: '–', pending: '○', queued: '·', running: '…' };
@@ -2310,7 +2626,8 @@ function renderTeleop(t) {
   const policyChosen = mode === 'policy' && !headOnly && !replaying;
   const calibrating = mode === 'calibrate' && !replaying;
   const headsetDrives = shown.headset,
-    by = headsetDrives ? 'the headset' : 'the leaders';
+    agentDrives = shown.agent,
+    by = headsetDrives ? 'the headset' : agentDrives ? 'the agent' : 'the leaders';
   $('t-title').textContent = replaying
     ? 'Replay an episode on the arms'
     : policyChosen
@@ -2334,21 +2651,25 @@ function renderTeleop(t) {
           (calibrating
             ? ' Pause (pedal B or T) where its camera sees the tags: a second later Helm takes a still.'
             : '')
-        : headsetDrives
-          ? 'Idle (I), then Enable (E) to hold, then Engage (T): an arm hanging at the reference rises to its ready pose ' +
-            '(forearm forward, gripper level, about 30 cm ahead) at the alignment speed, any other stays where it is, ' +
-            'and the grippers go to the triggers; then a held grip drags its arm. T or B/Y holds; Shutdown (X) returns ' +
-            'slowly to the reference; Disable (H) removes torque.' +
-            (calibrating
-              ? " Bring a camera over the table's tags and pause (B/Y, pedal B or T): a second later Helm takes " +
-                'a still of the camera chosen below.'
-              : '')
-          : calibrating
-            ? "Idle (I), then Enable (E) to hold, then Engage (T) to follow the leaders. Bring a camera over the table's tags " +
-              'and pause (pedal B or T): a second later Helm takes a still of the camera chosen below. Resume for the next ' +
-              'pose; Shutdown (X) returns slowly to the reference; Disable (H) removes torque. Nothing is recorded.'
-            : 'Idle (I), then Enable (E) to hold, then Engage (T) to align with the leaders and follow them. T again holds; ' +
-              'Shutdown (X) returns slowly to the reference; Disable (H) removes torque.';
+        : agentDrives
+          ? 'Start the session, then Idle (I) and Enable (E) to hold: the agent then engages and drives the arms in ' +
+            'small checked steps. T holds; Shutdown (X) returns slowly to the reference; Disable (H) removes torque; ' +
+            'the foot switch stays in reach.'
+          : headsetDrives
+            ? 'Idle (I), then Enable (E) to hold, then Engage (T): an arm hanging at the reference rises to its ready pose ' +
+              '(forearm forward, gripper level, about 30 cm ahead) at the alignment speed, any other stays where it is, ' +
+              'and the grippers go to the triggers; then a held grip drags its arm. T or B/Y holds; Shutdown (X) returns ' +
+              'slowly to the reference; Disable (H) removes torque.' +
+              (calibrating
+                ? " Bring a camera over the table's tags and pause (B/Y, pedal B or T): a second later Helm takes " +
+                  'a still of the camera chosen below.'
+                : '')
+            : calibrating
+              ? "Idle (I), then Enable (E) to hold, then Engage (T) to follow the leaders. Bring a camera over the table's tags " +
+                'and pause (pedal B or T): a second later Helm takes a still of the camera chosen below. Resume for the next ' +
+                'pose; Shutdown (X) returns slowly to the reference; Disable (H) removes torque. Nothing is recorded.'
+              : 'Idle (I), then Enable (E) to hold, then Engage (T) to align with the leaders and follow them. T again holds; ' +
+                'Shutdown (X) returns slowly to the reference; Disable (H) removes torque.';
   document.querySelector('.task-workflow').hidden = !shown.task;
   // No leaders: no triggers to push.
   document.querySelector('.grip-feedback').hidden = !shown.grip;
@@ -2358,12 +2679,22 @@ function renderTeleop(t) {
   });
   renderPolicy(t, policyMode, running || starting);
   renderHeadsetArms(t, headsetDrives);
+  renderAgent(t, agentDrives);
+  // Return to zero: on the robot, between sessions (helm/arm_return.py; the sweep's loop runs it). One button for
+  // both arms; while it runs the button is off and the line beside it says which arm is in hand.
+  const returning = last?.arm_return?.run;
+  const returnRunning = returning?.phase === 'running';
+  $('t-return').hidden =
+    !last?.arm_return || running || starting || (!returnRunning && !!last?.tune?.phase?.match(/running|starting/));
+  $('t-return-all').disabled = returnRunning;
+  $('t-return-status').textContent = returning?.message || '';
+  $('t-return-status').dataset.tone = returning?.phase === 'failed' ? 'bad' : returning?.phase === 'done' ? 'good' : '';
   renderTeleopMode(t, mode);
   const where = t.target === 'jetson' ? "ON MINERVA'S JETSON" : 'ON THIS PC';
   const eyebrow = $('t-eyebrow');
   const kind =
     (replaying ? 'REPLAY' : policyChosen ? 'POLICY' : calibrating ? 'CALIBRATE' : 'TELEOP') +
-    (headsetDrives ? ' · HEADSET' : '');
+    (headsetDrives ? ' · HEADSET' : agentDrives ? ' · AGENT' : '');
   eyebrow.textContent = live
     ? `${kind} · LIVE ${choice.arm === 'both' ? 'BOTH ARMS' : choice.arm === 'head' ? 'HEAD' : choice.arm.toUpperCase() + ' ARM'} ${where} · MOTORS MOVE · ${choice.arm === 'head' ? 'DISABLE (H) STOPS IT' : 'FOOT SWITCH IN REACH'}`
     : `${kind} · ${last?.mode === 'simulation' ? 'SIMULATED MINERVA' : 'VIRTUAL RECEIVER'}${choice.collision === 'motion' ? ' · TWO-ARM BOUND' : ''} ${where} · NO MOTORS MOVE`;
@@ -2434,7 +2765,9 @@ function renderTeleop(t) {
     pendingConfirm &&
     (pendingConfirm.kind === 'start'
       ? running || starting || !live || choice.arm !== pendingConfirm.arm
-      : !running && !starting)
+      : pendingConfirm.kind === 'stop'
+        ? !running && !starting
+        : false)
   )
     closeConfirm();
   const session = $('teleop-session');
@@ -2454,10 +2787,12 @@ function renderTeleop(t) {
   session.className = running || starting || live ? 'danger' : 'primary';
   session.disabled = starting || unchosen;
   session.title = unchosen ? 'Choose a policy first' : '';
+  // After a fault the receiver holds the arms where it stopped them: Return (X) lowers them once the operator has
+  // cleared their path, H disables them (helm/teleop.py). The keys reach Helm in a fault, so the buttons do too.
   for (const button of document.querySelectorAll('.lifecycle button'))
     button.disabled =
       !running ||
-      (!!t.fault && button.dataset.key !== 'H') ||
+      (!!t.fault && !['H', 'X'].includes(button.dataset.key)) ||
       (!!t.recording_fault && !['H', 'X'].includes(button.dataset.key));
   if (replaying || policyMode || (running && t.headset)) $('t-zero').disabled = true; // No leaders to zero.
   $('t-engage').innerHTML = ENGAGED.includes(t.state) ? 'Hold <kbd>T</kbd>' : 'Engage <kbd>T</kbd>';
@@ -2533,6 +2868,70 @@ function renderTeleopMode(t, mode) {
     button.disabled = !allowed;
   }
 }
+// The Agent input's card: which agent is connected to Helm's MCP endpoint, and the move it asked for.
+function renderAgent(t, shown) {
+  $('t-agent').hidden = !shown;
+  if (!shown) return;
+  const view = agentView(t, last?.agent);
+  for (const [id, row] of [
+    ['t-agent-link', view.link],
+    ['t-agent-move', view.move],
+  ]) {
+    const element = $(id);
+    element.querySelector('b').textContent = row.state;
+    element.querySelector('small').textContent = row.detail;
+    element.dataset.tone = row.tone;
+  }
+  $('t-agent-status').textContent = view.status;
+  $('t-agent-grant-row').hidden = $('t-agent-grant-note').hidden = !view.grant.shown;
+  $('t-agent-grant').checked = view.grant.checked;
+  $('t-agent-grant-note').textContent = view.grant.note;
+}
+// Return to zero (helm/arm_return.py): both arms from where they rest back to their zero pose, slowly, the left and
+// then the right, then disabled. One button and one confirmation: Helm connects and reads the arms itself.
+$('t-return-all').onclick = () => {
+  askConfirm(
+    'return',
+    'both',
+    'Return both arms to zero?',
+    [
+      'Helm reads both arms, then returns the left arm and then the right to their zero pose, slowly, and disables them.',
+      'Each arm moves as a whole along one line. An arm already at zero does not move.',
+      'Nothing moves from a reading that is stale or outside its swept range: Helm stops and says which joint.',
+      "The foot switch (e-stop) is in your hand throughout, and both arms' paths down are clear.",
+    ],
+    'Return to zero',
+    () => act('/api/helm/arms/return-all', { confirm: true }, 'Returning both arms to zero: reading them first.'),
+  );
+};
+
+// The operator's grant (helm/agent.py AgentGrant): the agent starts Live both-arm sessions and enables the motors
+// itself. Switching it on asks for the live confirmation once; switching it off takes it back at once.
+$('t-agent-grant').onchange = (event) => {
+  const box = event.target;
+  if (!box.checked) {
+    act('/api/helm/agent/grant', { enabled: false }, 'The agent may no longer start sessions or enable the motors.');
+    return;
+  }
+  box.checked = false; // Until confirmed.
+  askConfirm(
+    'grant',
+    'both',
+    'Let the agent start live sessions and enable the motors?',
+    [
+      'The agent may start a Live session on both arms, and power the motors (Idle, then Enable), with no one pressing a key.',
+      'Keep the foot switch in reach of someone watching Minerva whenever this is on.',
+      'Each session it starts checks first that both arms hang still in their reference pose.',
+      'Its moves are checked against the joint ranges, its speed (at most 0.4 rad/s) and the arms, mast and head, ' +
+        'but not the table or anything else around her.',
+      'A session it starts is stopped, the arms lowered first, if the agent goes quiet for 5 minutes.',
+      'It never presses Disable (H). It stays on until you switch it off, across restarts.',
+    ],
+    'Let the agent start and enable',
+    () => act('/api/helm/agent/grant', { enabled: true }, 'The agent may start sessions and enable the motors.'),
+  );
+};
+
 // The Headset input's card: each arm's grip and how its IK follows the hand (the worker's latest answer).
 function renderHeadsetArms(t, shown) {
   $('t-headset').hidden = !shown;
@@ -2709,26 +3108,34 @@ for (const button of document.querySelectorAll('#t-receiver-choice button')) {
 }
 // Asked in the page, not with window.confirm: embedded browsers (such as an IDE or
 // assistant preview pane) suppress native dialogs, and confirm() then returns false.
+// A live confirmation opens where the operator is: in Replay's ON THE ARMS box on Replay (its Play LIVE and Stop
+// session), else in Teleop. Opened in Teleop's box while Replay showed, it was out of sight and Play LIVE seemed to do
+// nothing (2026-12-20).
 function askConfirm(kind, arm, title, items, action, onConfirm) {
+  closeConfirm();
+  const box = document.body.dataset.tab === 'replay' ? 'r' : 't';
   pendingConfirm = { kind, arm };
-  $('t-confirm-title').textContent = title;
-  $('t-confirm-list').replaceChildren(
+  $(`${box}-confirm-title`).textContent = title;
+  $(`${box}-confirm-list`).replaceChildren(
     ...items.map((text) => Object.assign(document.createElement('li'), { textContent: text })),
   );
-  const go = $('t-confirm-go');
+  const go = $(`${box}-confirm-go`);
   go.textContent = action;
   go.onclick = () => {
     closeConfirm();
     onConfirm();
   };
-  $('t-confirm').hidden = false;
-  $('t-confirm-cancel').focus();
+  $(`${box}-confirm`).hidden = false;
+  $(`${box}-confirm`).scrollIntoView?.({ block: 'nearest' });
+  $(`${box}-confirm-cancel`).focus();
 }
 function closeConfirm() {
   pendingConfirm = null;
   $('t-confirm').hidden = true;
+  $('r-confirm').hidden = true;
 }
 $('t-confirm-cancel').onclick = closeConfirm;
+$('r-confirm-cancel').onclick = closeConfirm;
 $('teleop-session').onclick = () => {
   pedalControls.setTest(false);
   const t = last?.teleop;
@@ -2766,14 +3173,17 @@ $('teleop-session').onclick = () => {
   }
   const choice = t?.receiver_choice || { mode: 'virtual' };
   const headsetDrives = teleopView(t).cards.headset,
-    input = headsetDrives ? { headset: true } : {};
+    agentDrives = teleopView(t).cards.agent,
+    input = headsetDrives ? { headset: true } : agentDrives ? { agent: true } : {};
   if (choice.mode !== 'live') {
     act(
       '/api/helm/teleop/start',
       input,
       headsetDrives
         ? "Starting: loading the collision model and the headset's grab and drag."
-        : 'Starting: loading the collision model and opening the leaders.',
+        : agentDrives
+          ? "Starting: loading the collision model and the agent's input."
+          : 'Starting: loading the collision model and opening the leaders.',
     );
     return;
   }
@@ -2786,6 +3196,11 @@ $('teleop-session').onclick = () => {
     'alignment speed: the forearm swings forward, then up, and the gripper ends level about 28 cm ahead and 24 cm ' +
     'higher. Keep the space in front of the hands clear. Then a held grip drags its arm as the hand moves, at 1:1; ' +
     'letting go holds it. B or Y holds.';
+  // The Agent input: an AI agent drives the arms through Helm's MCP endpoint once the motors are enabled.
+  const agentLine =
+    'An AI agent drives the arms after you Enable (E): it engages, moves in small steps each checked against the ' +
+    'joint ranges, its speed (at most 0.4 rad/s) and the arms, mast and head, but not the table or objects. Stay at ' +
+    'the robot: Hold (T), Return (X), Disable (H) and the foot switch stay yours.';
   if (arm === 'head') {
     askConfirm(
       'start',
@@ -2823,6 +3238,7 @@ $('teleop-session').onclick = () => {
           : 'Collision checks of one arm against the other are enforced: a move that could bring them together is ' +
             'slowed, else held. The hands stop about 30 cm apart. Nothing checks the arms against the body.',
         ...(headsetDrives ? [headsetLine] : []),
+        ...(agentDrives ? [agentLine] : []),
       ],
       'Start LIVE on both arms',
       () =>
@@ -2847,6 +3263,7 @@ $('teleop-session').onclick = () => {
         ? 'Collision detection is disabled. Nothing checks the arm against the body or the other arm.'
         : 'Collision checks are advisory: nothing stops the arm from reaching the body or the other arm.',
       ...(headsetDrives ? [headsetLine] : []),
+      ...(agentDrives ? [agentLine] : []),
     ],
     `Start LIVE on the ${arm} arm`,
     () =>
@@ -2858,21 +3275,21 @@ $('teleop-session').onclick = () => {
   );
 };
 
-// Replay on Minerva (the Replay tab): the episode drives the arms in a teleop session, started as Start session
-// starts one, with the live confirmation. Teleop then shows the live cameras beside the replay's recorded frames.
-function startReplay(episode, speed, label) {
+// Play on Minerva (Replay's ON THE ARMS): a session whose replay starts on one press. Helm powers the arms (Idle),
+// holds them (Enable) and engages them (Engage), each once the one before has held, as the operator's own presses would;
+// then Replay's controls play, pause, seek, change the speed and the episode. It stays on Replay.
+function startReplay(episode, speed, label, { loop = 'off', playlist = [] } = {}) {
   const t = last?.teleop;
   if (!t || ['running', 'starting'].includes(t.phase)) return;
   pedalControls.setTest(false);
-  showTab('teleop');
-  const replay = { episode, speed };
+  const replay = { episode, speed, play: true, loop, ...(loop === 'list' ? { playlist } : {}) };
   const choice = t.receiver_choice || { mode: 'virtual' };
   if (choice.mode !== 'live') {
-    act('/api/helm/teleop/start', { replay }, `Starting the replay of ${label} at ${speed}×: no motors move.`);
+    act('/api/helm/teleop/start', { replay }, `Playing ${label} at ${speed}×: no motors move.`);
     return;
   }
   if (choice.arm === 'head') {
-    say('A replay drives the arms: choose Left, Right or Both first.', 'bad');
+    say('A replay drives the arms: choose Left, Right or Both in Teleop first.', 'bad');
     return;
   }
   const arm = choice.arm,
@@ -2881,25 +3298,28 @@ function startReplay(episode, speed, label) {
   askConfirm(
     'start',
     arm,
-    `Replay ${label} LIVE on ${arms} at ${speed}×?`,
+    `Play ${label} LIVE on ${arms} at ${speed}×?`,
     [
-      `${arm === 'both' ? "Both arms'" : `The ${arm} arm's`} motors are powered when you press Idle (I).`,
+      `${arm === 'both' ? 'Both arms hang' : `The ${arm} arm hangs`} straight down in the reference pose, untouched.`,
       'The foot switch (e-stop) is in reach.',
-      `${arm === 'both' ? 'Both arms hang' : `The ${arm} arm hangs`} straight down in the reference pose, untouched until Idle.`,
-      "Engage (T) first moves the arms to the episode's first frame at the alignment speed; then they repeat the " +
-        "demonstration's motion, grippers included. Set the workspace up as it was recorded and stand clear.",
+      `On this one press Helm powers ${arms}, holds ${arm === 'both' ? 'them' : 'it'}, then moves ` +
+        `${arm === 'both' ? 'them' : 'it'} to the episode's first frame at the alignment speed and plays it, ` +
+        'grippers included. Set the workspace up as it was recorded and stand clear.',
+      'Pause holds the frame; dragging the timeline or playing another episode moves the arms there at the ' +
+        'alignment speed. Return (X) lowers them; Disable (H) cuts their torque.' +
+        (loop !== 'off' ? ' It loops until you pause, hold or stop it.' : ''),
       direct
         ? 'Collision detection is disabled. Nothing checks the arms against each other or the body.'
         : arm === 'both'
           ? 'The two-arm collision bound is enforced as in teleop. Nothing checks the arms against the body.'
           : 'Collision checks are advisory: nothing stops the arm from reaching the body or the other arm.',
     ],
-    `Replay LIVE on ${arms}`,
+    `Play LIVE on ${arms}`,
     () =>
       act(
         '/api/helm/teleop/start',
         { confirm: true, replay },
-        `Starting the replay LIVE on ${arms}: checking that ${arm === 'both' ? 'they are' : 'it is'} still and in the reference pose, then the receiver.`,
+        `Starting ${label} LIVE on ${arms}: checking that ${arm === 'both' ? 'they are' : 'it is'} still and in the reference pose, then the receiver.`,
       ),
   );
 }
@@ -2921,16 +3341,28 @@ async function refreshPolicies(explicit = false) {
   const select = $('t-policy-choice'),
     chosen = select.value;
   select.replaceChildren(
-    ...policyOptions(policyListing).map((option) =>
-      Object.assign(document.createElement('option'), {
+    ...policyOptions(policyListing).map((option) => {
+      const el = Object.assign(document.createElement('option'), {
         value: option.value,
         textContent: option.label,
         disabled: option.disabled,
         title: option.title || '',
-      }),
-    ),
+      });
+      if (option.task) el.dataset.task = option.task;
+      return el;
+    }),
   );
   if ([...select.options].some((option) => option.value === chosen && !option.disabled)) select.value = chosen;
+  syncPolicyTaskPlaceholder();
+}
+
+function syncPolicyTaskPlaceholder() {
+  const select = $('t-policy-choice'),
+    selected = select.selectedOptions?.[0],
+    defaultTask = selected?.dataset?.task || '';
+  $('t-policy-task').placeholder = defaultTask
+    ? `Default task: ${defaultTask}`
+    : "Task instruction (uses the policy's default when blank)";
 }
 
 function renderPolicy(t, policyMode, active) {
@@ -2939,7 +3371,11 @@ function renderPolicy(t, policyMode, active) {
   $('t-policy').hidden = !policyMode;
   if (!policyMode) return;
   const policy = t.policy,
-    label = switchLabel(t.state, policy);
+    label = switchLabel(t.state, policy),
+    rec = t.task?.recording || {},
+    recActive = rec.active === true || ['starting', 'recording', 'stopping', 'finishing'].includes(rec.state),
+    canSwitch =
+      canSwitchPolicyTask(t.state, policy, recActive) && t.phase === 'running' && !t.fault && !t.recording_fault;
   $('t-policy-title').textContent = policy.policy || policyLabel(policy.spec);
   $('t-policy-stats').textContent = policyStats(policy);
   // Policy corrections: who drives, and O as a button (pedal B does it while the arms follow).
@@ -2948,6 +3384,10 @@ function renderPolicy(t, policyMode, active) {
   $('t-policy-switch').hidden = !label;
   $('t-policy-switch').disabled = t.phase !== 'running' || !!t.fault || !!t.recording_fault;
   if (label) $('t-policy-switch').textContent = label;
+  const liveTask = $('t-policy-live-task');
+  liveTask.disabled = !canSwitch;
+  if (document.activeElement !== liveTask) liveTask.value = policy.task || '';
+  $('t-policy-task-apply').disabled = !canSwitch;
   $('t-policy-note').textContent = policyNote(t.state, policy);
   $('t-policy-error').hidden = !policy.error;
   $('t-policy-error').textContent = policy.error || '';
@@ -2958,7 +3398,8 @@ function startPolicy(spec) {
   if (!t || !spec || ['running', 'starting'].includes(t.phase)) return;
   pedalControls.setTest(false);
   const label = policyLabel(spec),
-    policy = { policy: spec, takeover: true }; // Policy corrections: leaders connected.
+    task = ($('t-policy-task').value || '').trim(),
+    policy = { policy: spec, takeover: true, ...(task ? { task } : {}) }; // Policy corrections: leaders connected.
   const choice = t.receiver_choice || { mode: 'virtual' };
   if (choice.mode !== 'live') {
     act('/api/helm/teleop/start', { policy }, `Starting the policy ${label}: no motors move.`);
@@ -3005,7 +3446,22 @@ function startPolicy(spec) {
 }
 $('t-policy-refresh').onclick = () => refreshPolicies(true);
 $('t-policy-switch').onclick = () => sendKey('O');
+$('t-policy-task-apply').onclick = () => {
+  const task = ($('t-policy-live-task').value || '').trim();
+  if (!task) {
+    say('Enter a non-empty task instruction first.', 'bad');
+    return;
+  }
+  act('/api/helm/teleop/policy_task', { task }, `Switched policy task to: ${task}`);
+};
+$('t-policy-live-task').addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' && !$('t-policy-task-apply').disabled) {
+    event.preventDefault();
+    $('t-policy-task-apply').click();
+  }
+});
 $('t-policy-choice').onchange = () => {
+  syncPolicyTaskPlaceholder();
   if (last) renderTeleop(last.teleop);
 }; // Start session needs a choice.
 for (const button of document.querySelectorAll('#t-mode button')) {
@@ -3227,7 +3683,6 @@ function renderTune(u, state) {
   const session = $('u-session');
   session.textContent = running ? 'Stop session' : live ? 'Start LIVE sweep' : 'Start sweep';
   session.disabled = u.phase === 'starting';
-  $('u-return').disabled = running || !live || choice.arm === 'head'; // The head has no return yet.
   if (tuneConfirm && running) closeTuneConfirm();
 
   const container = $('tune-results');
@@ -3270,37 +3725,6 @@ $('u-save').onclick = () => {
     { motors },
     `Saved ${motors.length} joint${motors.length > 1 ? 's' : ''} to the servo calibration; live teleop uses it from its next session. Deploy before the next Minerva Check: the release carries config/devices.`,
   );
-};
-$('u-return').onclick = () => {
-  const arm = (last?.tune?.receiver_choice || { arm: 'right' }).arm;
-  act('/api/helm/tune/return', { arm }, () => {
-    const offer = last?.tune?.return_offer;
-    const moving = (offer?.joints || []).filter((joint) => joint.moves);
-    if (!moving.length) return `The ${arm} arm is already at its reference.`;
-    const other = arm === 'left' ? 'right' : 'left';
-    const offsets = moving.map(
-      (joint) => `${joint.label} ${joint.offset >= 0 ? '+' : ''}${joint.offset.toFixed(2)} rad`,
-    );
-    askTune(
-      `Return the ${arm} arm to its reference?`,
-      [
-        'The 3D view shows the arm as its drives read it now. Compare it with the real arm: they must match.',
-        `Off its reference: ${offsets.join(', ')}.`,
-        `The whole arm returns together along one line, the joint farthest out at ${offer.speed} rad/s: about ` +
-          `${Math.ceil(offer.seconds)} s. Then the arm is disabled, hanging.`,
-        "The foot switch (e-stop) is in your hand throughout, and the arm's path is clear.",
-        `The ${other} arm stays disabled. Helm disconnects from the motors to start.`,
-      ],
-      `Return the ${arm} arm`,
-      () =>
-        act(
-          '/api/helm/tune/return',
-          { arm, confirm: true },
-          `Returning the ${arm} arm: checking it is still where you confirmed it.`,
-        ),
-    );
-    return 'Compare the 3D view with the arm, then confirm.';
-  });
 };
 $('u-session').onclick = () => {
   const u = last?.tune;
@@ -3401,6 +3825,8 @@ function askCheck(arm) {
 function showTab(name) {
   const chosen = document.querySelector(`.tab[data-tab=${name}]`);
   if (!chosen || chosen.disabled) name = 'check';
+  // A live confirmation belongs to the tab it was asked on: leaving it answers no, rather than leave it open unseen.
+  if (pendingConfirm && document.body.dataset.tab !== name) closeConfirm();
   document.body.dataset.tab = name;
   for (const tab of document.querySelectorAll('.tab[data-tab]')) {
     if (tab.dataset.tab === name) tab.setAttribute('aria-current', 'page');
@@ -3464,6 +3890,7 @@ function renderPedals() {
   for (const button of document.querySelectorAll('[data-pedal]')) {
     const offer = pedalControls.offer(button.dataset.pedal);
     button.disabled = !offer.enabled;
+    button.dataset.action = offer.action || '';
     button.querySelector('span').textContent =
       offer.label || { a: 'Record', b: 'Pause / resume', c: 'Next stage' }[button.dataset.pedal];
     button.title =
@@ -3492,14 +3919,22 @@ function renderPedals() {
   $('pedal-test-note').textContent = pedalControls.canTest()
     ? 'The test sends nothing to Minerva. It works only while no session runs, and ends when you leave this page.'
     : 'Stop the session to test the pedals: during a session they act.';
-  const warning = pedalControls.state?.teleop?.pedals?.actions?.c?.warning;
+  const refused = performance.now() < pedalNotice.until ? pedalNotice.text : '';
+  const warning = refused || pedalControls.state?.teleop?.pedals?.actions?.c?.warning;
   $('pedal-warning').hidden = !warning;
   $('pedal-warning').textContent = warning || '';
+  $('pedal-warning').className = refused ? 'bad' : 'warn';
 }
+// Why the last press did nothing, right under the pedals for a few seconds.
+let pedalNotice = { text: '', until: -Infinity };
 const pedalControls = new PedalControls({
   request,
   onState: render,
-  onError: (message) => say(message, 'bad'),
+  onError: (message) => {
+    pedalNotice = { text: message, until: performance.now() + 6000 };
+    say(message, 'bad');
+    renderPedals();
+  },
   onChange: renderPedals,
   context: () => ({
     tab: document.body.dataset.tab,
@@ -3596,7 +4031,7 @@ function renderGlobalControls(state) {
     !!state.teleop?.recording_fault ||
     !['HOLD', 'ENGAGING', 'TELEOP'].includes(state.teleop?.state);
   $('global-hold').innerHTML = ENGAGED.includes(state.teleop?.state) ? 'Hold <kbd>T</kbd>' : 'Engage <kbd>T</kbd>';
-  $('global-shutdown').disabled = !sweeping && (!running || !!state.teleop?.fault);
+  $('global-shutdown').disabled = !sweeping && !running; // Return (X) lowers a held arm after a fault too.
   $('global-disable').disabled = !visible;
 }
 $('global-hold').onclick = () => sendKey('T');
@@ -3636,11 +4071,19 @@ replayView = new ReplayView({
     reviewStatus: $('replay-review-status'),
     live: $('replay-live'),
     liveReceiver: $('replay-live-receiver'),
-    liveSpeed: $('replay-live-speed'),
     liveStart: $('replay-live-start'),
+    liveLoop: $('replay-live-loop'),
+    liveNow: $('replay-live-now'),
+    liveSession: $('replay-live-session'),
+    liveReturn: $('replay-live-return'),
+    liveDisable: $('replay-live-disable'),
+    liveStop: $('replay-live-stop'),
     liveStatus: $('replay-live-status'),
+    stage: $('replay-stage'),
   },
   onLive: startReplay,
+  onKey: (key) => sendKey(key),
+  onStop: () => $('teleop-session').onclick(),
 });
 replayView.subscribe((view) => {
   replayPose = replayTelemetry(view, last?.telemetry, ++replaySequence);
@@ -3664,6 +4107,16 @@ try {
 } catch {
   showTab('check');
 }
+// A link to one recording opens it in Replay, once: the address goes back to Helm's own.
+function openLinkedReplay() {
+  const episode = linkedEpisode(location.hash);
+  if (!episode) return;
+  history.replaceState(null, '', location.pathname + location.search);
+  showTab('replay');
+  replayView.load(episode);
+}
+addEventListener('hashchange', openLinkedReplay);
+openLinkedReplay();
 
 $('connect').onclick = () => {
   const viewing = last?.live_view ? last.live_view.enabled : last?.link?.running;
@@ -3692,12 +4145,24 @@ setTimeout(() => {
 }, 15000);
 
 async function poll() {
+  let state = null;
   try {
-    if (!busy) render(await request('/api/helm/state'));
+    if (!busy) state = await request('/api/helm/state');
   } catch (error) {
     document.body.dataset.feed = 'fault';
     pedalControls.disconnect();
     $('feed-text').textContent = 'Helm server unreachable';
+  }
+  if (state) {
+    try {
+      render(state);
+    } catch (error) {
+      // Helm answered and this page could not draw it: say so, not that the server is gone (2026-12-15: a stale
+      // element in the Tune tab threw on every poll, and the page said the server was unreachable).
+      console.error('Helm page error', error);
+      document.body.dataset.feed = 'fault';
+      $('feed-text').textContent = `Helm page error: ${error.message}. Reload the page`;
+    }
   }
   setTimeout(poll, 250);
 }

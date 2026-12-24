@@ -66,6 +66,7 @@ class ScriptedWorker:
         self.policy, self.delay, self.silent, self.closed = policy, delay, False, False
         policy.reset(SimpleNamespace(joint_names=tuple(names), index=0, **context))
         self.info = {'name': policy.name, 'action_dt': policy.action_dt, 'camera_roles': [], 'describe': None}
+        self.info['start_pose'] = [0.3] * len(names)  # Only a simulation starts from it (teleop.policy_source).
         self.queue = []
 
     def ready(self, timeout_s=None):
@@ -159,6 +160,7 @@ def test_enable_previews_engage_aligns_and_the_arms_follow_the_chunks_despite_la
     core, clock, sway = policy.core, policy.clock, policy.sway
     run(core, clock, 'I', until=lambda c: state(c) == 'IDLE')
     assert core.source.requests == 0  # Nothing asked before Enable.
+    assert core.source.start is None  # Off a simulation the arms align to the policy's own first action, as ever.
     run(core, clock, 'E', until=lambda c: state(c) == 'HOLD')
     run(core, clock, until=lambda c: c.source.aligned is not None, limit=20)  # Enable previews its first action.
     view = core.status_view()['policy']
@@ -201,6 +203,35 @@ def test_hold_pauses_and_engage_aligns_anew_and_only_a_labelling_capture_records
         assert core._capture_label() == {'authority': 'policy', 'lifecycle': 'TELEOP'}
     finally:
         core.task_capture = None
+
+
+def test_a_policy_just_past_a_joints_end_is_held_at_it_and_followed_on(policy, monkeypatch):
+    """The first ACT policy on the arms was stopped after 0.6 s: it closed the left gripper 0.075 rad past its end
+    (2026-12-21). Its demonstrations rest at the ends, as the leaders' own targets do."""
+    core, clock, sway = policy.core, policy.clock, policy.sway
+    if state(core) != 'TELEOP':
+        pytest.skip('needs the previous test to leave the policy following')
+    usable = {row['motor']: row['usable'] for row in core.derived['report']}
+    gripper, wrist, at = policy.names.index('left_gripper'), policy.names.index('left_arm_j6'), sway.at
+    low, high = usable['left_gripper'][0], usable['left_arm_j6'][1]
+    limits = {joint['name']: joint for joint in core.derived['config']['joints']}
+    assert low - 0.075 < limits['left_gripper']['lower'] and high + 0.06 > limits['left_arm_j6']['upper']
+
+    def past(t):
+        q = at(t)
+        q[gripper], q[wrist] = low - 0.075, high + 0.06
+        return q
+
+    monkeypatch.setattr(sway, 'at', past)
+    run(core, clock, seconds=6.0)  # run() refuses any fault.
+    assert state(core) == 'TELEOP' and core.source.stale_cycles == 0
+    assert set(core.status_view()['policy']['at_end']) == {'left_gripper', 'left_arm_j6'}
+    where = measured(core)
+    assert where['left_gripper'] >= low - 0.01 and where['left_arm_j6'] <= high + 0.01  # At their ends, not past.
+    assert abs(where['left_arm_j6'] - high) < 0.05
+    monkeypatch.setattr(sway, 'at', at)
+    run(core, clock, seconds=6.0)  # And back inside.
+    assert state(core) == 'TELEOP' and core.status_view()['policy']['at_end'] == []
 
 
 def test_a_policy_that_stops_answering_leaves_the_arms_held(policy):

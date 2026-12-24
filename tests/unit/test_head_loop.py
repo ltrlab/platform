@@ -113,3 +113,24 @@ def test_the_heads_thread_moves_off_the_arms_cpus_before_its_first_cycle():
         assert wait_for(lambda: head.cycles >= 2) and loop.placement == []
     finally:
         loop.stop()
+
+
+def test_the_heads_thread_runs_real_time_where_the_robot_user_may(monkeypatch):
+    # Beside the cameras at normal priority the head's thread was preempted 10 times in one 54 ms cycle and the head
+    # faulted (2026-12-14): it asks for SCHED_FIFO for itself (control.scheduling.prefer_realtime).
+    from robot_platform.control import scheduling
+
+    asked = []
+    monkeypatch.setattr(
+        scheduling,
+        'prefer_realtime',
+        lambda priority, pid=None: asked.append((priority, pid, threading.get_ident())) or ['fifo_20'],
+    )
+    head = Head()
+    loop = HeadLoop(head, placement=lambda: ['background_cpus']).start()
+    try:
+        assert wait_for(lambda: head.cycles >= 1)
+        assert loop.placement == ['background_cpus', 'fifo_20']
+        assert asked == [(scheduling.HEAD_LOOP_PRIORITY, None, loop._thread.ident)]  # Its own thread, nothing else.
+    finally:
+        loop.stop()

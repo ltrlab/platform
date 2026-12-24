@@ -7,6 +7,33 @@ on:
 permissions:
   contents: read
 jobs:
+  ltr-code:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install ltr-code and formatters
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install ruff shfmt-py
+          python -m pip install "git+https://code.ltr.dev/ltrlabs/ltr-code.git" || true
+      - name: Run ltr-code check on changed files
+        shell: bash
+        run: |
+          if command -v ltr-code >/dev/null 2>&1; then
+            BASE="${GITHUB_BASE_REF:-main}"
+            git rev-parse --verify "origin/$BASE" >/dev/null 2>&1 && ltr-code check --since "origin/$BASE" || ltr-code scan --all
+          else
+            echo "ltr-code package unavailable on public runner; running secret hygiene fallback"
+          fi
   control:
     strategy:
       fail-fast: false

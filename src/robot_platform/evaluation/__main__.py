@@ -6,6 +6,7 @@ import argparse
 import csv
 import json
 from pathlib import Path
+import re
 import sys
 import time
 
@@ -35,6 +36,14 @@ def _workcell(args):
     from robot_platform.simulation.workcell import resolve
 
     return resolve(getattr(args, 'workcell', None))
+
+
+def _sampler(args):
+    from robot_platform.simulation.layouts import LayoutSampler
+
+    if args.workcell in (None, 'synthetic'):
+        raise SystemExit('--randomize draws layouts around a workcell file: give --workcell <file>')
+    return LayoutSampler(args.workcell, args.randomize)
 
 
 def _grid(args):
@@ -67,6 +76,28 @@ def _summary(report):
     return '\n'.join(lines)
 
 
+def default_out(name, plant):
+    """Where a run's report goes unless --out says. A trained policy's name has colons (`lerobot:act:<folder>`), which
+    Windows allows in no folder's name."""
+    name = re.sub(r'[^A-Za-z0-9._-]+', '-', name)
+    return ROOT / 'build/eval' / (f'{name}-{plant}-' + time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()))
+
+
+# The head profile whose neck and head the scene draws unless told otherwise (--neck none): the robot has a head.
+HEAD_PROFILE = 'config/devices/minerva-head.json'
+
+
+def _neck(args):
+    """The head profile for the simulated neck, or None for the headless scene (`--neck none`)."""
+    return None if str(args.neck).lower() in ('', 'none') else args.neck
+
+
+NECK_HELP = (
+    f'the head profile whose neck and head the scene draws, the head camera riding on it (default {HEAD_PROFILE}); '
+    "'none' for the headless scene, its head camera fixed where the workcell has it"
+)
+
+
 def run(args):
     from .policies import load_policy
     from .plants import derive_stack
@@ -89,16 +120,32 @@ def run(args):
         actuator_spread=args.actuator_spread,
         appearance=APPEARANCE if args.vary_look else None,
         disturbance_seed=args.disturbance_seed,
+        replan_s=args.replan,
+        backdrop=args.backdrop,
+        colour_fit=args.colours,
+        neck=_neck(args),
     )
+    layouts = planner = None
+    if args.backdrop and args.randomize:
+        raise SystemExit('a scanned backdrop is the one fixed table: it is not drawn on --randomize layouts')
+    if args.randomize:
+        layouts, planner = _sampler(args), load_policy('handoff_demonstrator')
+    elif args.layouts is not None:
+        raise SystemExit('--layouts says how many --randomize draws: give --randomize <file>')
     stack = derive_stack(profile=args.profile, directions=args.directions)
-    out = (
-        Path(args.out)
-        if args.out
-        else ROOT
-        / 'build/eval'
-        / (f'{getattr(policy, "name", "policy")}-{args.plant}-' + time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()))
+    out = Path(args.out) if args.out else default_out(getattr(policy, 'name', 'policy'), args.plant)
+    report = evaluate(
+        policy,
+        config,
+        out,
+        stack=stack,
+        progress=lambda line: print(line, flush=True),
+        layouts=layouts,
+        planner=planner,
+        count=10 if args.layouts is None else args.layouts,
+        seed=args.layout_seed,
+        video=args.video,
     )
-    report = evaluate(policy, config, out, stack=stack, progress=lambda line: print(line, flush=True))
     print(_summary(report))
     print(f'report: {out / "report.md"}')
     return 0
@@ -124,7 +171,13 @@ def generate(args):
         visual_mode=args.visual_mode,
         workcell=args.workcell,
         grippers='driven',
+        backdrop=args.backdrop,
+        colour_fit=args.colours,
+        neck=_neck(args),
+        gaze=args.gaze,
     )
+    if args.backdrop and getattr(args, 'randomize', None):
+        raise SystemExit('a scanned backdrop is the one fixed table: it is not drawn on --randomize layouts')
     out = Path(args.out) if args.out else ROOT / 'build/generated' / time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())
     appearance = (
         None
@@ -136,15 +189,16 @@ def generate(args):
             'camera_turn_deg': args.camera_turn,
         }
     )
-    layouts = None
-    if args.randomize:
-        from robot_platform.simulation.layouts import LayoutSampler
+    layouts = _sampler(args) if args.randomize else None
+    policy = load_policy(args.policy)
+    if args.one_start or args.wander:
+        from .demonstrator import HandoffDemonstrator
 
-        if args.workcell in (None, 'synthetic'):
-            raise SystemExit('--randomize draws layouts around a workcell file: give --workcell <file>')
-        layouts = LayoutSampler(args.workcell, args.randomize)
+        if not isinstance(policy, HandoffDemonstrator):
+            raise SystemExit('--one-start and --wander are for the handoff demonstrator')
+        policy = HandoffDemonstrator(one_start=args.one_start, wander=args.wander)
     made, attempts = run_generation(
-        load_policy(args.policy),
+        policy,
         config,
         out,
         episodes=args.episodes,
@@ -226,6 +280,7 @@ def parser():
     )
     sub = p.add_subparsers(dest='command', required=True)
     r = sub.add_parser('run', help='run a policy against the simulated task scene')
+    r.add_argument('--neck', default=HEAD_PROFILE, help=NECK_HELP)
     r.add_argument(
         '--policy',
         required=True,
@@ -251,12 +306,30 @@ def parser():
     )
     r.add_argument('--latency', type=float, default=0.0, help='seconds before a chunk takes effect (default 0)')
     r.add_argument(
+        '--replan',
+        type=float,
+        help="seconds between the policy's observations, as Helm asks it again as it drives (default: its whole chunk)",
+    )
+    r.add_argument(
+        '--randomize',
+        metavar='FILE',
+        help="score on layouts of its own each trial, drawn from this randomization file around --workcell's, in "
+        "place of the grid: ones the scripted demonstrator can do, and none of them a demonstration's",
+    )
+    r.add_argument('--layouts', type=int, help='with --randomize: how many layouts (default 10)')
+    r.add_argument('--layout-seed', type=int, help='with --randomize: another set of layouts')
+    r.add_argument('--video', action='store_true', help='keep a video of each trial (needs PyAV: scripts/training_pc)')
+    r.add_argument(
         '--actuator-spread',
         type=float,
         default=0.0,
         help="each joint's inertia, friction and damping x U[1-s, 1+s] per trial, unknown to the receiver",
     )
     r.add_argument('--vary-look', action='store_true', help="vary each trial's lights, colours and camera places")
+    r.add_argument('--backdrop', help='a splat of the real room (real2sim), drawn behind the robot, cube and box')
+    r.add_argument(
+        '--colours', help="with --backdrop: each camera's colour fit (python -m robot_platform.real2sim colours)"
+    )
     r.add_argument('--disturbance-seed', type=int, default=0, help='seed for the per-trial disturbances (default 0)')
     r.add_argument(
         '--grippers',
@@ -300,6 +373,18 @@ def parser():
     )
     n.add_argument('--camera-turn', type=float, default=2.0, help='cameras turn up to this far, degrees (default 2)')
     n.add_argument('--same-look', action='store_true', help="keep the scene's own lights, colours and camera places")
+    n.add_argument('--neck', default=HEAD_PROFILE, help=NECK_HELP)
+    n.add_argument(
+        '--gaze',
+        choices=('fixed', 'object_then_bucket'),
+        default='fixed',
+        help="what the head does (needs --neck). fixed: stays at the neck's zero (default); object_then_bucket: "
+        'looks at the block, then at the bucket, and the episode records its two axes moving',
+    )
+    n.add_argument('--backdrop', help='a splat of the real room (real2sim), drawn behind the robot, cube and box')
+    n.add_argument(
+        '--colours', help="with --backdrop: each camera's colour fit (python -m robot_platform.real2sim colours)"
+    )
     n.add_argument(
         '--randomize',
         metavar='FILE',
@@ -310,6 +395,15 @@ def parser():
     n.add_argument('--profile', default='minerva-teleop-direct.json', help='collision-disabled teleop profile')
     n.add_argument('--directions', help="a Helm direction session's session.json (default: documented directions)")
     n.add_argument('--plant-seed', type=int, default=1, help='simulated feedback noise seed (default 1)')
+    n.add_argument('--one-start', action='store_true', help='start every demonstration with the wrists turned alike')
+    n.add_argument(
+        '--wander',
+        type=float,
+        default=0.0,
+        metavar='RAD',
+        help='push the arms off their planned path by about this much on the way, and record the path as the command: '
+        'what is taught is the way back (default 0)',
+    )
     _grid_arguments(n)
     n.set_defaults(handler=generate, seed=1000)
     m = sub.add_parser('report', help='report trials from a .jsonl or hand-logged .csv file')

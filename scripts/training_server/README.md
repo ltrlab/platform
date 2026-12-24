@@ -19,16 +19,23 @@ files into `$AIZEE_SIM/bin`: the launchers call their helpers there.
 | `.venv`, `.venv-train`, `.venv-lerobot` | Simulation; the in-house trainer (torch); LeRobot (`setup_lerobot.sh`). |
 | `gen/`, `ckpt/`, `logs/`, `data/`, `export/`, `eval/`, `tb/` | Generated episodes, checkpoints, logs, datasets, exports, evaluations, TensorBoard. |
 
-## Real demonstrations: LeRobot and ACT
+## Real demonstrations: LeRobot, ACT, SmolVLA and GR00T
 
 1. Export kept episodes on any machine with the repository: `python -m robot_platform.data.lerobot_export`
    ([DATASET_PIPELINE.md](../../docs/data/DATASET_PIPELINE.md), [EPISODE_FORMAT.md](../../docs/data/EPISODE_FORMAT.md)).
+   Each episode keeps its recorded `language_instruction` (falling back to `--task`), and `meta/modality.json` is
+   written alongside `meta/minerva_provenance.json` for Isaac GR00T.
 2. `setup_lerobot.sh` builds `.venv-lerobot`: LeRobot at openpi's pinned revision `0cf8648` (dataset format v2.1), with
    the av, datasets and huggingface-hub versions that revision needs.
 3. `check_lerobot_dataset.py <dataset> <source episode>` loads the export with LeRobot itself and compares sampled frames
    with the source episode: timestamps, state, action, format 9's extras and decoded video quality.
 4. `train_act.sh` trains ACT in tmux; its defaults are those of a 200-step smoke run, so set `STEPS`.
-5. `python -m robot_platform.data.lerobot_policy export` turns a checkpoint into the TorchScript policy the robot loads.
+5. `python -m robot_platform.data.lerobot_policy export` turns an ACT checkpoint into the TorchScript policy the robot
+   loads locally.
+6. `setup_smolvla.sh` and `train_smolvla.sh` build an isolated `.venv-smolvla` and fine-tune SmolVLA on a single- or
+   multi-task Minerva LeRobot dataset.
+7. `serve_remote_policy.sh` serves SmolVLA, Isaac GR00T or `hold_still` over ZeroMQ on a LAN GPU machine (e.g. a 10 GB
+   RTX 3080) for Minerva's `remote_policy` worker.
 
 ## Simulation: generation, training and evaluation
 

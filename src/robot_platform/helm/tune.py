@@ -24,7 +24,7 @@ import time
 
 from robot_platform.control.guarded_config import arm_subset, derive_receiver, fit_motor_ranges, motion_settings
 from robot_platform.control.servo_calibration import load_servo, save_servo, servo_path  # noqa: F401 (re-exported)
-from robot_platform.control.scheduling import prefer_responsive
+from robot_platform.control.scheduling import RECEIVER_PRIORITY, prefer_realtime, prefer_responsive
 from .limits import utc_now
 from robot_platform.control.guarded import GuardRejected
 from robot_platform.control.live_receiver import trip_text
@@ -147,6 +147,7 @@ class TuneCore:
 
         harness = NativeControlHarness(config, initial)
         self.scheduling['receiver'] = prefer_responsive(harness.process.pid)
+        self.scheduling['receiver_realtime'] = prefer_realtime(RECEIVER_PRIORITY, harness.process.pid)
         harness.step(0)
         harness.timeout_s = 0.035
         return harness
@@ -1035,7 +1036,6 @@ class TuneSession:
         self._load_head()
         self._guides = 0  # Views that carried the arm's pose: the 3D view's sequence.
         self._start_pose = None  # A return's confirmed pose, while it starts.
-        self.offer = None  # The return last shown to the operator (return_offer), until confirmed or replaced.
 
     def _load(self):
         try:
@@ -1080,68 +1080,8 @@ class TuneSession:
             # The head is only jogged (the user, 2026-10-29): turned and tilted down, it reaches its shoulder.
             self.mode = 'jog' if arm == 'head' else 'verify' if verify else 'tune'
 
-    def return_offer(self, arm):
-        """What a return of `arm` to its reference would do, from the stopped link's live readings: each motor's
-        reading, its offset from the reference and whether it moves. The operator confirms it against the arm
-        (the 3D view shows those readings). Refused unless every reading is fresh and inside its swept range."""
-        from robot_platform.control.servo_sweep import RETURNED_RAD, sweep_settings
-
-        helm = self.helm
-        if arm not in ('left', 'right'):
-            raise ValueError('Return the left or right arm')
-        # A resting arm's reading up to 2 s old: the stopped reader's 0.3 s scans plus their round trip sometimes
-        # pass the 0.75 s live-edit limit, which refused a return between two fresh frames (2026-09-30). The
-        # confirm, the live start's stopped scan and the receiver's start gate each check the pose again.
-        if not helm.fresh(limit=2.0):
-            raise ValueError(
-                'Connect to the motors first (Connect, top right): the 3D view then shows the arm '
-                'as its drives read it, to compare with the real arm'
-            )
-        limits = (helm.saved_limits or {}).get('joints') or {}
-        motors = [motor for motor in helm.reference['motors'] if motor['name'].startswith(f'{arm}_')]
-        if any(motor['name'] not in limits for motor in motors):
-            raise ValueError('Save joint limits for every motor in the Limits workspace first')
-        raw = dict(helm.raw or {})
-        joints, outside = [], []
-        for motor in motors:
-            name = motor['name']
-            q, home = raw.get(name), motor['raw_reference_rad']
-            if q is None:
-                raise ValueError(f'No live reading for {helm.labels.get(name, name)}')
-            low, high = limits[name]['min_rad'], limits[name]['max_rad']
-            if not low - 0.05 <= q <= high + 0.05:
-                outside.append(
-                    f'{helm.labels.get(name, name)} reads {q:+.2f} rad, outside its swept {low:+.2f} to {high:+.2f}'
-                )
-            settings = sweep_settings(self.profile, name)
-            joints.append(
-                {
-                    'motor': name,
-                    'label': helm.labels.get(name, name),
-                    'position': q,
-                    'offset': q - home,
-                    'moves': abs(q - home) > RETURNED_RAD,
-                    'speed': settings['characterize_speed'],
-                    'rest_s': settings['rest_s'],
-                }
-            )
-        if outside:
-            raise ValueError(
-                'A reading outside its swept range cannot be trusted to move from: '
-                + '; '.join(outside)
-                + '. Turn that joint back by hand.'
-            )
-        moving = [j for j in joints if j['moves']]
-        # The joints move together along one line: the slowest to arrive at its own speed sets the time.
-        return {
-            'arm': arm,
-            'joints': joints,
-            'speed': max(j['speed'] for j in joints),
-            'seconds': round(max((abs(j['offset']) / j['speed'] + j['rest_s'] for j in moving), default=0.0), 1),
-        }
-
     def start_return(self, arm, pose):
-        """Return `arm` from `pose` ({motor: raw rad}, confirmed by the operator) to its reference, then disable."""
+        """Return `arm` from `pose` ({motor: raw rad}, confirmed: helm.arm_return) to its reference, then disable."""
         with self._lock:
             if self.active:
                 raise ValueError('The sweep is already running')
@@ -1449,7 +1389,6 @@ class TuneSession:
                 results=deepcopy(self.results),
                 saved=deepcopy(self.saved),
                 saved_error=self.saved_error,
-                return_offer=deepcopy(self.offer),
                 path=str(self.path),
                 head=self._head_state(),
             )

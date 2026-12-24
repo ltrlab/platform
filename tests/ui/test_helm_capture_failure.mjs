@@ -9,6 +9,7 @@ import {
   sessionInput,
   sessionMode,
 } from '../../src/robot_platform/helm/static/teleop_mode.js';
+import { taskView } from '../../src/robot_platform/helm/static/task_view.js';
 
 const source = await fs.readFile(new URL('../../src/robot_platform/helm/static/helm.js', import.meta.url), 'utf8');
 const section = (from, to) => source.slice(source.indexOf(from), source.indexOf(to, source.indexOf(from)));
@@ -23,12 +24,15 @@ const $ = (id) => {
       setAttribute() {},
       append() {},
       replaceChildren() {},
+      dataset: {},
+      querySelector: () => ({ textContent: '' }),
     });
   return elements.get(id);
 };
 const lifecycle = ['I', 'E', 'T', 'H', 'X', undefined].map((key) => ({ dataset: { key }, disabled: false }));
 const context = {
   $,
+  taskView,
   ENGAGED: ['ENGAGING', 'TELEOP'],
   CONTROL_LAWS: {},
   teleopPhase: 'running',
@@ -36,6 +40,7 @@ const context = {
   pendingConfirm: null,
   tcards: new Map(),
   renderManual() {},
+  renderTaskName() {}, // The Task box: test_helm_task_card.mjs.
   replayCard: null,
   replayView: null,
   renderPolicy() {},
@@ -87,14 +92,17 @@ for (const state of ['HOLD', 'ENGAGING', 'TELEOP', 'DISABLED']) {
   assert.equal($('task-error').textContent, 'camera worker exited');
 }
 render({ ...running, task: { ...running.task, recording: { active: true, state: 'recording' } } });
-assert.equal($('task-stop').disabled, true); // Cannot finish/publish after the abort latch.
+assert.equal($('task-record').disabled, true); // Cannot finish/publish after the abort latch.
+assert.equal($('task-record').dataset.action, 'stop_record');
 render({ ...running, recording_fault: null });
 assert.equal(Boolean($('task-record').disabled), false);
 assert.equal($('global-hold').disabled, false);
 assert.ok(lifecycle.every((button) => !button.disabled));
 render({ ...running, fault: 'receiver watchdog expired' });
-assert.equal($('global-shutdown').disabled, true); // Real receiver fault retains its existing recovery path.
+// After a receiver fault Helm holds the arms where the receiver stopped them: Return (X) lowers them once their path
+// is clear, H disables them (2026-12-19: X was disabled while Helm's message asked for it). Nothing else acts.
+assert.equal($('global-shutdown').disabled, false);
 assert.equal($('global-disable').disabled, false);
-assert.equal(lifecycle.find((button) => button.dataset.key === 'H').disabled, false);
-assert.equal(lifecycle.find((button) => button.dataset.key === 'X').disabled, true);
+assert.equal($('global-hold').disabled, true);
+for (const button of lifecycle) assert.equal(button.disabled, !['H', 'X'].includes(button.dataset.key));
 console.log('Helm capture-fault lifecycle, task publication, and emergency controls passed.');

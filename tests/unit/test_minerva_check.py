@@ -50,7 +50,7 @@ class Stream:
 def health(**change):
     report = {
         'time': time.time(),
-        'hostname': 'aizee-rover',
+        'hostname': 'minerva',
         'release': 'x',
         'disk_free_gb': 40.2,
         'memory_available_gb': 5.1,

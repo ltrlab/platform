@@ -8,131 +8,367 @@
       rel="icon"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-1 -1 15 15' shape-rendering='crispEdges'%3E%3Crect x='-1' y='-1' width='15' height='15' fill='%231f5fbf'/%3E%3Cpath fill='%23ffffff' d='M6 0h1v13H6zM0 6h13v1H0zM1 1h1v1H1zM11 1h1v1h-1zM2 2h1v1H2zM10 2h1v1h-1zM4 2h2v1H4zM7 2h2v1H7zM3 3h1v1H3zM9 3h1v1H9zM2 4h1v2H2zM10 4h1v2h-1zM4 4h1v1H4zM8 4h1v1H8zM5 5h1v1H5zM7 5h1v1H7zM2 7h1v2H2zM10 7h1v2h-1zM5 7h1v1H5zM7 7h1v1H7zM4 8h1v1H4zM8 8h1v1H8zM3 9h1v1H3zM9 9h1v1H9zM2 10h1v1H2zM10 10h1v1h-1zM4 10h2v1H4zM7 10h2v1H7zM1 11h1v1H1zM11 11h1v1h-1z'/%3E%3C/svg%3E"
     />
-    <style id="retro-look">
-      /* Helm's RetroUI look (helm.css), self-contained: before a login only the two text fonts are served (helm.server).
-       The look and the day / night choice are the ones Helm saved in this browser (the script below the styles). */
+    <style>
+      /* The login page stands on LTR's night sky, as LTR WIKI's sign-in page does, by day as by night: the picture,
+       pixel stars over it (sky.js), the LTR mark in white with its galaxy turning, and the heading. The form under
+       them is day or night as saved in this browser (the script below the styles). Before
+       a login the server serves this page's own files and nothing else (helm.server, LOGIN_FILES). */
       @font-face {
-        font-family: Minecraft;
-        src: url(/helm/fonts/minecraft-regular.woff2) format('woff2');
-        font-weight: 300 500;
+        font-family: 'Jersey 15';
+        src: url(/helm/fonts/jersey-15.woff2) format('woff2');
+        font-weight: 400;
         font-display: swap;
       }
       @font-face {
-        font-family: Minecraft;
-        src: url(/helm/fonts/minecraft-bold.woff2) format('woff2');
-        font-weight: 600 900;
+        font-family: 'Atkinson Hyperlegible Next';
+        src: url(/helm/fonts/atkinson-hyperlegible-next.woff2) format('woff2');
+        font-weight: 200 800;
         font-display: swap;
       }
+      @font-face {
+        font-family: 'Atkinson Hyperlegible Mono';
+        src: url(/helm/fonts/atkinson-hyperlegible-mono.woff2) format('woff2');
+        font-weight: 200 800;
+        font-display: swap;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html {
+        background: #0b0718;
+      }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        background: #0b0718 url(/helm/brand/sign-in-sky.jpg) center / cover no-repeat fixed;
+      }
+      @media (hover: none) {
+        body {
+          background-attachment: scroll; /* A phone does fixed backgrounds badly, if at all. */
+          background-size: auto 100vh;
+        }
+      }
+      /* The stars, on a veil that dims the picture a little. They take no clicks: the page under them does. */
+      #sky {
+        position: fixed;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        background: rgba(6, 3, 18, 0.34);
+        pointer-events: none;
+      }
+      /* One narrow column, as tall as the window, with what it holds at its middle. */
+      main {
+        position: relative;
+        z-index: 1;
+        display: grid;
+        gap: 22px;
+        align-content: center;
+        max-width: 380px;
+        min-height: 100vh;
+        min-height: 100dvh;
+        margin-inline: auto;
+        padding: 32px 16px 64px;
+      }
+      /* At the top of the card, which robot this is and how it is, as a control panel in the RetroUI look, so nobody
+       takes the page for a website: a flat pixel box in the card's colours with a nameplate (the robot's mark, its name
+       in the heading's type, its unit and host) and four instruments, each a label, a dark window and a legend: a
+       pixel status lamp and three readouts in phosphor figures. Read every 5 s (helm.server's robot_plate). */
+      .plate {
+        display: grid;
+        gap: 10px;
+        padding: 10px;
+        background: var(--panel);
+        border: 3px solid var(--ink);
+        border-image: var(--pix) 1/3px/0 stretch;
+      }
+      .plate .who {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        min-width: 0;
+      }
+      .plate .bot {
+        flex: none;
+        width: 30px;
+        height: 30px;
+        color: var(--blue);
+      }
+      .plate .name {
+        display: block;
+        font:
+          400 30px/1 'Jersey 15',
+          'Arial Narrow',
+          sans-serif;
+      }
+      .plate .unit,
+      .plate .label,
+      .plate .legend {
+        display: block;
+        font:
+          11px/1.3 'Atkinson Hyperlegible Mono',
+          ui-monospace,
+          monospace;
+        color: var(--muted);
+      }
+      .plate .unit {
+        display: grid; /* The unit, and the host under it: each on a line of its own in the narrow card. */
+        overflow-wrap: anywhere;
+      }
+      .plate .gauges {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 6px;
+        margin: 0;
+      }
+      .plate .gauge {
+        display: grid;
+        justify-items: center;
+        gap: 4px;
+        min-width: 0;
+        text-align: center;
+      }
+      .plate .label,
+      .plate .legend {
+        font-size: 10px;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        max-width: 100%;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .plate .legend {
+        margin: 0;
+        min-height: 1.3em;
+      }
+      /* Each instrument's window: a dark pixel box, its figures lit like phosphor in the tone of what they say. */
+      .plate .window {
+        display: grid;
+        place-items: center;
+        width: 100%;
+        height: 36px;
+        margin: 0;
+        background: #0a0e0c;
+        border: 3px solid var(--ink);
+        border-image: var(--pix) 1/3px/0 stretch;
+        font:
+          700 16px/1 'Atkinson Hyperlegible Mono',
+          ui-monospace,
+          monospace;
+        color: #c9f2d8;
+        text-shadow: 0 0 6px rgba(150, 255, 190, 0.45);
+        white-space: nowrap;
+      }
+      .plate [data-long='true'] .window {
+        font-size: 13px; /* A figure longer than four characters (7d 22h): a size down, so it keeps a margin. */
+      }
+      .plate [data-tone='good'] .window {
+        color: #6dff9e;
+        text-shadow: 0 0 7px rgba(109, 255, 158, 0.6);
+      }
+      .plate [data-tone='warn'] .window {
+        color: #ffc44d;
+        text-shadow: 0 0 7px rgba(255, 196, 77, 0.6);
+      }
+      .plate [data-tone='bad'] .window {
+        color: #ff5c6c;
+        text-shadow: 0 0 7px rgba(255, 92, 108, 0.6);
+      }
+      .plate [data-tone='muted'] .window {
+        color: #4e5c54;
+        text-shadow: none;
+      }
+      /* The status lamp: a flat pixel dot, dark until it says something, then in the tone of what it says. */
+      .plate .lamp {
+        width: 16px;
+        height: 16px;
+        color: #2f3a34;
+      }
+      .plate [data-tone='good'] .lamp {
+        color: #6dff9e;
+      }
+      .plate [data-tone='warn'] .lamp {
+        color: #ffc44d;
+      }
+      .plate [data-tone='bad'] .lamp {
+        color: #ff5c6c;
+      }
+      /* The mark glows as one: the letters, and the galaxy drawn over the place the bare logo leaves empty (a box
+       from 54,57 to 278,263 of its 600 by 324). Each ring's arcs travel round it, the inner ones faster. */
+      .logo-mark {
+        position: relative;
+        display: inline-block;
+        justify-self: center;
+        line-height: 0;
+        filter: drop-shadow(0 0 4px rgba(196, 176, 255, 0.9)) drop-shadow(0 0 12px rgba(150, 110, 255, 0.6));
+      }
+      .logo-mark img {
+        display: block;
+        width: 160px;
+        height: 86px;
+      }
+      .logo-mark .galaxy {
+        position: absolute;
+        left: 2.37%;
+        top: 2.53%;
+        width: 50.6%;
+        height: 93.7%;
+        overflow: visible;
+        pointer-events: none;
+        filter: drop-shadow(0 0 2px rgba(214, 198, 255, 0.7)) drop-shadow(0 0 5px rgba(150, 110, 255, 0.45));
+      }
+      .galaxy .ring {
+        animation: galaxy-turn linear infinite;
+      }
+      .galaxy .ring-1 {
+        animation-duration: 28s;
+      }
+      .galaxy .ring-2 {
+        animation-duration: 46s;
+      }
+      .galaxy .ring-3 {
+        animation-duration: 70s;
+      }
+      .galaxy .ring-4 {
+        animation-duration: 100s;
+      }
+      @keyframes galaxy-turn {
+        to {
+          stroke-dashoffset: -100px; /* Once round: each ring's length is 100, by its pathLength. */
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .galaxy .ring {
+          animation: none;
+        }
+      }
+      h1 {
+        margin: 0;
+        font:
+          400 45px/1.1 'Jersey 15',
+          'Arial Narrow',
+          sans-serif;
+        color: #f4f0ff;
+        text-align: center;
+        text-wrap: balance;
+        overflow-wrap: anywhere; /* A host name has no spaces to wrap at. */
+        text-shadow: 0 2px 6px rgba(8, 4, 20, 0.85);
+      }
+      form {
+        display: grid;
+        gap: 18px;
+        margin: 0;
+      }
+      form p {
+        margin: 0;
+      }
+      #error:empty {
+        display: none;
+      }
+      /* The form in RetroUI as LTR WIKI draws it (its retro.css): a pixel box whose corners are whole squares, white
+       by day and black by night, in the wiki's type. The fields and the button keep Helm's height, for a finger. */
       :root {
         color-scheme: light;
         --ink: #15181d;
         --text: #15181d;
-        --paper: #ffffff;
-        --grid: #eef1f5;
         --card: #ffffff;
         --blue: #1f5fbf;
         --blue-hover: #184c99;
-        --drop: #c8d2de;
         --shadow: #15181d;
         --muted: #566070;
+        --line: #d5dbe3;
+        --panel: #eef1f4;
+        --good: #1b7a43;
+        --warn: #8a5a00;
         --bad: #c0263a;
-        --pix: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='3' height='3' shape-rendering='crispEdges'%3E%3Cpath fill='%2315181d' d='M1 0h1v1H1zM0 1h1v1H0zM2 1h1v1H2zM1 2h1v1H1z'/%3E%3C/svg%3E");
-        --wheel: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 13 13' shape-rendering='crispEdges'%3E%3Cpath fill='%23ffffff' d='M6 0h1v13H6zM0 6h13v1H0zM1 1h1v1H1zM11 1h1v1h-1zM2 2h1v1H2zM10 2h1v1h-1zM4 2h2v1H4zM7 2h2v1H7zM3 3h1v1H3zM9 3h1v1H9zM2 4h1v2H2zM10 4h1v2h-1zM4 4h1v1H4zM8 4h1v1H8zM5 5h1v1H5zM7 5h1v1H7zM2 7h1v2H2zM10 7h1v2h-1zM5 7h1v1H5zM7 7h1v1H7zM4 8h1v1H4zM8 8h1v1H8zM3 9h1v1H3zM9 9h1v1H9zM2 10h1v1H2zM10 10h1v1h-1zM4 10h2v1H4zM7 10h2v1H7zM1 11h1v1H1zM11 11h1v1h-1z'/%3E%3C/svg%3E");
+        --info: #2b62b3;
+        --bad-soft: #ffe1e5;
+        --bad-ink: #7a1020;
+        --pix: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='3' height='3' shape-rendering='crispEdges'%3E%3Cpath fill='%2315181d' d='M0 0h3v3H0z'/%3E%3C/svg%3E");
+        --pix-bad: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='3' height='3' shape-rendering='crispEdges'%3E%3Cpath fill='%23c0263a' d='M0 0h3v3H0z'/%3E%3C/svg%3E");
       }
       :root[data-theme='dark'] {
         color-scheme: dark;
         --ink: #c5ccd5;
         --text: #eef1f4;
-        --paper: #0b0c0f;
-        --grid: #15181d;
         --card: #14171b;
         --blue: #2f6fd0;
         --blue-hover: #3d80e3;
-        --drop: #000;
         --shadow: #000;
         --muted: #9aa4b0;
+        --line: #2c333c;
+        --panel: #1c2025;
+        --good: #4fd38a;
+        --warn: #ffd37a;
         --bad: #ff6b7d;
-        --pix: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='3' height='3' shape-rendering='crispEdges'%3E%3Cpath fill='%23c5ccd5' d='M1 0h1v1H1zM0 1h1v1H0zM2 1h1v1H2zM1 2h1v1H1z'/%3E%3C/svg%3E");
-      }
-      * {
-        box-sizing: border-box;
+        --info: #6fb0ff;
+        --bad-soft: #341319;
+        --bad-ink: #ffd0d6;
+        --pix: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='3' height='3' shape-rendering='crispEdges'%3E%3Cpath fill='%23c5ccd5' d='M0 0h3v3H0z'/%3E%3C/svg%3E");
+        --pix-bad: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='3' height='3' shape-rendering='crispEdges'%3E%3Cpath fill='%23ff6b7d' d='M0 0h3v3H0z'/%3E%3C/svg%3E");
       }
       body {
-        margin: 0;
-        min-height: 100vh;
-        display: grid;
-        place-items: center;
         color: var(--text);
         font:
-          16px/1.375 Minecraft,
+          16px/1.6 'Atkinson Hyperlegible Next',
           system-ui,
           sans-serif;
-        padding: 16px;
-        background: var(--paper);
-        background-image:
-          linear-gradient(var(--grid) 1px, transparent 1px), linear-gradient(90deg, var(--grid) 1px, transparent 1px);
-        background-size: 22px 22px;
       }
       form,
       input,
       button,
-      h1 span {
+      #error {
         border: 3px solid var(--ink);
         border-image: var(--pix) 1/3px/0 stretch;
         border-radius: 0;
       }
       form {
-        width: min(380px, 100%);
         background: var(--card);
-        padding: 22px;
-        display: grid;
-        gap: 14px;
-        box-shadow: 5px 5px 0 var(--drop);
-      }
-      h1 {
-        margin: 0;
-        font-size: 27px;
-        display: flex;
-        align-items: center;
-        gap: 12px;
-      }
-      h1 span {
-        width: 40px;
-        height: 40px;
-        font-size: 0;
-        background: var(--blue) var(--wheel) no-repeat center/26px;
-        box-shadow: 3px 3px 0 var(--shadow);
-      }
-      p {
-        margin: 0;
-        color: var(--muted);
-        font-size: 16px;
+        padding: 14px 16px;
+        box-shadow: 3px 3px 0 #05030f; /* Near black by day too: a pale shadow shows as a white rim on the sky. */
       }
       label {
         display: grid;
-        gap: 5px;
-        font-size: 16px;
-        color: var(--muted);
+        gap: 4px;
+        font-weight: 700;
       }
       input {
         font: inherit;
+        font-size: 16px;
+        line-height: 1.4;
         color: var(--text);
         background: var(--card);
         padding: 8px 11px;
         min-height: 46px;
+        min-width: 0;
+        max-width: 100%;
       }
       input:focus-visible,
       button:focus-visible {
-        outline: 3px solid #2b62b3;
+        outline: 3px solid var(--info);
         outline-offset: 3px;
+      }
+      form p {
+        font-size: 14px;
+        line-height: 1.5;
+        color: var(--muted);
+      }
+      #error {
+        border-image-source: var(--pix-bad);
+        background: var(--bad-soft);
+        color: var(--bad-ink);
+        padding: 10px 12px;
       }
       button {
         font: inherit;
         font-weight: 700;
+        line-height: 1.25;
         color: #fff;
         background: var(--blue);
-        padding: 9px;
+        padding: 9px 11px;
         min-height: 48px;
+        width: 100%;
         cursor: pointer;
         box-shadow: 3px 3px 0 var(--shadow);
       }
@@ -148,122 +384,90 @@
         cursor: default;
         box-shadow: none;
       }
-      #error {
-        color: var(--bad);
-        min-height: 18px;
-      }
-    </style>
-    <style id="classic-look">
-      /* Helm's original look (classic-helm.css). */
-      :root {
-        color-scheme: dark;
-        --bg: #0b0c0e;
-        --panel: #141619;
-        --raised: #1c1f23;
-        --line: #2c3036;
-        --muted: #9ba1a8;
-        --text: #e9ebee;
-        --accent: #7cc4ff;
-        --bad: #ff8b98;
-      }
-      * {
-        box-sizing: border-box;
-      }
-      body {
-        margin: 0;
-        min-height: 100vh;
-        display: grid;
-        place-items: center;
-        background: var(--bg);
-        color: var(--text);
-        font:
-          15px/1.45 system-ui,
-          -apple-system,
-          'Segoe UI',
-          sans-serif;
-        padding: 16px;
-      }
-      form {
-        width: min(380px, 100%);
-        background: var(--panel);
-        border: 1px solid var(--line);
-        border-radius: 12px;
-        padding: 22px;
-        display: grid;
-        gap: 12px;
-      }
-      h1 {
-        margin: 0;
-        font-size: 20px;
-        display: flex;
-        align-items: center;
-        gap: 10px;
-      }
-      h1 span {
-        color: var(--accent);
-      }
-      p {
-        margin: 0;
-        color: var(--muted);
-        font-size: 13px;
-      }
-      label {
-        display: grid;
-        gap: 5px;
-        font-size: 13px;
-        color: var(--muted);
-      }
-      input {
-        font: inherit;
-        color: var(--text);
-        background: var(--raised);
-        border: 1px solid #3a3f46;
-        border-radius: 8px;
-        padding: 10px 12px;
-        min-height: 44px;
-      }
-      button {
-        font: inherit;
-        font-weight: 600;
-        color: #0b0c0e;
-        background: var(--accent);
-        border: 0;
-        border-radius: 8px;
-        padding: 11px;
-        min-height: 46px;
-        cursor: pointer;
-      }
-      button:disabled {
-        opacity: 0.6;
-        cursor: default;
-      }
-      #error {
-        color: var(--bad);
-        min-height: 18px;
-      }
     </style>
     <script>
       (() => {
-        let classic = false;
         try {
-          classic = localStorage.getItem('helm-look') === 'classic';
           if (localStorage.getItem('helm-theme') === 'dark') document.documentElement.dataset.theme = 'dark';
         } catch {
-          /* RetroUI by day. */
+          /* By day. */
         }
-        document.getElementById(classic ? 'retro-look' : 'classic-look').disabled = true;
       })();
     </script>
   </head>
   <body>
-    <form id="login">
-      <h1><span aria-hidden="true">⎈</span> Helm</h1>
-      <p>Minerva's operator console. One device at a time is in control; any device can always Disable or Shut down.</p>
-      <label>This device<input id="device" autocomplete="off" maxlength="40" required /></label>
-      <label>Password<input id="password" type="password" autocomplete="current-password" required autofocus /></label>
-      <button id="go" type="submit">Log in</button>
-      <p id="error" role="alert"></p>
-    </form>
+    <!-- Stars over the picture, which answer the pointer. sky.js draws them, and stills them for less motion. -->
+    <canvas id="sky" aria-hidden="true"></canvas>
+    <main>
+      <!-- The logo is drawn without its galaxy, and the galaxy over the place it had, so that it can turn. -->
+      <span class="logo-mark">
+        <img src="/helm/brand/ltr-white-bare.png" alt="LTR" width="600" height="324" />
+        <svg class="galaxy" viewBox="-300 -300 600 600" aria-hidden="true" focusable="false">
+          <g transform="rotate(-42)" fill="none" stroke="#fff" stroke-width="10" stroke-linecap="round">
+            <ellipse class="ring ring-1" rx="62" ry="26" pathLength="100" stroke-dasharray="94 6" />
+            <ellipse class="ring ring-2" rx="125" ry="52" pathLength="100" stroke-dasharray="84 8 4 4" />
+            <ellipse class="ring ring-3" rx="195" ry="82" pathLength="100" stroke-dasharray="46 6 40 8" />
+            <ellipse class="ring ring-4" rx="270" ry="113" pathLength="100" stroke-dasharray="22 6 30 5 24 7 2 4" />
+          </g>
+        </svg>
+      </span>
+      <!-- The robot's host name, from the same request as the panel; a blank line keeps its place until it comes. -->
+      <h1 id="robot-host">&nbsp;</h1>
+      <!-- The class is for sky.js: a click in a box is for the box, and scatters no stars. -->
+      <form id="login" class="box">
+        <!-- Which robot this is, at the top of the card: the script under the form reads it. -->
+        <div class="plate" role="group" aria-label="This robot">
+          <div class="who">
+            <svg class="bot" viewBox="0 0 11 11" shape-rendering="crispEdges" aria-hidden="true" focusable="false">
+              <path
+                fill="currentColor"
+                d="M5 0h1v2H5zM1 2h9v1H1zM1 3h1v6H1zM9 3h1v6H9zM1 9h9v1H1zM3 4h2v2H3zM6 4h2v2H6zM4 7h3v1H4zM0 5h1v2H0zM10 5h1v2h-1z"
+              />
+            </svg>
+            <div>
+              <b id="plate-name" class="name">Robot</b>
+              <span id="plate-unit" class="unit">Reading the robot…</span>
+            </div>
+          </div>
+          <!-- Four instruments: a label, its window, and a legend that says it in words (the lamp's only words). -->
+          <dl class="gauges">
+            <div id="plate-status" class="gauge" data-tone="muted">
+              <dt class="label">Status</dt>
+              <dd class="window">
+                <svg class="lamp" viewBox="0 0 8 8" shape-rendering="crispEdges" aria-hidden="true" focusable="false">
+                  <path fill="currentColor" d="M2 0h4v1H2zM1 1h6v1H1zM0 2h8v4H0zM1 6h6v1H1zM2 7h4v1H2z" />
+                </svg>
+              </dd>
+              <dd class="legend">…</dd>
+            </div>
+            <div id="plate-battery" class="gauge" data-tone="muted">
+              <dt class="label">Battery</dt>
+              <dd class="window">—</dd>
+              <dd class="legend"></dd>
+            </div>
+            <div id="plate-jetson" class="gauge" data-tone="muted">
+              <dt class="label">Jetson</dt>
+              <dd class="window">—</dd>
+              <dd class="legend"></dd>
+            </div>
+            <div id="plate-up" class="gauge" data-tone="muted">
+              <dt class="label">Uptime</dt>
+              <dd class="window">—</dd>
+              <dd class="legend"></dd>
+            </div>
+          </dl>
+        </div>
+        <label>This device<input id="device" autocomplete="off" maxlength="40" required /></label>
+        <label
+          >Password<input id="password" type="password" autocomplete="current-password" required autofocus
+        /></label>
+        <p>
+          Minerva's operator console. One device at a time is in control; any device can always Disable or Shut down.
+        </p>
+        <p id="error" role="alert"></p>
+        <button id="go" type="submit">Log in</button>
+      </form>
+    </main>
     <script>
       const device = document.getElementById('device');
       try {
@@ -306,6 +510,98 @@
           go.disabled = false;
         }
       };
+      // The robot at the top of the card (helm.server's robot_plate), read every 5 s while the page is on screen.
+      // A span short enough for an instrument's window, six characters at most: 7d 20h, 17d, 5h 12m, 23h, 14m. `full`:
+      // to the minute, for its words on a hover.
+      function span(seconds, full = false) {
+        if (!Number.isFinite(seconds)) return null;
+        const days = Math.floor(seconds / 86400),
+          hours = Math.floor((seconds % 86400) / 3600),
+          minutes = Math.floor((seconds % 3600) / 60);
+        if (full)
+          return [days && `${days} d`, (days || hours) && `${hours} h`, `${minutes} min`].filter(Boolean).join(' ');
+        if (days) return days >= 10 ? `${days}d` : `${days}d ${hours}h`;
+        if (hours) return hours >= 10 ? `${hours}h` : `${hours}h ${minutes}m`;
+        return `${minutes}m`;
+      }
+      // One instrument: the figures in its window (the status lamp has none), its legend (eight letters at most, the
+      // width of a column), its tone, and its words in full on a hover.
+      function gauge(id, figure, legend, tone, title = '') {
+        const node = document.getElementById(id);
+        if (figure !== null) node.querySelector('.window').textContent = figure;
+        node.dataset.long = String(figure !== null && figure.length > 4);
+        node.querySelector('.legend').textContent = legend;
+        node.dataset.tone = tone;
+        node.title = title || legend;
+      }
+      function showPlate(card) {
+        if (!card) {
+          gauge('plate-status', null, 'No Helm', 'bad', 'Helm is not answering');
+          const heading = document.getElementById('robot-host');
+          if (!heading.textContent.trim()) heading.textContent = 'Helm'; // No host name yet: say what this is.
+          return;
+        }
+        document.getElementById('plate-name').textContent = card.robot;
+        document.getElementById('plate-unit').replaceChildren(
+          ...[card.unit, card.host, card.mode === 'simulation' && 'simulation'].filter(Boolean).map((text) => {
+            const part = document.createElement('span');
+            part.textContent = text;
+            return part;
+          }),
+        );
+        document.title = `${card.robot} · Helm login`;
+        document.getElementById('robot-host').textContent = card.host || card.robot;
+        // The lamp: green while the robot is heard, amber while Helm starts reading it, red when it is not heard.
+        const status =
+          {
+            ok: ['Online', 'good', 'Online: Helm hears the robot'],
+            missing: ['Online', 'good', 'Online: Helm hears the robot'],
+            stale: ['Online', 'good', 'Online: Helm hears the robot'],
+            starting: ['Starting', 'warn', 'Helm is starting to read the robot'],
+            unreachable: ['No link', 'bad', 'Helm does not hear the robot'],
+          }[card.reading] || (card.mode === 'simulation' ? ['Sim', 'muted', 'A simulation: no robot'] : ['—', 'muted']);
+        gauge('plate-status', null, ...status);
+        const battery = card.battery;
+        if (!battery) {
+          gauge('plate-battery', '—', '', 'muted', card.reading === 'ok' ? 'The UPS gives no reading' : 'No reading');
+        } else {
+          const figure = `${battery.percent}%`;
+          if (battery.shutting_down) gauge('plate-battery', figure, 'Shutdown', 'bad', 'The UPS battery is critical');
+          else if (battery.source === 'battery') {
+            const low = battery.level === 'low' || battery.level === 'critical';
+            const left = span(battery.minutes_left * 60);
+            const title = `On battery, unplugged from its charger${left ? `: about ${left} to shutdown` : ''}`;
+            const legend = !left ? 'Battery' : left.length <= 3 ? `${left} left` : left; // 41m left, 1h 20m.
+            gauge('plate-battery', figure, legend, low ? 'bad' : 'warn', title);
+          } else {
+            const legend = { full: 'Full', charging: 'Charging' }[battery.charge] || 'Charger';
+            gauge('plate-battery', figure, legend, 'good', `${legend === 'Charger' ? 'On its charger' : legend}`);
+          }
+        }
+        const jetson = card.jetson || {},
+          hot = jetson.temperature_c;
+        if (Number.isFinite(hot)) {
+          const tone = hot >= 90 ? 'bad' : hot >= 80 ? 'warn' : '';
+          gauge('plate-jetson', `${Math.round(hot)}°C`, 'Max zone', tone, 'Its hottest thermal zone');
+        } else gauge('plate-jetson', '—', '', 'muted', 'No reading');
+        const up = span(jetson.uptime_s);
+        if (up) gauge('plate-up', up, 'Running', '', `The Jetson has been up ${span(jetson.uptime_s, true)}`);
+        else gauge('plate-up', '—', '', 'muted', 'No reading');
+      }
+      async function readPlate() {
+        if (document.hidden) return;
+        try {
+          const response = await fetch('/api/helm/robot', { cache: 'no-store' });
+          if (!response.ok) throw new Error(`Helm answered HTTP ${response.status}`);
+          showPlate(await response.json());
+        } catch {
+          showPlate(null);
+        }
+      }
+      readPlate();
+      setInterval(readPlate, 5000);
+      document.addEventListener('visibilitychange', readPlate);
     </script>
+    <script type="module" src="/helm/sky.js"></script>
   </body>
 </html>

@@ -378,6 +378,9 @@ class FakeTeleop:
     def set_zero(self):
         self.calls.append('zero')
 
+    def restart_head(self):
+        self.calls.append('restart_head')
+
     def snapshot(self):
         return {'phase': 'running' if self.active else 'stopped'}
 
@@ -419,13 +422,23 @@ def test_web_endpoints_drive_teleop_and_take_the_motors_from_the_reader(tmp_path
         )
         assert routed.status == 200
         assert (await client.post('/api/helm/teleop/zero', json={}, headers=headers)).status == 200
+        assert (await client.post('/api/helm/teleop/head/restart', json={})).status == 403  # Signed in, in control.
+        assert (await client.post('/api/helm/teleop/head/restart', json={}, headers=headers)).status == 200
         assert (await client.post('/api/helm/teleop/key', json={'key': 'T', 'x': 1}, headers=headers)).status == 422
         await client.post('/api/helm/teleop/stop', json={}, headers=headers)
         await client.post('/api/helm/connect', json={}, headers=headers)
         assert link.running
         # Teleop takes the motors from the reader rather than asking for Disconnect first.
         state = await (await client.post('/api/helm/teleop/start', json={}, headers=headers)).json()
-        assert not link.running and teleop.calls == ['start', 'T', ('flip', 'left_arm_j1'), 'zero', 'stop', 'start']
+        assert not link.running and teleop.calls == [
+            'start',
+            'T',
+            ('flip', 'left_arm_j1'),
+            'zero',
+            'restart_head',
+            'stop',
+            'start',
+        ]
 
     async def run():
         async with TestClient(TestServer(create_app(session, link, teleop=teleop, token='secret'))) as client:
@@ -444,6 +457,8 @@ def test_scheduling_hints_apply_to_another_process(tmp_path, monkeypatch):
     monkeypatch.setattr(scheduling, 'PARTITION', str(tmp_path / 'none.json'))  # Linux: no CPU split here.
     child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])
     try:
+        if sys.platform == 'win32':  # A simulation's scene: never slowed, but no more urgent than anything else.
+            assert prefer_responsive(child.pid, priority=False) == ['no_power_throttling']
         applied = prefer_responsive(child.pid)
         if sys.platform == 'win32':
             assert applied == ['no_power_throttling', 'high_priority']
@@ -527,6 +542,46 @@ def test_a_silent_helm_ends_the_loop_after_lowering_the_arm():
     run_loop(commands, SimpleNamespace(send=sent.append, close=lambda: None), core, silence_s=0.2)
     assert 0.2 <= time.monotonic() - started < 2.0
     assert core.gone == ['Helm went silent for 0.2 s'] and core.lowering == 0 and core.closed
+
+
+def test_a_stop_in_a_fault_closes_the_receiver_when_the_arm_cannot_be_rearmed():
+    """A stop in a fault lowers the arm first; when the arm cannot be re-armed for that (2026-12-22: a joint over its
+    temperature limit; 2026-12-23: a silent wrist drive) the loop closes the receiver after CLOSING_REARM_WAIT_S
+    rather than wait forever, and an arm that is on its way down (SHUTDOWN) is not cut short."""
+    from robot_platform.helm import teleop
+    from robot_platform.helm.edge import Inbox
+    from robot_platform.helm.teleop import run_loop
+
+    core = object.__new__(TeleopCore)
+    core.fault, core._lowering, core.live_arm, core.simulation = 'over temperature', True, 'both', False
+    core.session = SimpleNamespace(lifecycle=SimpleNamespace(state='FAULT'))
+    assert not core.lowering_stalled(100.0)  # The wait starts.
+    assert not core.lowering_stalled(100.0 + teleop.CLOSING_REARM_WAIT_S - 0.1)
+    core.session.lifecycle.state = 'SHUTDOWN'  # Re-armed and lowering: the wait is over.
+    assert not core.lowering_stalled(100.0 + 10 * teleop.CLOSING_REARM_WAIT_S)
+    core.session.lifecycle.state = 'FAULT'  # Stopped again on the way down: a new wait.
+    assert not core.lowering_stalled(500.0)
+    assert core.lowering_stalled(500.0 + teleop.CLOSING_REARM_WAIT_S)
+    assert not core._lowering and 'could not be re-armed' in core.message
+
+    class Stuck(FakeCore):  # The loop: a landing that never ends is closed once the core calls it stalled.
+        def __init__(self):
+            super().__init__()
+            self.asked = 0
+
+        def land(self):
+            return True
+
+        landing = True
+
+        def lowering_stalled(self, now):
+            self.asked += 1
+            return self.asked >= 3
+
+    stuck, commands = Stuck(), Inbox()
+    commands.put(['stop'])
+    run_loop(commands, SimpleNamespace(send=lambda view: None, close=lambda: None), stuck)
+    assert stuck.asked == 3 and stuck.closed
 
 
 def test_only_a_joint_over_its_speed_holds_the_arms_and_a_few_times_a_minute():

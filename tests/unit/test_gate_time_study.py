@@ -93,3 +93,34 @@ def test_two_runs_show_the_files_whose_time_changed_most(tmp_path, capsys):
     assert rows[0] == (2990.0, 10.0, 3000.0, 'tests/unit/test_a.py')  # The test that ran while the computer slept.
     assert study_module.main(['--json', str(first), str(last)]) == 0
     assert [s['run'] for s in json.loads(capsys.readouterr().out)] == [first.name, last.name]
+
+
+def test_durations_give_each_unit_of_the_parallel_phase_its_seconds(tmp_path, monkeypatch):
+    # tests/conftest.py hands the heaviest units out first: a file, or one test of a file it splits (SPLIT). The serial
+    # phase is left out: those tests do not run in the parallel phase.
+    folder = run(
+        tmp_path,
+        '20261024T010000Z-abc12345',
+        [
+            ('tests.unit.test_a', 'test_one', 50.0),
+            ('tests.unit.test_a.TestCase', 'test_two', 5.0),
+            ('tests.contract.test_rehearsal', 'test_sweep[1]', 30.0),
+            ('tests.contract.test_rehearsal', 'test_sweep[2]', 20.0),
+        ],
+        serial=[('tests.unit.test_a', 'test_slow', 900.0)],
+    )
+    assert study_module.durations(folder) == {
+        'tests/unit/test_a.py': 55.0,
+        'tests/contract/test_rehearsal.py::test_sweep[1]': 30.0,
+        'tests/contract/test_rehearsal.py::test_sweep[2]': 20.0,
+    }
+    target = tmp_path / 'gate_durations.json'
+    monkeypatch.setattr(study_module, 'DURATIONS', target)
+    assert study_module.main(['--durations', str(folder)]) == 0
+    table = json.loads(target.read_text(encoding='utf-8'))
+    assert table['source'] == folder.name and table['units']['tests/unit/test_a.py'] == 55.0
+    (folder / 'report.json').write_text(json.dumps({'passed': False}), encoding='utf-8')
+    import pytest
+
+    with pytest.raises(SystemExit):  # Only from a run that passed.
+        study_module.main(['--durations', str(folder)])
