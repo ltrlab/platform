@@ -30,7 +30,9 @@ def test_every_element_helm_js_names_is_on_its_page():
     made = set()
     for script in static.glob('*.js'):
         made |= set(re.findall(r"""\bid\s*[:=]\s*['"`]([A-Za-z0-9_-]+)['"`]""", script.read_text(encoding='utf-8')))
-    named = set(re.findall(r"""\$\(\s*'([A-Za-z0-9_-]+)'\s*\)""", (static / 'helm.js').read_text(encoding='utf-8')))
+    named = set()
+    for script in static.glob('helm*.js'):
+        named |= set(re.findall(r"""\$\(\s*'([A-Za-z0-9_-]+)'\s*\)""", script.read_text(encoding='utf-8')))
     assert len(named) > 200
     assert sorted(named - page - made) == []
 
