@@ -217,7 +217,7 @@ def test_a_policy_episode_exports_each_stretch_as_its_own_episode_saying_who_dro
             Dataset.saved.append(len(Dataset.frames))
 
     out = tmp_path / 'dataset'
-    export.write(plans, out, 'minerva/handoff', 15, export.TASK, create=lambda **options: Dataset())
+    export.write(plans, out, 'minerva/handoff', 15, 'test handoff task', create=lambda **options: Dataset())
     assert Dataset.saved == [30, 59, 83]  # One LeRobot episode a stretch: none spans a hold or an alignment.
     assert np.allclose(Dataset.frames[30]['observation.state'], [55 + j / 100 for j in range(16)])
     sidecar = json.loads((out / 'meta' / 'minerva_provenance.json').read_text(encoding='utf-8'))
@@ -247,7 +247,7 @@ def test_a_generated_demonstration_exports_whole_as_the_demonstrators(tmp_path):
         assert not refused and [planned['path'] for planned in plans] == [path.resolve()]
         assert [(s['first'], s['last'], s['authority']) for s in plans[0]['stretches']] == [(0, 28, 'demonstrator')]
     dataset, out = Capture(), tmp_path / 'dataset'
-    export.write(plans, out, 'minerva/generated', 15, export.TASK, create=dataset.create)
+    export.write(plans, out, 'minerva/generated', 15, 'test handoff task', create=dataset.create)
     assert (dataset.saved, len(dataset.frames)) == (1, 29)  # The terminal row has no next command.
     (entry,) = json.loads((out / 'meta' / 'minerva_provenance.json').read_text(encoding='utf-8'))['episodes']
     assert (entry['source'], entry['authority'], entry['data_source']) == (made, 'demonstrator', 'simulation')
@@ -300,7 +300,7 @@ def test_frames_carry_state_action_cameras_and_task_and_the_sidecar_records_prov
         return Dataset()
 
     out = tmp_path / 'dataset'
-    export.write(plans, out, 'minerva/handoff', 15, export.TASK, create=create)
+    export.write(plans, out, 'minerva/handoff', 15, 'test handoff task', create=create)
     options = Dataset.created
     assert (options['fps'], options['robot_type'], options['use_videos']) == (15, 'minerva', True)
     feature = options['features']
@@ -319,7 +319,7 @@ def test_frames_carry_state_action_cameras_and_task_and_the_sidecar_records_prov
     }
     assert Dataset.saved == 1 and len(Dataset.frames) == 11  # Rows 0-10: the terminal row has no action.
     frame = Dataset.frames[3]
-    assert frame['task'] == export.TASK
+    assert frame['task'] == 'test handoff task'
     assert np.allclose(frame['observation.state'], [3 + j / 100 for j in range(16)])
     assert np.allclose(frame['action'], [4 + j / 100 + 0.5 for j in range(16)])  # The next commanded position.
     assert np.allclose(frame['observation.effort'], [3 - j / 100 for j in range(16)])
@@ -337,7 +337,7 @@ def test_frames_carry_state_action_cameras_and_task_and_the_sidecar_records_prov
     assert entry['source'] == kept and entry['source_span'] == [0, 10] and entry['frames'] == 11
     assert entry['review']['note'] == 'good' and len(entry['sha256']) == 64
     with pytest.raises(export.ExportError, match='nothing to export'):
-        export.write([], tmp_path / 'empty', 'x/y', 15, export.TASK, create=create)
+        export.write([], tmp_path / 'empty', 'x/y', 15, 'test handoff task', create=create)
 
 
 def test_each_recording_is_labelled_with_its_own_task_and_task_labels_the_ones_that_named_none(tmp_path):
@@ -378,7 +378,16 @@ def test_the_dry_run_lists_the_plan_without_lerobot(tmp_path):
     kept, _ = record(tmp_path, steady(30))
     Episodes(tmp_path).review(kept, 'keep')
     result = subprocess.run(
-        [sys.executable, '-m', 'robot_platform.data.lerobot_export', '--evidence', str(tmp_path), '--dry-run'],
+        [
+            sys.executable,
+            '-m',
+            'robot_platform.data.lerobot_export',
+            '--evidence',
+            str(tmp_path),
+            '--task',
+            'test handoff task',
+            '--dry-run',
+        ],
         capture_output=True,
         text=True,
         timeout=120,
@@ -386,6 +395,21 @@ def test_the_dry_run_lists_the_plan_without_lerobot(tmp_path):
     )
     assert result.returncode == 0, result.stderr
     assert f'export {kept}: rows 0-28 -> 29 frames at 15 fps' in result.stdout
+
+
+def test_unlabelled_episode_without_task_is_refused_by_default(tmp_path):
+    """ISO 5259 label-provenance guard: blank TASK default must refuse unlabelled episodes when --task is omitted."""
+    kept, _ = record(tmp_path, steady(30))
+    Episodes(tmp_path).review(kept, 'keep')
+    result = subprocess.run(
+        [sys.executable, '-m', 'robot_platform.data.lerobot_export', '--evidence', str(tmp_path), '--dry-run'],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        cwd=ROOT,
+    )
+    assert result.returncode != 0
+    assert 'recorded no language_instruction and --task is empty' in result.stderr
 
 
 def test_an_extra_is_exported_only_where_every_row_has_it_and_never_mixed(tmp_path):
@@ -448,7 +472,7 @@ def test_a_format_9_episode_exports_the_arms_alone_each_column_found_by_name(tmp
     assert not refused and plans[0]['joints'] == list(ARMS) and plans[0]['recorded_joints'] == list(ROSTER)
     assert plans[0]['exported_extras'] == ('observation.effort', 'observation.velocity', 'observation.head_camera_pose')
     dataset, out = Capture(), tmp_path / 'dataset'
-    export.write(plans, out, 'minerva/arms', 15, export.TASK, create=dataset.create)
+    export.write(plans, out, 'minerva/arms', 15, 'test handoff task', create=dataset.create)
     vector = {'dtype': 'float32', 'shape': (14,), 'names': list(ARMS)}
     features = dataset.options['features']
     assert features['observation.state'] == features['action'] == features['observation.effort'] == vector
@@ -486,7 +510,16 @@ def test_episodes_recorded_in_other_orders_share_one_dataset_and_one_without_a_j
 def test_the_command_line_takes_the_joints_to_export(tmp_path):
     kept, _ = record(tmp_path, steady(30))
     Episodes(tmp_path).review(kept, 'keep')
-    command = [sys.executable, '-m', 'robot_platform.data.lerobot_export', '--evidence', str(tmp_path), '--dry-run']
+    command = [
+        sys.executable,
+        '-m',
+        'robot_platform.data.lerobot_export',
+        '--evidence',
+        str(tmp_path),
+        '--task',
+        'test handoff task',
+        '--dry-run',
+    ]
     result = subprocess.run(command + ['--joints', 'left,right'], capture_output=True, text=True, timeout=120, cwd=ROOT)
     assert result.returncode == 0 and f'export {kept}: rows 0-28 -> 29 frames' in result.stdout, result.stderr
     result = subprocess.run(command + ['--joints', 'arms'], capture_output=True, text=True, timeout=120, cwd=ROOT)

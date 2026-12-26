@@ -109,5 +109,5 @@ network:
     ip: 192.168.0.27
     hostname: aizee-jetson
     zmq:
-      command_sub: 'tcp://*:5555' # PULL — receives commands
-      telemetry_pub: 'tcp://*:5556' # PUB  — publishes motor states
+      command_sub: 'tcp://127.0.0.1:5555' # PULL — receives commands (loopback-only per ISO 27001 A.8.20)
+      telemetry_pub: 'tcp://127.0.0.1:5556' # PUB  — publishes motor states (loopback-only)

@@ -46,7 +46,9 @@ import math
 from pathlib import Path
 import sys
 
-TASK = 'Pick up the cube with the left hand, hand it to the right hand, and put it in the box.'
+# No hardcoded fallback task prompt: recordings without a language_instruction must receive an explicit --task
+# (ISO/IEC 5259 label-provenance guard against silently mislabelling a new campaign with an old task).
+TASK = ''
 MAX_TASK_LEN = 500
 FORMATS = (8, 9)
 # Format 9's extra observations: (LeRobot feature, episode dataset, validity mask, width, names or None for the joints).
