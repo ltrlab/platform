@@ -2,11 +2,11 @@
 
 **Hardware:** Waveshare UPS Power Module (C) with an INA219 current/power monitor
 **Bus:** I2C bus 7, address `0x41` (Jetson Orin Nano)
-**Node:** `python/nodes/ups_node.py` → ZMQ PUB `tcp://*:5562` at ~1 Hz
+**Node:** `python/nodes/ups_node.py` → ZMQ PUB `tcp://127.0.0.1:5562` at ~1 Hz
 **Service:** `aizee-ups-monitor`
 
 The module provides battery backup and real-time power telemetry. `ups_node.py`
-reads the INA219 over I2C and publishes JSON telemetry over ZeroMQ for the Tufty
+reads the INA219 over I2C and publishes MessagePack telemetry over ZeroMQ for the Tufty
 status display, the Rerun bridge, and any other subscriber.
 
 ## Hardware
@@ -46,7 +46,9 @@ ups:
   voltage_min: 9.0        # Absolute minimum (3 × 3.0V)
 ```
 
-The publish endpoint comes from `network.device.zmq.ups_pub` (`tcp://*:5562`).
+The publish endpoint comes from `network.device.zmq.ups_pub`
+(`tcp://127.0.0.1:5562` in the shipped config; running the bare CLI without
+`--config` falls back to `tcp://*:5562`).
 
 > Note: `ups_node.py` reads `i2c_bus`, `i2c_addr`, and the publish endpoint from
 > config. Battery percentage is currently computed in code from a fixed 3S range
@@ -61,9 +63,9 @@ The node takes config from the YAML, with CLI overrides:
 # Via config (how the service runs)
 python3 python/nodes/ups_node.py --config config/hardware_jetson_rover.yaml
 
-# Manual override
+# Manual override (bare CLI without --config or --publish falls back to tcp://*:5562)
 python3 python/nodes/ups_node.py --i2c-bus 7 --i2c-addr 0x41 \
-    --publish tcp://*:5562 --rate 1.0
+    --publish tcp://127.0.0.1:5562 --rate 1.0
 ```
 
 ### Systemd service (`aizee-ups-monitor`)
@@ -81,7 +83,7 @@ from `/home/ltr/aizee`, with `Restart=on-failure`.
 
 ## Telemetry format
 
-One JSON message per update on `tcp://*:5562` (msgpack-framed via
+One MessagePack map per update on `tcp://127.0.0.1:5562` (msgpack-framed via
 `common.wire.pack_msg`):
 
 ```json

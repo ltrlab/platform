@@ -11,7 +11,8 @@ No document records an alignment solved on the robot. The rest of this page is t
 
 `python/nodes/camera_node.py` accepts `camera.image_rotation_deg: 0` or `180`
 in its YAML configuration, or `--image-rotation-deg` without `--config`.
-The default is zero. The generic scene-camera configuration remains unchanged.
+The default is zero. The repository's `config/hardware_jetson_scene_cam.yaml` keeps
+`camera.image_rotation_deg: 0` and binds `camera_pub` to loopback `tcp://127.0.0.1:5564`.
 The D435 was first mounted upside down on the static neck, so its deployed
 configuration on the Jetson (`~/aizee/config/hardware_jetson_scene_cam.yaml`, not this
 repository's copy) set `camera.image_rotation_deg: 180`. On the head the camera sits
@@ -19,7 +20,9 @@ upright, so that setting is `0`.
 No wrist-camera configuration changes are required.
 
 The publisher applies the same half-turn to RGB and native Z16 depth before
-JPEG encoding and depth serialization. Each native grid keeps its own dimensions;
+JPEG encoding and depth serialization, and emits rotated color intrinsics and
+depth-to-color registration metadata (`_color_registration`) alongside the rotated
+depth intrinsics. Each native grid keeps its own dimensions;
 optional RGB downscaling still happens afterward. Depth is not registered to RGB
 by this change, and the two sensors' existing extrinsic relationship is unchanged.
 The packet's `image_rotation_deg` describes the applied raster correction. Helm

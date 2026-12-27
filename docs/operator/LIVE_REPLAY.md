@@ -4,9 +4,10 @@ A recorded demonstration can drive the arms. Live replay shows whether a demonst
 (repeatability, calibration drift) before it trains anything, and it is the first source of targets other than the leaders;
 [policy mode](POLICY_MODE.md) is the same thing with a model in place of the episode.
 
-**Status.** Built and rehearsed in `helm --sim` on the real Rust receiver (guarded and direct profiles), and tested offline. No
-document records a replay run on the physical arms; the first live run is meant to be attended, at 0.5x, with a kept demonstration
-recorded safely. Safety: [Safety](SAFETY.md).
+**Status.** Rehearsed in `helm --sim` on the real Rust receiver (guarded and direct profiles), tested offline, and run
+live on Minerva (2026-12-21: 2 h and 4 h left-arm replay soaks and a 36 min both-arms replay run; see
+[Status](../STATUS.md)). Keep live replays of new episodes attended, starting at 0.5x with a kept demonstration recorded
+safely. Safety: [Safety](SAFETY.md).
 
 ## Using it
 
@@ -47,7 +48,8 @@ until a new session; live, after Disable a new session is needed too.
   frames is interpolated linearly, never extrapolated. Hold (T) stops the clock too.
 - At the end, the last frame holds and the loop disengages to HOLD at that pose; Engage or Play again rewinds to the first
   frame, aligning back to it first. With a loop, Helm does that itself.
-- Replay's controls reach the loop as `POST /api/helm/teleop/replay` (`TeleopCore.replay_control`). No move skips the
+- Replay's controls reach the loop as `POST /api/helm/teleop/replay` (`helm/server_routes_teleop.py`, handled by
+  `TeleopCore.replay_control` in `helm/teleop_recording.py`). No move skips the
   lifecycle: a jump in the episode (a seek, another episode, a loop's next turn) while the arms follow is a Hold, then an
   Engage, so the arms reach the new frame at the alignment speed. Every target passes through the lifecycle (alignment speed,
   joint speed caps), the receiver's limits and the profile's collision mode (off in production), as a leader target does.

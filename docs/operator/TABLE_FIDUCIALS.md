@@ -10,7 +10,8 @@ The labels are printed on a Brother QL-800 label printer, 300 dpi.
 **Status.** The labels were printed and stuck on this unit's table inside a taped rectangle (2026-10-17 and 18). Their layout
 as it was measured (to about +-5 mm, by eye and tape) is `config/devices/minerva-table-board.json`, in the taped rectangle's own
 frame; the black square measures 43.18 mm by calipers, and the head camera's fit of tags 0 and 2 to 5 at 0.75 px RMS confirmed
-their orientation. The placement plan and measurement tables below are the original plan for the table's own frame; fill the
+their orientation. Note that on the deployed unit, tag IDs 4 and 5 are swapped relative to the original plan below (`4` is near
+middle, `5` is far middle), and IDs 6–7 are on the movable box and excluded from the board file. The placement plan and measurement tables below are the original plan for the table's own frame; fill the
 tables in only if you want tag positions in that frame. A new table or a re-stuck label means re-measuring the board file.
 
 ## Printer and media
@@ -126,6 +127,10 @@ just its centre (x, y, 0).
 | 5 | near edge, middle | 762, 100 mm |
 | 6 | in front of the bucket's near-left corner, label 1 cm from the bucket | measured |
 | 7 | in front of the bucket's near-right corner, label 1 cm from the bucket | measured |
+
+> **Deployed unit (`config/devices/minerva-table-board.json`):** Tag IDs **4** and **5** are swapped relative to the
+> nominal plan above (`4` = near middle, `5` = far middle), and IDs **6–7** sit on the movable box and are excluded from
+> the board file. Always read tag positions from `config/devices/minerva-table-board.json`, not this nominal table.
 
 On the label the tag centre sits 31 mm from each side, about 32 mm from the far
 end and about 45 mm from the text end, so at 100 mm from both edges every label

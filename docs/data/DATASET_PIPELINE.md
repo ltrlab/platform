@@ -9,7 +9,8 @@ revision `0cf8648…`, dataset format v2.1, so the export targets that. The in-h
 
 ## Capture
 
-`helm/task_capture.py` with `config/devices/minerva-task-capture.json` records at 15 Hz, the head D435's rate.
+`helm/task_capture.py` (with `helm/task_capture_cache.py` and `helm/task_capture_process.py`) and
+`config/devices/minerva-task-capture.json` record at 15 Hz, the head D435's rate.
 
 - A frame is recorded only when every camera has a new acquisition, so a repeated frame is never relabelled as new.
 - After a skipped tick the loop looks again on its next poll (at most 10 ms, sooner when a camera publishes) instead of
@@ -20,6 +21,9 @@ revision `0cf8648…`, dataset format v2.1, so the export targets that. The in-h
   30 ms, camera age at most 0.2 s.
 - Format 9 also needs a fresh head pose sample (at most 0.1 s old at the frame's cutoff); without one capture is not
   ready.
+- During an active recording, capture makes bounded retries before failing an episode: up to `CAMERA_WAIT_PERIODS = 2`
+  periods for `CameraLate`, up to 1 period for `HeadStale`, and up to 1 period for `AdmissionExpired`. Frames are never
+  restamped or admitted past their bounds.
 
 A rehearsal on the Jetson with live cameras and no motors recorded 30 s episodes at 15.0 Hz. Gaps clustered near 67 ms
 with a maximum of 77 ms, where the 20 Hz setting had a median of 56 ms and a maximum of 125 ms. Receiver age stayed
@@ -28,7 +32,7 @@ under its 30 ms bound.
 ## Review
 
 Replay lets an operator mark each episode **Keep** or **Discard**, with an optional note, and filters by verdict
-(`helm/episode_worker.py`, `helm/episodes.py`, `static/replay.js`).
+(`helm/episode_worker.py`, `helm/episodes.py`, `static/replay.js`, `static/replay_model.js`).
 
 - Each review is one line appended to `~/minerva/evidence/<session>/reviews.jsonl`, written by the robot-side reader.
   The latest line per episode wins.
@@ -42,7 +46,14 @@ gate; LeRobot's `LeRobotDataset.create / add_frame / save_episode` is imported o
 environment.
 
 - **Selection.** Only complete episodes reviewed Keep, unless `--include-unreviewed`. Partial files, incomplete
-  episodes and mixed joint rosters in one dataset are refused.
+  episodes and mixed joint rosters in one dataset are refused. Agent-driven episodes (`authority: "agent"`) are refused
+  by default; pass `--include-agent-outcomes` to opt in agent episodes logged with `outcome == "success"` in
+  `agent-episodes.jsonl`. Pass `--require-privacy-cleared` to refuse episodes without `"privacy_cleared": true` in
+  `reviews.jsonl` (ISO/IEC 27701).
+- **Task instruction.** The default fallback task is empty (`TASK = ''`, ISO/IEC 5259): recordings with an empty
+  `language_instruction` fail export unless `--task TEXT` supplies a fallback. Pass `--override-task` to replace
+  recorded instructions with `--task`, or `--require-recorded-task` to require every exported episode to carry its own
+  recorded instruction.
 - **Span.** From the first to the last row a human drove with a valid action. A policy session's episode (rows labelled
   `policy` or `correction`, [POLICY_MODE.md](../operator/POLICY_MODE.md)) exports as its stretches instead, one LeRobot
   episode per run of rows the policy or a correction drove while the arms followed, so none spans a hold or an
@@ -63,11 +74,12 @@ environment.
   `--joints`, the exported joints are compared. Format 8 and format 9 data are never combined, even for the same
   joints: format 9 carries effort and velocity that format 8 lacks. Whether old data is worth training alongside new
   is an open question. The robot's episodes and the simulation's are never combined either (`data_source`).
-- **Provenance.** `meta/minerva_provenance.json` records the exported joints, and each exported episode's source file,
-  hash, review, recorded joints and kept span, whether it is real or simulated, who drove it (`human`, `policy`,
-  `correction`, or `demonstrator` for a generated one), and the seconds trimmed before a take-over. With `--hold-out N`
-  one recording in N stays out, and `held_out` lists it: a policy can be checked on what it never saw
-  (`training/preflight.py`).
+- **Provenance.** `meta/minerva_provenance.json` records the exported joints, the dataset's `tasks`, and each exported
+  episode's `task`, source file, hash, review, recorded joints and kept span, whether it is real or simulated, who drove
+  it (`human`, `policy`, `correction`, `agent` with `agent_outcome: "success"`, or `demonstrator` for a generated one),
+  and the seconds trimmed before a take-over. `meta/modality.json` is written alongside it for Isaac GR00T and other
+  multi-modality consumers. With `--hold-out N` one recording in N stays out, and `held_out` lists it: a policy can be
+  checked on what it never saw (`training/preflight.py`).
 
 ## What was measured
 
@@ -86,7 +98,9 @@ These numbers are for format 8. The format 9 export has run only against synthet
 
 `scripts/training_server/setup_lerobot.sh` builds it, with the pins listed in [TRAINING.md](TRAINING.md#4-the-lerobot-environment).
 `scripts/training_server/` holds the rest: `check_lerobot_dataset.py` loads an export with LeRobot itself and compares
-sampled frames with the source, and `train_act.sh` trains ACT. Newer `av` (19), `datasets` (5) and `huggingface-hub`
+sampled frames with the source, `train_act.sh` trains ACT, `setup_smolvla.sh` (`.venv-smolvla`) and `train_smolvla.sh`
+set up and fine-tune SmolVLA, and `serve_remote_policy.sh` wraps `robot_platform/data/remote_policy.py` for remote LAN
+serving of SmolVLA, GR00T, LeRobot, or `hold_still`. Newer `av` (19), `datasets` (5) and `huggingface-hub`
 (1.x) break this LeRobot revision. openpi itself locks `av` 17 and converts to image rather than video features.
 
 ## Open questions

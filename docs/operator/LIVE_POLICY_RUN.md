@@ -32,14 +32,15 @@ python scripts/training_pc/train_policy.py new real-1 --robot
 
 A project from the robot wants about 100 recordings. Train the first rounds on the robot's recordings alone.
 `--learn-from handoff-1` would start the training from a policy the simulation taught instead; leave that until a policy
-works on the robot (see The order). Simulated and real demonstrations are never mixed in one dataset.
+works on the robot (see The order). Simulated and real demonstrations are never mixed in one dataset
+(`lerobot_export.py` refuses mixed `data_source`; see [REAL2SIM.md](../simulation/REAL2SIM.md)).
 
 ## 2. Record (Robot)
 
 1. Start Helm on Minerva, with all three cameras and the head live, and a session on **Live** and **Both**
    ([task workflow](HELM_TASK_WORKFLOW.md)).
-2. **Record one demonstration of about 30 seconds first**, moving both arms and the head, and copy and check it
-   (sections 3 and 4) before recording more. Format 9 has never been recorded on the robot, and this is its first check.
+2. **Record one sanity demonstration of about 30 seconds first** before a new campaign or after a release update, moving
+   both arms and the head, and copy and check it (sections 3 and 4) before recording more.
 3. **Fix the setup.** Tape where the box stands, and 10 spots for the cube over the part of the table the left hand
    reaches easily. Leave the cameras, the table and the box where they are for the whole project, the tries on the
    robot included. While the table is set, measure what the simulator still guesses about it: the blocks, the box
@@ -94,9 +95,9 @@ Every line should be marked `[x]`. `[!]` says what is wrong and in which recordi
 python scripts/training_pc/train_policy.py all real-1
 ```
 
-This makes the dataset, checks it, trains (about 6 hours), packages the policy and checks it for step 6. It keeps the
-PC busy, so do not run it while the robot is driven from the same PC. With 10 or more recordings it keeps one in ten
-out of training, to check the policy on.
+This makes the dataset, checks it, trains (about 5 hours for 80,000 steps at batch 32 on an RTX 3080), packages the
+policy and checks it for step 6. It keeps the PC busy, so do not run it while the robot is driven from the same PC. With
+10 or more recordings it keeps one in ten out of training, to check the policy on.
 
 ## 6. Read the checks
 
@@ -126,7 +127,9 @@ replaces a policy that is there.
 The production profile has **no collision checking**: nothing but the operator stops an arm meeting the table, the box or
 the other arm.
 
-1. **Teleop > Mode: Policy**, choose the policy, and **Start**. The leaders connect too, so that you can take over.
+1. **Teleop > Mode: Policy**, choose the policy, and **Start**. The leaders connect too, so that you can take over. For
+   remote LAN policies (`remote:`, such as SmolVLA or Isaac GR00T) and live **Set task** instruction overrides, see
+   [POLICY_MODE.md](POLICY_MODE.md).
 2. Press **O** so that **you** drive first. Then **Idle (I)**, **Enable (E)**, **Engage (T)**.
 3. With the leaders, raise the arms to where your demonstrations began, and hold still. A policy that starts with the
    arms hanging starts from a pose it has never seen.

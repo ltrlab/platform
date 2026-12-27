@@ -6,8 +6,9 @@ the [unit's profile](NEW_UNIT_PROFILE.md) and [calibration](../operator/CALIBRAT
 
 Two machines take part:
 
-- **The build PC** builds a verified release and pushes it to the robot. It must be a Windows x64 PC: the Rust
-  cross-build helper (`scripts/build_jetson.ps1`) is PowerShell. Set it up as [DEVELOPMENT.md](../DEVELOPMENT.md)
+- **The build PC** builds a verified release and pushes it to the robot. It can be a Windows or Linux x86_64 PC:
+  `python scripts/build_release.py --bootstrap` cross-builds the ARM64 binaries on both (the PowerShell helper
+  `scripts/build_jetson.ps1` is also supported on Windows x64). Set it up as [DEVELOPMENT.md](../DEVELOPMENT.md)
   says (`python scripts/dev.py setup`, Git LFS). Commands below that start with `python` run in `.venv-dev`.
 - **The Jetson** runs everything else. The code assumes the Orin Nano developer kit, with JetPack 6 (Ubuntu 22.04,
   Python 3.10, glibc 2.35, kernel 5.15), and an account named `ltr`: the release path `~/minerva`, the systemd units
@@ -24,14 +25,15 @@ and 3 name where to replace it; [NEW_UNIT_PROFILE.md](NEW_UNIT_PROFILE.md) says 
 | Helm | `ops.helm_service install` (generated) | user unit `minerva-helm.service` |
 | Network modes and access point | `ops.network install` (generated) | system unit `minerva-net.service` |
 | UPS monitor | `ops.ups install` (generated) | system unit `minerva-ups.service` |
-| CPU partition | `ops.cpu_partition install` (generated) | `/etc/minerva/cpu-partition.json` and a `CPUAffinity` drop-in on each camera unit |
+| CPU partition | `ops.cpu_partition install` (generated) | `/etc/minerva/cpu-partition.json`, `minerva-kernel-work.service` and a `CPUAffinity` drop-in on each camera unit |
+| Real-time and memory lock limits | `ops.realtime install` (generated) | PAM `limits.d` (`rtprio`, `memlock unlimited`) so `SCHED_FIFO` and `mlockall` activate |
 | Wrist cameras | by hand, from `config/systemd/` | `minerva-left-wrist.service`, `minerva-right-wrist.service` |
 | Head camera (RealSense D435) | `scripts/deploy_scene_cam.sh`, from `config/systemd/` and `config/udev/` | `aizee-scene-cam.service` (the old name stays: it is Minerva's head camera) |
 | CAN naming, helpers and sudoers | `scripts/setup_minerva_system.sh` | `/etc/udev/rules.d/80-minerva-can.rules`, `/usr/local/bin/aizee-can-up` and two more helpers, `/etc/sudoers.d/aizee-can` |
 | Idle-state unit for the control CPUs | by hand, text in [JETSON_CPU_SPLIT.md](../architecture/JETSON_CPU_SPLIT.md#deep-idle-on-the-control-cpus) | `minerva-control-cpus.service` |
 
-The four units `minerva-helm`, `minerva-net`, `minerva-ups` and the CPU drop-ins are written by the `ops/*.py` modules
-themselves; they are not files in `config/systemd/`. That folder holds the camera units and AIZEE's own, and
+The units `minerva-helm`, `minerva-net`, `minerva-ups`, `minerva-kernel-work`, the camera CPU drop-ins and the PAM
+real-time limits are written by the `ops/*.py` modules themselves; they are not files in `config/systemd/`. That folder holds the camera units and AIZEE's own, and
 [the AIZEE guide](../robots/aizee/README.md) sorts which `aizee-*` names Minerva uses.
 
 ## 1. The Jetson itself
@@ -132,12 +134,14 @@ Both interfaces exist (down is right), and `sudo -n -l` prints the command inste
 
 Cross-build the AArch64 binaries once, then deploy:
 
-```powershell
+```sh
 git lfs pull
-./scripts/build_jetson.ps1 -Bootstrap                        # first time only: downloads pinned tools
-./scripts/build_jetson.ps1 -Offline -Package robot_control, robot_collision
+python scripts/build_release.py --bootstrap                  # Windows or Linux x86_64; afterwards use --offline
 python -m robot_platform deploy --address <jetson-ip>
 ```
+
+On Windows x64, `./scripts/build_jetson.ps1 -Bootstrap` followed by
+`./scripts/build_jetson.ps1 -Offline -Package robot_control, robot_collision` is also supported.
 
 `git lfs pull` brings the CAD meshes. The build checks the collision model against them and records their digests, and
 it refuses to build without them. The meshes themselves never go into the release.
@@ -242,18 +246,24 @@ Helm session first: the cameras restart.
 
 ```bash
 cd ~/minerva/current/src && sudo python3 -B -m robot_platform.ops.cpu_partition install
+sudo python3 -B -m robot_platform.ops.realtime install
 ```
 
-It gives the three camera units a `CPUAffinity` drop-in, checks every camera thread now runs on the background CPUs,
-and only then writes `/etc/minerva/cpu-partition.json`. Install the camera units (step 5) first; it covers
-`aizee-scene-cam`, `minerva-left-wrist` and `minerva-right-wrist`. It refuses when CPUs 3-5 are offline, which a
-low power mode can cause.
+`ops.cpu_partition install` gives the three camera units a `CPUAffinity` drop-in, installs `minerva-kernel-work.service`
+(keeping unbound kernel workqueues off CPUs 4-5 and prioritizing NVMe and USB `ksoftirqd` threads), checks every camera
+thread now runs on the background CPUs, and only then writes `/etc/minerva/cpu-partition.json`. Install the camera
+units (step 5) first; it covers `aizee-scene-cam`, `minerva-left-wrist` and `minerva-right-wrist`. It refuses when
+CPUs 3-5 are offline, which a low power mode can cause.
+
+`ops.realtime install` writes the PAM `limits.d` entries (`rtprio` and `memlock unlimited`) so the receivers and teleop
+loop activate `SCHED_FIFO` priority and `mlockall` on the next session.
 
 Also install the `minerva-control-cpus` unit from the CPU-split page, which keeps CPUs 4-5 out of the deep idle state
 whose 5 ms wake delayed the receiver's ticks. It is not in the repository as a file.
 
-Verify: `python3 -B -m robot_platform.ops.cpu_partition status` lists each camera's threads on the background CPUs and
-the partition in place.
+Verify: `python3 -B -m robot_platform.ops.cpu_partition status` lists each camera's threads on the background CPUs, the
+partition and `minerva-kernel-work` in place, and `python3 -B -m robot_platform.ops.realtime status` confirms the
+real-time and locked-memory limits.
 
 ## 9. Helm
 

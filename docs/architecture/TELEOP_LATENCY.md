@@ -18,7 +18,7 @@ leader servos -(Dynamixel sync-read)-> OpenRB board -(USB CDC)-> operator-statio
 | Sampler cache | 200 Hz instead of 100 Hz; the bridge runs it in its own process, so Helm moving to the Jetson did not touch this hop | leader sampler rate from `teleop/gello_bridge.py`; timing unchanged by design |
 | Link | Same UDP request/reply, bridge to loop; the bridge reaches Helm over SSH but the leader link does not ride it | from the code (`teleop/leader_link.py`) |
 | Loop sampling | One 10 ms cycle instead of 40 ms | from the profile: `loop_hz` 100 |
-| Loop work | No collision query; direct lifecycle. The arms' tick took 5.6 ms median of the 10 ms cycle in a 12-minute two-arm session with the head | recorded: live session 2026-10-31, see [HELM_ON_JETSON.md](HELM_ON_JETSON.md) |
+| Loop work | No collision query; direct lifecycle. The arms' tick took 5.6 ms median of the 10 ms cycle in a 12-minute two-arm session with the head | recorded: live session 2026-10-31 (see [STATUS.md](../STATUS.md)) |
 | Interpolation | None | from the profile: `interpolation_ms` 0 |
 | Receiver | Still one request per 2.5 ms tick, applied on the next tick; command lease 150 ms, direct command freshness 30 ms | from the code and profile |
 | Servo and arm tracking | Set by each joint's gains; unchanged | recorded: servo sweeps |

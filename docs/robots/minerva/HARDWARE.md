@@ -104,8 +104,8 @@ Ports the software on and around the Jetson uses. "Loopback" means bound to `127
 | 5590 | ZMQ | loopback | The arms' receiver (`guarded_controller`) | `control/live_receiver.py` |
 | 5591 | ZMQ | loopback | The head's receiver (`head_controller`) | `config/devices/minerva-head.json`, `live.endpoint` |
 | 5596 | ZMQ | loopback | The head pose feed (head angles and the camera's pose) | `neck/head_pose.py` |
-| 5563, 5565, 5564 | ZMQ PUB | all | Camera streams: left wrist, right wrist, head | `config/hardware_minerva_*_wrist.yaml`, `hardware_jetson_scene_cam.yaml` |
-| 5573, 5574 | ZMQ REP | all | Left and right wrist cameras' runtime V4L2 controls | the same YAML files |
+| 5563, 5565, 5564 | ZMQ PUB | loopback | Camera streams: left wrist, right wrist, head | `config/hardware_minerva_*_wrist.yaml`, `hardware_jetson_scene_cam.yaml` |
+| 5573, 5574 | ZMQ REP | loopback | Left and right wrist cameras' runtime V4L2 controls | the same YAML files |
 | UDP, a port chosen per session | UDP | the operator PC | The leader link: the robot's loop requests the latest signed leader sample from the PC every cycle | `teleop/leader_link.py` |
 | 8088 | TCP, HTTP | all | `aizee-heartbeat` status dashboard, an AIZEE-era service some units still run | `config/systemd/aizee-heartbeat.service` |
 | 8765, 8766 | TCP, HTTP | operator PC | Model viewer (`robot-platform view`) and the joint-calibration viewer (`scripts/calibrate_minerva.ps1`) | `viewer/cli.py`, `control/joint_calibration.py` |
@@ -117,6 +117,6 @@ Retired or AIZEE ports that still appear in defaults:
 | 5555/5556, 5575/5576 | The old per-arm `motor_control` services (`aizee-minerva-left`, `aizee-minerva-right`: command and telemetry). Nothing runs them now; `src/robot_platform/settings/defaults/minerva.json` and the legacy collector still name them |
 | 5562 | AIZEE's UPS publisher. Minerva's `minerva-ups` publishes no socket; Helm reads its state file over SSH |
 
-Camera streams and controls are bound to every interface, not only loopback; the recorder and Helm read them on
+Camera streams and controls bind to loopback (`127.0.0.1`) only; the recorder and Helm read them on
 loopback. The tether and the access point are the networks the robot is meant to sit on
 ([MINERVA_NETWORK.md](../../architecture/MINERVA_NETWORK.md)).

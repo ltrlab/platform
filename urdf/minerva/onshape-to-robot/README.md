@@ -72,7 +72,7 @@ python -m onshape_to_robot.export . --convert --safe
 ```
 
 For the existing Windows environment, substitute
-`../../../.venv-platform/Scripts/python.exe` for `python`.
+`../../../.venv-dev/Scripts/python.exe` for `python`.
 
 - `--retrieve` downloads this versioned assembly and its required part data,
   writes mesh assets and saves a local `robot.pkl` snapshot. One retrieval run

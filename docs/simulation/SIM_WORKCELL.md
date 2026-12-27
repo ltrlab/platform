@@ -4,7 +4,7 @@
 
 The task scene ([MINERVA_TASK_SCENE.md](MINERVA_TASK_SCENE.md)) was built on a synthetic layout: a 0.28 m table chosen so a top grasp reaches it, and a square blue bucket. A workcell file now describes the real bench instead, and `helm --sim` and the evaluation harness use it.
 
-Code: `src/robot_platform/simulation/workcell.py`. The file for this robot is `config/devices/simulation/minerva-production-01-workcell.json`. It sits beside the actuator file in `simulation/`, which robot releases leave out.
+Code: `src/robot_platform/simulation/workcell.py`. The primary file for this robot is `config/devices/simulation/minerva-production-01-workcell.json`, alongside two additional workcell profiles in `config/devices/simulation/`: `minerva-production-01-lab-round-table-workcell.json` and `minerva-production-01-red-bird-workcell.json`. They sit beside the actuator file in `simulation/`, which robot releases leave out.
 
 ## What the file holds
 
@@ -51,12 +51,12 @@ The printed ArUco labels ([TABLE_FIDUCIALS.md](../operator/TABLE_FIDUCIALS.md)) 
 
 | ID | Rectangle frame (mm) | Base frame with the placeholder offsets (m) | From |
 |---|---|---|---|
-| 0 | 21.6, 21.6 | 0.303, -0.180 | tape |
-| 1 | 628.4, 21.6 | -0.303, -0.180 | tape |
-| 2 | 628.4, 419.4 | -0.303, -0.578 | tape |
-| 3 | 21.6, 419.4 | 0.303, -0.578 | tape |
-| 4 | 323.7, 22.4 | 0.001, -0.181 | head camera |
-| 5 | 323.6, 416.8 | 0.001, -0.575 | head camera |
+| 0 | 21.6, 21.6 | 0.303, -0.382 | tape |
+| 1 | 628.4, 21.6 | -0.303, -0.382 | tape |
+| 2 | 628.4, 419.4 | -0.303, -0.779 | tape |
+| 3 | 21.6, 419.4 | 0.303, -0.779 | tape |
+| 4 | 323.7, 22.4 | 0.001, -0.382 | head camera |
+| 5 | 323.6, 416.8 | 0.001, -0.777 | head camera |
 | 6 | front wall, outer face, middle | on the box | head camera decode |
 | 7 | back wall, inner face, middle | on the box | head camera decode |
 

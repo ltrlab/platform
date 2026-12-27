@@ -72,7 +72,7 @@ file and a request file (`teleop.gello_desk`), and the bridge decides what it do
 - **Login:** a password, stored as a scrypt hash and set by the operator. Each browser gets a session cookie (HttpOnly,
   SameSite=Strict, Secure over HTTPS) that lasts 12 hours from its last use.
 - **Before a login** Helm serves the login page and the files that page shows, each by its exact path
-  (`LOGIN_FILES` in `helm/server.py`): the night sky picture, the LTR mark, three fonts and the script that draws
+  (`LOGIN_FILES` in `helm/server.py`, while the HTTP route handlers live in `helm/server_routes_{device,teleop,media}.py`): the night sky picture, the LTR mark, three fonts and the script that draws
   the stars, the look of LTR WIKI's sign-in page. One request also answers before a login: `GET /api/helm/robot`
   (`robot_plate`), for the top of the login card, which says which robot this is: its name, unit and host name, its
   UPS battery, and the Jetson's hottest temperature and uptime, from the UPS watch's readings in memory. It never

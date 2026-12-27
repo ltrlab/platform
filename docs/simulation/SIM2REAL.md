@@ -147,7 +147,7 @@ one-off script, not kept in the repository). Held-out moving max error, median /
 The fits are kept in a sim-only file bound to the motors they were fitted on. A missing or mismatched file leaves the
 simulator unchanged. Code: `config/devices/simulation/minerva-production-01-actuators.json`, the reader in
 `simulation/minerva_sim.py`, the optional drive delay in `simulation/arm_plant.py`, the writer and `--sim-params` in
-`characterization/sim2real.py`, and hooks in `helm/cli.py` and `helm/teleop.py`. The servo file, the guarded
+`characterization/sim2real.py`, and hooks in `helm/cli.py`, `helm/teleop_setup.py`, and `helm/teleop_session.py`. The servo file, the guarded
 controller's configuration, the receiver and PlantReceiver's timing are untouched. See also [SIMULATE.md](../getting-started/SIMULATE.md).
 
 ### The file

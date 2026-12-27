@@ -116,10 +116,13 @@ private-key contents in a profile. The existing host key, machine/module IDs,
 USB adapter serials and complete motor UID/firmware roster are checked. Competing
 services/receiver and already-up CAN interfaces prevent startup.
 
-Profile changes invalidate automatic session resume. Preserve the old profile
-and session, verify unchanged device/reference/CAD and rotary-step bindings, and
-record any deliberate migration before carrying the operator's existing arm
-edits into a revised display profile. Never silently discard a binding mismatch.
+Profile changes invalidate automatic session resume. Calibration artifacts bind
+to the exact raw-byte SHA-256 of `config/devices/minerva-production-01.json`, so
+network hostname changes go in `config/devices/minerva-production-01-network.json`
+instead of editing the device profile. Preserve the old profile and session,
+verify unchanged device/reference/CAD and rotary-step bindings, and record any
+deliberate migration before carrying the operator's existing arm edits into a
+revised display profile. Never silently discard a binding mismatch.
 
 The client stages two content-hashed Python files on the CAN host. The Linux
 worker transmits only identity, stop, firmware and position/run-mode/velocity
@@ -149,7 +152,7 @@ round trip counts toward its age, so buffered network replies cannot appear
 fresh. The viewer marks data stale above 750 ms total age, including HTTP round
 trip and elapsed browser time. The longer heartbeat tolerates brief Wi-Fi/desktop
 scheduling stalls without accepting their delayed poses. This is a
-calibration display, not the 25 Hz motion controller or a collision interlock.
+calibration display, not the motion controller (100 Hz direct / 25 Hz guarded) or a collision interlock.
 
 Raw live frames and CAN events are journaled on the device under
 `device-maintenance/joint-calibration-<source hash>/captures/`. Exit/failure

@@ -1,6 +1,10 @@
 # Local Jetson cross-compilation
 
-The Windows development machine can build `motor_control` and `lidar_control`
+Windows and Linux x86_64 development machines can cross-compile Minerva's
+Linux AArch64 release binaries (`robot_control` and `robot_collision`) with
+`python scripts/build_release.py --bootstrap` (see
+[CI_RELEASE_GATE.md](../docs/development/CI_RELEASE_GATE.md)). On Windows x64,
+`scripts/build_jetson.ps1` can also build `motor_control` and `lidar_control`
 for a Jetson Orin Nano without connecting to it. `motor_control` and `lidar_control` are the older shared services
 (their hardware YAML files select the devices and endpoints); `-Package robot_control` builds Minerva's current
 receivers, `guarded_controller` and `head_controller`.
@@ -27,7 +31,16 @@ can use the local cache.
 
 ## Build
 
-From the repository root in 64-bit PowerShell:
+For Minerva's release binaries (`robot_control` and `robot_collision`) on either
+Windows or Linux x86_64 (see
+[CI_RELEASE_GATE.md](../docs/development/CI_RELEASE_GATE.md)):
+
+```sh
+python scripts/build_release.py --bootstrap
+python scripts/build_release.py --offline
+```
+
+Or, from the repository root in 64-bit Windows PowerShell:
 
 ```powershell
 # First setup and release build. Requires network access.
@@ -58,7 +71,9 @@ rust/target/aarch64-unknown-linux-gnu/release/motor_control
 rust/target/aarch64-unknown-linux-gnu/release/lidar_control
 rust/target/aarch64-unknown-linux-gnu/release/control_harness
 rust/target/aarch64-unknown-linux-gnu/release/guarded_controller
+rust/target/aarch64-unknown-linux-gnu/release/head_controller
 rust/target/aarch64-unknown-linux-gnu/release/motor_watchdog_trial
+rust/target/aarch64-unknown-linux-gnu/release/librobot_collision.so
 ```
 
 These ELF files cannot execute on Windows. Native builds on the Jetson still

@@ -46,6 +46,8 @@ Calibration procedures, in the order [Calibration](operator/CALIBRATION.md) give
 - [Dataset pipeline](data/DATASET_PIPELINE.md): steady capture, Replay review, export to LeRobot
 - [Training](data/TRAINING.md): from an exported dataset to a policy on the robot
 - [Reinforcement learning](data/RL.md): in simulation, starting from demonstrated motion
+- [Training on one PC](../scripts/training_pc/README.md)
+- [What the training PC reports](data/PIPELINE_REPORT.md)
 - [Training server scripts](../scripts/training_server/README.md)
 - [Policy evaluation](simulation/MINERVA_EVAL.md): N-trial closed-loop runs, one report for simulation and the robot
 
@@ -54,8 +56,8 @@ Calibration procedures, in the order [Calibration](operator/CALIBRATION.md) give
 - [The robots](robots/README.md): what a robot is in this repository, and how to add one
 - **Minerva**: [what v1 must do](robots/minerva/V1_ACCEPTANCE.md), [hardware](robots/minerva/HARDWARE.md), [neck](robots/minerva/NECK_FEETECH.md),
   [head and neck model](robots/minerva/HEAD_NECK_MODEL.md), [CAD](robots/minerva/MINERVA_CAD.md),
-  [physics measurements](robots/minerva/MINERVA_PHYSICS_MEASUREMENTS.md), [UPS](robots/minerva/UPS_MONITOR.md),
-  [gripper force feedback](robots/minerva/GRIPPER_FORCE_FEEDBACK.md)
+  [physics measurements](robots/minerva/MINERVA_PHYSICS_MEASUREMENTS.md), [the arms' wobble](robots/minerva/ARM_WOBBLE.md),
+  [UPS](robots/minerva/UPS_MONITOR.md), [gripper force feedback](robots/minerva/GRIPPER_FORCE_FEEDBACK.md)
 - **Leader arms**: [OpenRB leader](robots/OPENRB_LEADER.md), [firmware](../firmware/openrb_leader/README.md)
 - **AIZEE**: [start here](robots/aizee/README.md), including which `aizee-*` names belong to which robot
 

@@ -1,6 +1,6 @@
 # Driven grippers in the task scene
 
-**Status: done and in use** by the evaluation harness and by generation (`--grippers driven`). Live `helm --sim` still uses kinematic grippers. Simulation only; the squeeze force is not calibrated against the real gripper.
+**Status: done and in use** by the evaluation harness and by generation (`--grippers driven`). Human leader teleop in `helm --sim` still uses kinematic grippers (policy rollouts and recorded replays in `helm --sim` use driven grippers via `TaskSceneView(grippers=...)`). Simulation only; the squeeze force is not calibrated against the real gripper.
 
 In the task scene ([MINERVA_TASK_SCENE.md](MINERVA_TASK_SCENE.md)) every robot body is posed kinematically, the jaws included. Squeezing the cube therefore comes from how far the posed jaws sink into it, and the gripper reading ignores the cube. The real gripper is different: it stops at the cube's width and squeezes with its drive's torque, so its reading stays open while it holds the cube. A policy trained on kinematic jaws would see "fully closed" while holding, and on the robot "stopped at the cube".
 
@@ -40,7 +40,7 @@ The jaws' combined squeeze is the drive torque divided by the transmission (each
 `MinervaTaskScene(..., grippers={motor: {inertia, friction, viscous, max_effort, source}})` builds a driven scene. `step_driven(start, end, commands, dt)` advances it, and `update` still poses everything, drives included, for staging jumps. Without `grippers` the scene is unchanged: the same model and the same frozen-fixture results.
 
 Not driven yet:
-- **Live `helm --sim`.** The scene runs in its own process, a step behind the control loop. Coupling it tick by tick would put physics in the loop's process. Human demonstrations recorded there still have kinematic grippers.
+- **Human leader teleop in `helm --sim`.** The scene runs in its own process, a step behind the control loop. Coupling it tick by tick would put physics in the loop's process. Human demonstrations recorded there still have kinematic grippers (policy rollouts and recorded replays in `helm --sim` use driven grippers via `TaskSceneView(grippers=...)`).
 - **The arms.** They do not feel contact: the table, the bucket or the other gripper cannot push them back.
 
 ## Tests

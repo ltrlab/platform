@@ -9,7 +9,7 @@ a GPU machine, export the policy, evaluate it, and load it in Helm's policy mode
 | Step | State |
 | --- | --- |
 | Record, review, export (format 8) | Ran on the robot: one real 64 s right-arm demonstration was exported and trained on for a pipeline test. |
-| Record and export format 9 (16 axes) | **Never run on the robot.** Offline tests only. The first live check is in [EPISODE_FORMAT.md](EPISODE_FORMAT.md#first-live-check-of-format-9). |
+| Record and export format 9 (16 axes) | Live format 9 recording works on Minerva (104+ teleop episodes and 174 agent episodes recorded, see [STATUS.md](../STATUS.md)). Training-server export on real format 9 data is not yet recorded; see [EPISODE_FORMAT.md](EPISODE_FORMAT.md#first-live-check-of-format-9). |
 | Train ACT on an export | Ran as a 200-step smoke run on one episode. It proves the path, not a policy. |
 | Export a policy and load it on the Jetson | Ran for a 14-axis ACT smoke policy (loaded and answered a `(100, 14)` chunk; see [POLICY_MODE.md](../operator/POLICY_MODE.md)). |
 | A trained policy driving the arms | Not shown on the robot. |
@@ -17,10 +17,10 @@ a GPU machine, export the policy, evaluate it, and load it in Helm's policy mode
 | The whole path on one PC, simulated or from the robot | Works on simulated demonstrations, up to a real training ([scripts/training_pc](../../scripts/training_pc/README.md)). From the robot it is tested offline only ([LIVE_POLICY_RUN.md](../operator/LIVE_POLICY_RUN.md)). No policy has been trained either way yet. |
 | A policy trained on all 16 axes driving the robot | **Not possible.** Policy mode drives the 14 arm axes and `data/lerobot_policy.py` refuses a policy with other joints. Driving the head from a policy is future work. |
 
-What a person does today: record and review format 9 episodes (once the first live check passes) and export them. For
-a policy the robot can drive, export the arms alone with `--joints left,right`: the 14 axes policy mode drives, with
-their effort and velocity. A 16-axis export tests the pipeline, but policy mode refuses a 16-axis policy: driving the
-head from a policy is future work.
+What a person does today: record and review format 9 episodes on Minerva and export them (run the training-server
+export check on real format 9 data first). For a policy the robot can drive, export the arms alone with
+`--joints left,right`: the 14 axes policy mode drives, with their effort and velocity. A 16-axis export tests the
+pipeline, but policy mode refuses a 16-axis policy: driving the head from a policy is future work.
 
 ## 1. Record and review
 
@@ -44,9 +44,9 @@ The exporter reads a copy of the evidence folder. Copy it with any file transfer
 rsync -a <robot-user>@<robot-address>:minerva/evidence/ ~/minerva-episodes/
 ```
 
-Episodes are large (hundreds of megabytes each, because the three camera streams are stored uncompressed), so copy
-only what you need. Keep the layout `<session>/episodes/*.hdf5` plus the session's `reviews.jsonl`: the exporter finds
-reviews by that layout.
+Episodes are large (hundreds of megabytes each, because the three camera streams are stored as lossless
+gzip-compressed per-frame RGB arrays rather than inter-frame video), so copy only what you need. Keep the layout
+`<session>/episodes/*.hdf5` plus the session's `reviews.jsonl`: the exporter finds reviews by that layout.
 
 ## 3. Export to LeRobot
 
@@ -65,8 +65,13 @@ python -m robot_platform.data.lerobot_export --evidence ~/minerva-episodes --out
 | `--out DIR` | The dataset directory to create; it must not exist. |
 | `--repo-id` | LeRobot's dataset label, default `minerva/handoff`. |
 | `--fps N` | Output rate, 1 to 60, default 15 (the capture rate). |
-| `--task TEXT` | The language instruction for recordings that named no task. A recording that named one (Helm's **Task** box, or the generator's) is labelled with its own, and the provenance lists each episode's `task` and the dataset's `tasks`. Default: the handoff task. |
+| `--joints SPEC` | Export only the named robot-definition joints or groups (e.g. `left,right` for the 14 arm and gripper axes), matched by name and written in definition order. |
+| `--task TEXT` | The language instruction for recordings that named no task. A recording that named one (Helm's **Task** box, or the generator's) is labelled with its own, and the provenance lists each episode's `task` and the dataset's `tasks`. Default: empty (`''`). Required if any exported recording has no `language_instruction` (guard against silently mislabelling a new task). |
+| `--override-task` | Replace recorded `language_instruction` values with `--task TEXT` instead of keeping each episode's recorded task. |
+| `--require-recorded-task` | Refuse any episode whose recorded `language_instruction` is empty rather than falling back to `--task`. |
 | `--include-unreviewed` | Also export episodes with no verdict. Discarded ones are still skipped. |
+| `--include-agent-outcomes` | Opt in agent-driven episodes (`authority: "agent"`) logged with `"outcome": "success"` in `agent-episodes.jsonl`; refused by default. |
+| `--require-privacy-cleared` | Refuse episodes without `"privacy_cleared": true` in `reviews.jsonl` (ISO/IEC 27701). |
 | `--pre-takeover-s S` | Policy sessions: seconds dropped before each operator take-over, default 1. |
 | `--min-stretch-s S` | Policy sessions: the shortest policy or correction stretch kept, default 0.5. |
 | `--hold-out N` | Keep one recording in N out of the dataset and list it in the provenance, to check a policy on. |
@@ -93,7 +98,8 @@ What it does to each episode:
   extras: the later episode is refused and listed. Export
   such episodes as separate datasets. With `--joints` the exported joints are compared, so episodes recorded in another
   order, or with more axes, share one dataset.
-- Writes `meta/minerva_provenance.json`: each exported episode's source file, hash, review, kept span and who drove it.
+- Writes `meta/minerva_provenance.json` (each exported episode's source file, hash, review, kept span, `task`, and who
+  drove it) alongside `meta/modality.json` (for Isaac GR00T and other multi-modality consumers).
 
 The dataset is LeRobot format v2.1, the version openpi pins.
 
@@ -137,6 +143,16 @@ NAME=act-handoff DATA=$AIZEE_SIM/data/lerobot/minerva-handoff GPU=0 STEPS=20000 
 Defaults are those of the smoke run (batch 8, 200 steps, seed 1000, ACT's chunk of 100, learning rate 1e-5), so set
 `STEPS` for a real run. Checkpoints land in `$AIZEE_SIM/ckpt/$NAME`, the log in `$AIZEE_SIM/logs/$NAME.log`. The script
 refuses a name that exists. One episode teaches nothing; the smoke run showed only that the path works.
+
+### SmolVLA and remote LAN VLAs
+
+`scripts/training_server/setup_smolvla.sh` builds a separate `.venv-smolvla` environment for SmolVLA fine-tuning, and
+`scripts/training_server/train_smolvla.sh` launches SmolVLA training on an exported LeRobot dataset.
+
+Models that do not export to Jetson TorchScript (SmolVLA, Isaac GR00T, or remote LeRobot checkpoints) are served over
+LAN from a GPU host with `scripts/training_server/serve_remote_policy.sh` or directly via
+`python -m robot_platform.data.remote_policy serve --backend <smolvla|groot|lerobot|hold_still>` (see
+[POLICY_MODE.md](../operator/POLICY_MODE.md) for `write-config`, `ping`, and bind-interface guidance).
 
 ### The in-house trainer
 

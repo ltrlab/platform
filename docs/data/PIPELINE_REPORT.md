@@ -104,6 +104,7 @@ A PROJECT_BRIEF, and:
 
 | Field | Holds |
 | --- | --- |
+| `wanted` | Target number of demonstrations for the project |
 | `demonstrations` | `{"wanted", "attempts", "outcomes": {"success": 2}, "items": [DEMONSTRATION], "area": AREA or null}`, newest first |
 | `dataset` | `{"name", "made", "demonstrations", "held_out", "frames", "rate_hz", "joints", "cameras", "checked"}` or null |
 | `training` | TRAINING or null |
@@ -149,16 +150,17 @@ table was moved from its usual place. `helm_episode` is the episode's name in He
 
 ```json
 {
-  "state": "running", "step": 42000, "steps": 100000,
+  "name": "handoff-1",
+  "state": "running", "step": 42000, "steps": 80000,
   "started": "2026-12-11T14:10:00Z", "ended": null, "eta": "2026-12-11T19:27:00Z", "seconds_per_step": 0.19,
   "losses": [[100, 8.1], [200, 5.2]],
   "copies": [{"step": 40000, "saved": "2026-12-11T16:17:00Z"}],
-  "dataset": "handoff-1", "demonstrations": 100, "method": "ACT", "batch": 8, "from": null
+  "dataset": "handoff-1", "demonstrations": 100, "method": "ACT", "batch": 32, "from": null
 }
 ```
 
-`state`: `running`, `done`, `stopped` or `failed`. `losses` holds at most 400 points. `from` names the project whose
-policy this one started from, or null.
+`state`: `running`, `done` or `stopped` (`failed` is on `JOB.state`). `losses` holds at most 400 points. `from` names
+the project whose policy this one started from, or null.
 
 #### SCORE
 
@@ -184,9 +186,11 @@ Refused (403) unless `starts.allowed`.
 | `POST /v1/jobs` | `{"project", "step", "options": {}}` | Starts the job: 201 with the JOB. 409 while another runs. |
 | `POST /v1/jobs/<id>/stop` | `{}` | Stops it: 200 with the JOB. Training goes on from its last copy when started again. |
 | `POST /v1/projects` | `{"name", "title", "source", "wanted"}` | A new project: 201 with its PROJECT_BRIEF. |
-| `POST /v1/projects/<project>/demonstrations/<id>/review` | `{"verdict": "keep" or "discard", "note": ""}` | 200 with the DEMONSTRATION. |
-| `POST /v1/projects/<project>/tries` | `{"outcome", "pickup": bool, "handoff": bool, "seconds": null, "note": ""}` | One try on the real arms, as a person saw it: 201 with the SCORE it went into. Robot projects only. `outcome`: `success`, `dropped_cube`, `hit_something`, `timeout` or `stopped`. |
+| `POST /v1/projects/<project>/demonstrations/<id>/review` | `{"verdict": "keep", "discard" or null, "note": ""}` | 200 with the DEMONSTRATION (`note` max 500 chars). |
+| `POST /v1/projects/<project>/tries` | `{"outcome", "pickup": bool, "handoff": bool, "seconds": null, "note": "", "policy": null}` | One try on the real arms, as a person saw it: 201 with the SCORE it went into (`policy` optional). Robot projects only. `outcome`: `success`, `dropped_cube`, `hit_something`, `timeout` or `stopped`. |
 
-`options` by step, each optional: `record` `{"episodes": 98}`; `train` `{"steps": 100000}`; `score` `{"tries": 10}`. A
-new project may also take `learn_from`, the project whose policy its training starts from. `project` and `name` match
-`[a-z0-9][a-z0-9-]{0,47}`; the `id` of a demonstration, a score or a job matches `[A-Za-z0-9_-]{1,80}`.
+`options` by step, each optional: `record` `{"episodes", "workers"}`; `train` `{"steps", "batch", "fresh"}`; `check`
+`{"steps", "batch"}`; `package` `{"step"}`; `score` `{"tries", "fixed"}`; `all` `{"episodes", "workers", "steps",
+"tries", "batch"}`. A new project may also take `learn_from`, the project whose policy its training starts from.
+`project` and `name` match `[a-z0-9][a-z0-9-]{0,47}`; demonstration and score `id`s match `[A-Za-z0-9_-]{1,80}`; job
+`id`s match `[A-Za-z0-9-]{1,120}`.

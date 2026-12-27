@@ -53,7 +53,7 @@ head ([SIM_GENERATION.md](../../docs/simulation/SIM_GENERATION.md)).
 | `sim_train.py` | Runs `python/training/train_minerva.py` on generated episodes, with per-step timing. A pipeline proof, never a robot policy. |
 | `chain_train.sh`, `chain_finetune.sh` | Wait for a generation (and a base run) to finish, then train or fine-tune. |
 | `tb_sync.py`, `usage_sampler.py` | TensorBoard from a run's per-epoch records; CPU and GPU use per session. |
-| `eval_v3.py` | Closed-loop evaluation of checkpoints on held-out randomized layouts, with the repository's harness. |
+| `eval_v3.py`, `_eval_v3_board.py` | Closed-loop evaluation of checkpoints on held-out randomized layouts, with the repository's harness and board helpers. |
 | `export_ema_fp16.py`, `export_obs.py` | A checkpoint's EMA weights in FP16, and one real observation, for the Jetson inference timing test. |
 
 ## Native binaries
@@ -66,7 +66,7 @@ cargo build --locked -p robot_control --bin control_harness --release
 cargo build --locked -p robot_collision --release
 ```
 
-Copy `target/release/control_harness` and `target/release/librobot_collision.so` into `$AIZEE_SIM/bin`.
+Copy `rust/target/release/control_harness` and `rust/target/release/librobot_collision.so` into `$AIZEE_SIM/bin`.
 `sim_env.sh` points `ROBOT_CONTROL_HARNESS` and `ROBOT_COLLISION_LIBRARY` at them. A build stays valid for another
 commit while `git rev-parse <commit>:rust` and `<commit>:Cargo.lock` are unchanged.
 

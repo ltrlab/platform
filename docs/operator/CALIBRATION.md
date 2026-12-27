@@ -31,14 +31,17 @@ session, so they come after Check.
 Everything measured on a robot is specific to that robot and must be redone for a new one: the reference and its zeros, the
 directions, the limits, the leader ranges, the servo sweep, the head's files, the camera mounts, and the table. The device
 profile `config/devices/minerva-production-01.json` and the joint calibration profile
-`config/devices/minerva-joint-calibration.json` pin one unit's host, adapters, motor identities and reference; a second unit
-needs its own (see [A new unit's profile](../getting-started/NEW_UNIT_PROFILE.md)). What is shared, because it is the design
+`config/devices/minerva-joint-calibration.json` pin one unit's adapters, motor identities and reference; a second unit
+needs its own (see [A new unit's profile](../getting-started/NEW_UNIT_PROFILE.md)). Calibration artifacts bind to the exact
+byte SHA-256 of `config/devices/minerva-production-01.json`, so editing it invalidates those bindings; hostname and
+network changes go in `config/devices/minerva-production-01-network.json` instead. What is shared, because it is the design
 rather than a measurement: the robot definition, the model, the production teleop profile's structure, and the RobStride
 manuals.
 
 ## Rules that hold throughout
 
-- A value saved in one step names the revision it depends on (the reference's id and hash, each motor's UID and firmware).
+- A value saved in one step names the revision it depends on (the reference's id and hash, the exact byte SHA-256 of
+  `config/devices/minerva-production-01.json`, and each motor's UID and firmware).
   Helm refuses a file whose binding no longer matches and says why. Redo the later steps; do not edit the files.
 - Calibrations and reference saves run through Helm's flows, so each can be repeated at any time without a new release.
 - Nothing here is `runtime_approved`; a calibration does not qualify motion. Check, then an attended session.

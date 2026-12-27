@@ -57,7 +57,7 @@ Nothing should be running these on any current robot. Each still has references 
 | `aizee-minerva-left`, `aizee-minerva-right` | Minerva's first motor services, through `motor_control` | The unit's profile lists them as conflicting; `python/tools`, scripts |
 | `aizee-ups-monitor` | The UPS service | `ops/ups.py` disables it in favour of `minerva-ups` |
 | `aizee-ap`, `aizee-poe.conf` | The earlier access point and PoE network | `ops/network.py` treats them as old |
-| `aizee-estop-bridge` | The ESP-NOW stop bridge, retired 2026-09-26 | `python/tools/setup_checks.py` |
+| `aizee-estop-bridge` | The ESP-NOW stop bridge, retired 2026-09-24 | `python/tools/setup_checks.py` |
 | `aizee-camera-relay` | An earlier camera relay | Comments in `config/hardware_minerva_right.yaml` and one script |
 
 ### Minerva runs these under the old name

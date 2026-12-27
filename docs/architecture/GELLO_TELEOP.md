@@ -127,6 +127,6 @@ collision checking off ([COLLISION_RUNTIME_IMPLEMENTATION.md](COLLISION_RUNTIME_
 ## Other inputs
 
 The Quest Pro headset is built: it steers the head today through Helm's `/xr` page (`helm/xr.py`, `helm/head_teleop.py`,
-`helm/static/xr*.js`), and its controllers can drive the arms by grab and drag (`teleop/vr_arms.py`). Both are
+`helm/head_process.py`, `helm/static/xr*.js`), and its controllers can drive the arms by grab and drag (`teleop/vr_arms.py`). Both are
 described in [HEADSET_3D_PLAN.md](HEADSET_3D_PLAN.md) and [VR_ARM_TELEOP_PLAN.md](VR_ARM_TELEOP_PLAN.md), with their
 status. The legacy WebXR launcher under `python/web/` is not a shortcut around the guarded receiver.

@@ -23,7 +23,7 @@ Evidence from the 400 Hz recorder of live sessions, read-only on the Jetson:
 
 ## Design
 
-- **Robot loop** (`teleop/grip_feedback.py`, `helm.teleop.TeleopCore._send_grip_feedback`): each cycle it reads the
+- **Robot loop** (`teleop/grip_feedback.py`, `helm/teleop_faults.py`, `TeleopCore._send_grip_feedback`): each cycle it reads the
   receiver's own feedback, which carries each drive's effort and position, from the previous exchange.
   - The squeeze is max(0, -effort), low-passed over 30 ms.
   - **A grip** starts once the gripper has stayed still (|v| at most 0.3 rad/s) with the squeeze past the grip

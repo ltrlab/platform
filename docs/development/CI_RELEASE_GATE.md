@@ -5,9 +5,11 @@ skip), exact file bytes, and a software renderer. This page records what they ar
 behaviour and robot operation are not touched by any of it.
 
 **Triggers.** `.github/workflows/offline-control.yml` runs on pull requests, on pushes to `main`, and on manual dispatch,
-on `ubuntu-latest` and `windows-latest`.
+with three jobs: `control (ubuntu-latest)`, `control (windows-latest)`, and `ltr-code` (`ubuntu-latest`, running
+`ltr-code check --since "origin/$BASE"` on pull requests or `ltr-code scan --all` on pushes and manual runs, with
+`ruff` and `shfmt-py`).
 
-**`main` is protected.** A commit reaches `main` only once both jobs, `control (ubuntu-latest)` and
+**`main` is protected.** A commit reaches `main` only once the required checks, including `control (ubuntu-latest)` and
 `control (windows-latest)`, have passed on it and the branch is up to date with `main`; nobody can delete `main` or
 force-push to it, administrators included. Changes go through a pull request.
 
@@ -29,8 +31,9 @@ The cross-build helper installs the exact hash-locked Windows/Linux x86_64 wheel
 from `requirements/cross-build.lock` into `build/cross-tools/venv`, adds the
 `aarch64-unknown-linux-gnu` Rust target, and builds `robot_control` with its Linux
 service feature plus `robot_collision`. It uses Zig 0.14.1 and cargo-zigbuild
-0.23.3 with glibc 2.35. It builds all three required receiver binaries and the
-collision shared library. No ARM64 binary is executed, and no robot is contacted.
+0.23.3 with glibc 2.35. It builds all four required binaries (`guarded_controller`, `head_controller`,
+`control_harness`, `motor_watchdog_trial`) and the collision shared library (`librobot_collision.so`). No ARM64 binary
+is executed, and no robot is contacted.
 
 `--jobs` bounds compiler concurrency (default 2; use 1 alongside another build).
 Native gate builds default to `CARGO_BUILD_JOBS=2`; callers may set that variable.
@@ -41,7 +44,7 @@ Bootstrap and offline are mutually exclusive; offline never installs missing too
 
 The developer gate preflights release inputs before native tests, retaining the
 existing release validator's presence, AArch64 and source-freshness requirements.
-It records all four ARM64 hashes as well as the native harness/collision hashes.
+It records all five ARM64 hashes as well as the native harness/collision hashes.
 The release archive test remains required, and any skip/xfail still fails.
 
 CI runs the same setup, cross-build and check commands on both Windows and Linux.

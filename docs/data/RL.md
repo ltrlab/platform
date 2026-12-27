@@ -35,8 +35,9 @@ says at the end how to score it in the task scene (`--policy rl:<folder>`,
 - **The prior** (`rl/learn.py`, `teach`): a network that plans the next 1.6 s of demonstrated motion and is followed
   for a second of it. Asked every step instead, it waits where a demonstration paused, for ever: following each plan
   for 0.27, 0.53 and 1 s won 1, 36 and 79 of 86 tables it had learned from.
-- **The RL** (`improve`): PPO on a second, small network that nudges the plan by at most 0.06 rad a joint, each nudge
-  held for 3 steps, and is charged for nudging. It starts by nudging almost nothing (3 mrad of spread), so it starts
+- **The RL** (`improve`): PPO on a second, small network that nudges the plan by at most 0.06 rad an arm joint (and 0.6
+  of the jaws' range for a gripper), each nudge held for 3 steps, and is charged for nudging. It starts by nudging
+  almost nothing (3 mrad of spread), so it starts
   as good as the prior: wider exploration wrecked the prior's wins. It practises from any moment of any demonstration,
   from the start on tables nobody demonstrated, and, 4 tries in 10, from a moment it kept shortly before an earlier
   try failed.

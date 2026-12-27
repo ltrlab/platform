@@ -250,11 +250,14 @@ closes it only once the session has stopped.
 
 - The 15 ms stall seen with the cameras paused is not explained by camera load; the partitioned hold had none, but
   bounding its rate needs longer holds.
-- The arms' receiver still missed 7 deadlines (3.5 ms late at most) in the partitioned holds, because it shares two
-  cores with the loop's Python process. Real-time priority for it was not tried for the arms.
+- The arms' receiver missed 7 deadlines (3.5 ms late at most) in the early partitioned holds at normal priority,
+  because it shares two cores with the loop's Python process. `SCHED_FIFO` 40/30 and `mlockall` via `ops.realtime`
+  ([above](#real-time-receiver-and-loop)) have since been implemented and tested on 2026-12-18/21, while multi-hour
+  soak verification of the full memory-locking and cache-eviction stack remains open.
 - Live task capture runs on the background CPUs with this change, but has not been run that way on the robot.
 - The wrist nodes now use `passthrough_mjpg` (2026-12-14): ~3 % of a core each instead of ~43 %.
 - The 6-13 ms receiver stalls with no login nearby: the kernel's disk write-back and NVMe interrupts on the control CPUs
   ([above](#kernel-work-off-the-control-cpus)), found 2026-12-18. Whether the kernel step removes every such stall on the
   robot is measured once it is installed.
-- Tests: `tests/unit/test_cpu_partition.py` and `tests/unit/test_cpu_partition_install.py` are in the gate.
+- Tests: `tests/unit/test_cpu_partition.py`, `tests/unit/test_cpu_partition_install.py` and `tests/unit/test_realtime.py`
+  are in the gate.

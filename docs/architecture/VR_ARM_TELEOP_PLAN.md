@@ -12,20 +12,20 @@ Minerva's own access point, switching easily between them.
 | 1: Minerva arm IK (`vision/chain.py`, `teleop/arm_ik.py`) | Built. |
 | 2: VR arms (`teleop/vr_arms.py`, `teleop/vr_worker.py`) | Built. |
 | 3: Headset page and relay (`helm/xr.py`, `static/xr*.js`) | Built. The controller messages, the thumbstick zero and the network links were checked offline and in a local preview, not on a real Quest. |
-| 4: Loop integration (the headset source, `teleop/headset_source.py`) | Built behind a VR profile; **never run with a Quest driving the arms.** |
+| 4: Loop integration (the headset source, `teleop/headset_source.py`) | Built behind a VR profile; one live attempt on 2026-11-03 ended in a joint-speed trip (no completed live session yet; see [STATUS.md](../STATUS.md)). |
 | 5: Feedback in the headset | The headset model and control ring exist (`xr_model.js`, `xr_ring.js`); the target ghost, workspace boxes and controller pulse are unconfirmed or not built. |
-| 6: Rehearse, then live | Not done. |
+| 6: Rehearse, then live | One live attempt on 2026-11-03 ended in a joint-speed trip; no completed live session yet. |
 
-Tests: `tests/unit/test_vr_arms.py`, `test_headset_source.py`, `test_helm_xr.py`, `tests/contract/test_headset_mode.py`.
+Tests: `tests/unit/test_arm_ik.py`, `tests/unit/test_vr_arms.py`, `tests/unit/test_vr_worker.py`, `test_headset_source.py`, `test_helm_xr.py`, `tests/contract/test_headset_mode.py`.
 
 ## What exists
 
 - **The headset end** (`helm/static/xr.html`, `xr.js`, `helm/xr.py`): a WebXR page on the Quest sends the headset's
   orientation at 60 Hz over Helm's socket (`/api/helm/xr`); Helm turns it into the head's yaw and pitch from a zero
   and passes it to the teleop loop's process (`TeleopProcess.head_pose`, never blocking: a quiet loop drops poses).
-  One headset steers at a time. The trigger zeroes the head; hand tracking only floats the wrist cameras, and
-  pinches are ignored because the hands hold the GELLO leaders.
-- **Sources other than the leaders** (`helm/teleop.py`, `TeleopCore`): a recorded episode (`teleop.episode_source`) or
+  One headset steers at a time. Since phase 3, a thumbstick press zeroes the head, the trigger drives the gripper,
+  hand tracking is not requested, and `xr_wrists.js` mounts the wrist cameras on the model's wrists.
+- **Sources other than the leaders** (`helm/teleop.py`, `teleop_{setup,tick,faults}.py`, `TeleopCore`): a recorded episode (`teleop.episode_source`) or
   a policy (`teleop.policy_source`) can drive the arms instead. A source returns rows
   `{name, position, sampled_at, sequence}` each cycle; Engage's alignment, the speed limits, the collision bound and
   the receiver's own limits apply to them as to the leaders'.

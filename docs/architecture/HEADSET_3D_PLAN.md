@@ -172,7 +172,7 @@ over the depth, the wrist pictures, the map's frame) depends on these being meas
   the tags to 0.75 px on 2026-10-18), so the views should agree to about 5 mm.
 
 **The head camera's part, built (2026-10-31, deployed `2552fe2`; not yet run on the real head):**
-- **The flow:** step 2, Head camera, of the Teleop tab's Calibrate card (docs/operator/HELM_MANUAL.md). In a session with the live
+- **The flow:** step 2, Head camera, of the Teleop tab's Calibrate card ([Helm manual](../operator/HELM_MANUAL.md)). In a session with the live
   head: turn it until its camera sees three or more tags and pause (B or T; P by hand); 10 stills turned and tilted
   about 20 degrees each (under 10 the guide calls the solve not usable); Solve; Save alignment. Runs live beside the wrists' under
   `~/minerva/helm/calibration/head/<run>/` (stills.jsonl, the averaged images, result.json).

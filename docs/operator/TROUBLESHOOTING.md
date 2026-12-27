@@ -96,7 +96,8 @@ not the last.
 | `Leader input lost; holding measured pose until Engage` | The leader samples stopped for 80 ms. Check the bridge, the leaders' USB and the link, then **T**. If it comes back after every Engage, the leaders' computer is too slow to reach: connect it by cable, not Wi-Fi. |
 | `Disable could not be confirmed: ... Use the foot switch; the session remains faulted.` | The software Disable did not confirm. Use the foot switch. |
 | `Lowering stopped: ... Stop the session and start it again.` | The lowering failed. Support the arm, **H**. |
-| `Episode failed: <reason>. Its partial file is kept. ...` | A camera stalled or dropped (the reason names it), the data went stale, or the writer or disk failed during that episode. `Receiver sample expired before capture` with the arms' loop on time is a pause in the capture process longer than a frame period: a shorter one is paired again and the episode records on. The arms hold once; T follows again and Record starts the next episode when every camera is fresh. A camera that keeps failing: reseat its USB cable. |
+| `Stop: ... could not be re-armed for lowering in 20 s...` | Stop session waited 20 s (`CLOSING_REARM_WAIT_S = 20.0`) to re-arm a faulted arm for lowering, timed out, closed the receiver, and cut torque where the arm was held. Support or clear beneath a faulted arm before pressing Stop session; check the earlier fault in `events.jsonl`. |
+| `Episode failed: <reason>. Its partial file is kept. ...` | A camera stalled or dropped (the reason names it), the data went stale, or the writer or disk failed during that episode. Capture makes bounded waits before failing—up to 2 periods for `CameraLate`, 1 period for `HeadStale`, and 1 period for `AdmissionExpired` (never admitting frames past their bounds). `Receiver sample expired before capture` with the arms' loop on time is a pause in the capture process longer than a frame period: a shorter one is paired again and the episode records on. The arms hold once; T follows again and Record starts the next episode when every camera is fresh. A camera that keeps failing: reseat its USB cable. |
 | `It did not start: <reason>. Press Record again.` | For a second after the press, the samples of the arms, the cameras and the head never lined up; the reason names what was missing. Press Record (or pedal A) again. If it repeats, look at that camera, or at the head. |
 | `The press was stale: ... Press it again` | What the pedal does changed as you pressed it, or the page's state was more than 0.75 s old (a slow link). Press again. |
 | `Recording stopped: <reason>. ... Stop the session and start it again to record.` | The capture process stopped. The session goes on without recording; restart it to record. Its `capture-worker-*.stderr.log` is beside the episodes. |
@@ -187,7 +188,7 @@ tail -n 100 ~/minerva/helm/logs/helm.log    # what Helm prints
 | Where | What |
 |---|---|
 | `~/minerva/helm/logs/helm.log` | Helm's output |
-| `~/minerva/evidence/live-<time>/` | A live session: events, ticks, the receiver's last status, episodes, `capture-worker-*.stderr.log` |
+| `~/minerva/evidence/live-<time>/` | A live session: events, ticks, `columns.json`, the receiver's last status, `reviews.jsonl`, `agent-episodes.jsonl`, episodes, `capture-worker-*.stderr.log` |
 | `~/minerva/evidence/sweep-<time>/`, `check-sweep-<time>/` | Tune and Check sweeps |
 | `~/minerva/evidence/remote-link-<UTC>.jsonl` | A remote-headset worker's run |
 | `~/minerva/helm/runs/` | Helm's sessions and calibration evidence |
@@ -197,7 +198,8 @@ tail -n 100 ~/minerva/helm/logs/helm.log    # what Helm prints
 | `~/minerva/deploy.log` | One line per deployment |
 
 Other system services: `minerva-net` (`journalctl -u minerva-net`, the access point and tether), `minerva-ups`
-(`systemctl status minerva-ups`), and the CPU-partition unit.
+(`systemctl status minerva-ups`), and `minerva-kernel-work.service` (CPU partitioning, along with camera `CPUAffinity`
+systemd drop-ins).
 
 ## UPS and power
 

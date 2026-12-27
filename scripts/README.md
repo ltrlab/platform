@@ -49,7 +49,7 @@ tools and the older AIZEE path.
 
 | Script | What it does |
 |---|---|
-| `benchmark_direct_loop.py` | The full teleop loop with synthetic input and virtual motors. |
+| `benchmark_direct_loop.py`, `_benchmark_direct_fixtures.py` | The full teleop loop with synthetic input and virtual motors, plus its fixture helpers. |
 | `benchmark_direct_teleop.py` | Direct updates on the native harness or Linux vcan. |
 | `benchmark_guarded_teleop.py`, `benchmark_guarded_teleop_vcan.py` | The guarded loop with the collision supervisor, on the harness and on vcan. |
 | `benchmark_leader_teleop.py` | A 25 Hz real-leader shadow test against a virtual receiver. |
@@ -66,6 +66,7 @@ tools and the older AIZEE path.
 |---|---|
 | `sim/` | Task-scene probes: workcell reach, demonstrator reach map, layout trials and refusals, fiducial and head-depth checks and renders. `helm_sim_timing.py` records `helm --sim`'s task scene on the wall clock (loop ticks, scene iteration rate, achieved record rate; `--watch` with Helm's camera relay watching, `--headset` asking for the head's depth too): a local timing record, not a gate test. `scene_step_cost.py` times the scene's physics steps alone and records them, so a change can be compared with the code before it bit for bit, every step. For the generation line, [SIM_GENERATION.md](../docs/simulation/SIM_GENERATION.md). `grab_head_depth.py` runs on the Jetson, read-only. |
 | `fiducials/` | Table tag labels: render, print (Brother QL-800, 300 dpi) and a synthetic decode check. See [TABLE_FIDUCIALS](../docs/operator/TABLE_FIDUCIALS.md). |
+| `real2sim/` | Offline real-to-sim rehearsal (`scripts/real2sim/rehearse_capture.py`). |
 | `splat/` | Gaussian-splat training for the headset (WSL2 on the operator station). Its headers name the station by hostname; see [HEADSET_3D_PLAN.md](../docs/architecture/HEADSET_3D_PLAN.md). |
 | `training_server/` | Scripts for the GPU training server, never run on the robot. See its [README](training_server/README.md). |
 | `training_pc/` | Teach a policy on one PC, from simulated demonstrations or the robot's, score it in simulation and report to The Kitchen. See its [README](training_pc/README.md). |

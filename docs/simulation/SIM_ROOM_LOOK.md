@@ -17,8 +17,9 @@ workcell's exposure.
 
 - `src/robot_platform/simulation/room.py`: the look, the painting and `python -m robot_platform.simulation.room`. The six
   512 px backdrop faces and the 1024 px floor wood are in `src/robot_platform/simulation/room/*.png` (about 0.4 MB).
-- `simulation/task_scene.py`: the robot finish (`ROBOT_*`, `robot_finish`, `scene_look`), the room's assets, the floor, the
-  warm lights, the haze, `RENDER_FLAGS`, and the capabilities' `look` and `room_backdrop`.
+- `simulation/task_scene_xml.py` (re-exported by `task_scene.py`): the robot finish (`ROBOT_*`, `robot_finish`,
+  `scene_look`), the room's assets, the floor, the warm lights, the haze, and `RENDER_FLAGS`; `simulation/task_scene.py`
+  records the capabilities' `look` and `room_backdrop`.
 - `simulation/workcell.py` (`look`, `LOOK_KEYS`) and `simulation/layouts.py` (`look`, `LOOK_RANGES`): a workcell may give a
   look, and a randomization file may draw one per layout; the episode records it.
 - Tests: `tests/unit/test_room.py`, `test_robot_finish.py`, and additions to `test_workcell.py`, `test_layouts.py` and

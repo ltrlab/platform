@@ -26,7 +26,7 @@ every live session is an **attended** test.
 | **H**, Disable, or "Disable now" in the session bar | Removes torque at once, no braking trajectory. The arms go limp and drop. The next session must start from the beginning. | Off |
 | **X**, Shutdown, or "Return & disable" | Returns slowly to the reference pose, then disables. The path must be clear: the return is a straight move in joint space and, with collision checking off, is not checked against anything. | Off at the end |
 | **T**, Hold (Engage again to follow) | Stops following; the arms hold the measured pose with torque on. | On |
-| Stop session | Lowers an enabled arm to the reference first (as X), then disables it and closes the receiver. Helm asks first. | Off at the end |
+| Stop session | Lowers an enabled arm to the reference first (as X), then disables it and closes the receiver. Helm asks first. In a fault, if lowering cannot re-arm within 20 s (`CLOSING_REARM_WAIT_S = 20.0`), Stop closes the receiver and cuts torque where the arm is held: support or clear beneath a faulted arm first. | Off at the end |
 | Pedals A, B, C | Keyboard keys A, B and C. B pauses (Hold), C steps Idle, Enable, Engage, then Shutdown. They are not a stop circuit: see below. | As the action |
 | Foot switch | Cuts the arm motors' power supply. | Off; the arms drop. Not the head's 12 V. |
 
@@ -58,16 +58,16 @@ Details that matter:
 
 | Lost | What happens | Where it is done |
 |---|---|---|
-| A leader's samples (unplugged leader, bridge, PC or link) | A cycle without a sample keeps the last command, pulled back toward any joint it leads by more than that joint's lead (as following does every cycle), never pushed on; a joint further off than one cycle's travel faults. After about 80 ms (eight cycles at 100 Hz) following stops and the arms **hold** the measured pose, torque on: "Leader input lost; holding measured pose until Engage". Press T to follow again. | `TeleopLifecycle` in `src/robot_platform/teleop/lifecycle.py`; `source_misses` in `helm/teleop.py` |
+| A leader's samples (unplugged leader, bridge, PC or link) | A cycle without a sample keeps the last command, pulled back toward any joint it leads by more than that joint's lead (as following does every cycle), never pushed on; a joint further off than one cycle's travel faults. After about 80 ms (eight cycles at 100 Hz) following stops and the arms **hold** the measured pose, torque on: "Leader input lost; holding measured pose until Engage". Press T to follow again. | `TeleopLifecycle` in `src/robot_platform/teleop/lifecycle.py`; `source_misses` in `helm/teleop_profiles.py` |
 | The operator's browser (tab closed, device asleep, Wi-Fi gone) | **Nothing stops.** The session runs in a loop process on the Jetson that does not depend on the page. Another logged-in device can press H or X. | `run_loop` and `edge.BEAT_S` beat from Helm, not the browser |
-| Helm itself (service stopped, restarted, crashed) | The loop ends the session as if Helm closed it: an enabled arm is lowered to the reference, then disabled. A silent Helm is detected after 5 s. A deploy does not restart Helm while a session runs. | `helm/edge.py` (`SILENCE_S`), `TeleopCore.land` |
+| Helm itself (service stopped, restarted, crashed) | The loop ends the session as if Helm closed it: an enabled arm is lowered to the reference, then disabled. A silent Helm is detected after 5 s. A deploy does not restart Helm while a session runs. | `helm/edge.py` (`SILENCE_S`), `TeleopCore.land` in `helm/teleop_faults.py` |
 | The loop (it stops sending commands) | The receiver's command and lease timers expire (`command_ms` 30 ms, `lease_ms` 150 ms in the production profile) and it brakes the arm to a **hold**. | `Controller::tick_inner` in `rust/control_core/src/lib.rs` |
 | The receiver process | Each motor's own watchdog (register 0x7028, written as 600 and read back before enabling) disables the motor when commands stop. The arm goes limp. Tested after 150 ms of silence, one motor at a time, no load. | `rust/control_core/src/watchdog.rs`; [powered commissioning](POWERED_COMMISSIONING.md) |
 | CAN adapter or one drive | One drive silent for 30 ms: the receiver holds the arm on the others. Every drive silent, invalid feedback, a drive fault, or an adapter error: **torque is cut** and a raised arm drops. A drive that leaves Run mode mid-move is treated as silent and never re-enabled; Helm tells you to support the arm and press H. | `stale_error`, `feedback_error`, `fault` in `lib.rs`; `can_adapter.rs` |
 | A late loop cycle in the receiver service (over `maximum_lateness_us`, 10 ms in the production profile) or a malformed frame | An emergency stop inside the receiver: **torque is cut**. | `rust/control_core/src/service.rs` |
 | Power to the Jetson (UPS low battery) | See the UPS section below. | `src/robot_platform/ops/ups.py` |
 | Motor power (supply or foot switch) | The arms drop. No brake is described anywhere in the docs; right J2 fell from horizontal when a trip cut its torque (2026-09-29). | [Device log](../devices/MINERVA_PRODUCTION_01.md) |
-| A camera on USB | The arms pause (below). | `helm/camera_watch.py`, `helm/teleop.py` |
+| A camera on USB | The arms pause (below). | `helm/camera_watch.py`, `helm/teleop_faults.py` |
 
 ### Trips
 
@@ -83,7 +83,10 @@ came down onto the table). The reason stays on screen ([Troubleshooting](TROUBLE
 - Helm re-arms at most three times a minute (`PAUSE_ATTEMPTS`, `PAUSE_WINDOW_S`), counting every kind; past that the
   receiver holds the arms itself. So it does when a gripper stopped answering and was set aside: Helm holds no arm
   without its gripper. Return (X) then lowers the arm (without the gripper), H disables it, Stop session lowers it first.
-- A trip during Return (X) goes on lowering the arm, as asked. Stop session lowers held arms first, as from any hold. The checks that trip it, from `limit_error`, the tracking check
+- A trip during Return (X) goes on lowering the arm, as asked. Stop session lowers held arms first, as from any hold;
+  however, if the arm is faulted and lowering cannot re-arm within 20 s (`CLOSING_REARM_WAIT_S = 20.0`), Stop closes the
+  receiver and cuts torque where the arm is held—support or clear beneath a faulted arm before pressing Stop session.
+  The checks that trip it, from `limit_error`, the tracking check
 and the collision box in `rust/control_core/src/lib.rs`: a joint past a limit, over its allowed speed, effort or
 temperature, further from its command than its tracking bound, or outside its collision box. Grippers are exempt from the
 tracking check. The collision box is not active in the production profile.
@@ -138,11 +141,18 @@ date.
   completed VR arm session.
 - **Lift and base.** The `lift` joint is in the robot definition but inactive: no receiver, no motion. There is no powered base.
 - **Policy and Replay.** Both drive the arms through the same lifecycle, limits and stops as the leaders do, and nothing
-  more. Replay at most 1x; policy mode runs only a trained checkpoint or `hold_still`. Replay's one press powers, holds and
+  more. Replay at most 1x; policy mode runs only a trained checkpoint (`checkpoint:`, `lerobot:`, or `remote:` LAN
+  policies) or `hold_still`. Replay's one press powers, holds and
   engages the arms itself after the live confirmation, and a seek, another episode or a loop's next turn always holds the arms
   first, then engages them to the new frame at the alignment speed; an operator key ends the one press, and a fault or a held
   fault stops all of it. [Status](../STATUS.md) says how far each has run
   on the robot.
+- **Agent (Helm MCP).** An AI agent drives the arms through `/mcp` (loopback token only) after the operator enables the
+  motors, or starts and powers live sessions itself when the operator's grant is switched on; agent-started sessions
+  stop automatically after 5 minutes of agent silence (`IDLE_STOP_S`), and grippers stop 7% short of the swept open end
+  (`GRIPPER_OPEN_RESERVE = 0.07`). `AgentPlanner` checks inter-arm and arm-to-body keep-out shapes only — **the table,
+  objects on it, and anything else around the robot are not in the collision model.** Hold (T), Return (X), Disable (H),
+  pedal B and the foot switch remain the operator's ([an AI agent at the controls](AGENT_MCP.md)).
 
 ## Before every session
 

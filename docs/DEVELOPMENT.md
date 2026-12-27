@@ -78,7 +78,9 @@ or lock change is deployed.
 This repository is public. [ltr-code](https://github.com/ltrlab/ltr-code), the LTR LABS code standard (its
 repository is private to LTR LABS), checks every commit before it lands: keys, tokens, passwords, private network
 addresses and credential files; file size, whitespace, CRLF and conflict markers; and formatting (ruff, rustfmt,
-clang-format, shfmt, prettier). Install it once per machine and its hooks once per worktree:
+clang-format, shfmt, prettier). `.github/workflows/offline-control.yml` also runs the `ltr-code` job on pull requests
+and pushes to `main`, installing `ltr-code` from Forge (`https://code.ltr.dev/ltrlabs/ltr-code.git`) alongside `ruff`
+and `shfmt-py`. Install it once per machine and its hooks once per worktree:
 
 ```sh
 python -m venv ~/.ltr-code

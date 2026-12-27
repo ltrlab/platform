@@ -59,6 +59,10 @@ python -c "import zmq,json;c=zmq.Context();s=c.socket(zmq.SUB);s.connect('tcp://
 Swap the IP for whichever path you connected over. No data within a few seconds
 means the motor control service isn't publishing — see troubleshooting below.
 
+> Note: Shipped repo YAML configs bind ZMQ sockets to loopback (`127.0.0.1`) by
+> default (ISO 27001 A.8.20), so off-Jetson dev-machine subscribers need SSH
+> port forwarding or an explicit bind override in the Jetson YAML.
+
 ## Service management
 
 Run on the Jetson over SSH (`ssh -i ssh-keys/aizee_rover_id ltr@<ip>`), or
