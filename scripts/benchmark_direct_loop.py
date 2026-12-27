@@ -136,12 +136,15 @@ from _benchmark_direct_fixtures import (
     ScriptedCommands,
     ScriptedLeaders,
     VirtualReceiver,
+    bind_owner,
     decode_signed,
     encode_signed,
     initial_positions,
     motor_process_main,
     virtual_service,
 )
+
+bind_owner(globals())
 
 
 class BenchmarkCore(TeleopCore):
