@@ -1,0 +1,925 @@
+/* Helm's look follows RetroUI (github.com/Dksie09/RetroUI) as LTR WIKI and the Kitchen's hub draw it: pixel borders
+   whose corners are whole squares, hard drop shadows and the wiki's type (fonts.css), white by day and black by night
+   (<html data-theme>, theme.js), with blue for navigation and actions and green for what is switched on. Status
+   colours keep their meaning in both: green good / following, amber caution / returning, red fault / stop, blue hold
+   / running. The 3D view (the stage) is light by day and dark at night; camera and replay video keep a dark screen in
+   both. A pixel box is a 3px border drawn by a 3x3 border image (--pix, one per colour and theme). Every colour below
+   is a token, defined once per theme. */
+:root {
+  color-scheme: light;
+  --font: 'Atkinson Hyperlegible Next', system-ui, sans-serif;
+  --head: 'Jersey 15', 'Arial Narrow', sans-serif;
+  --mono: 'Atkinson Hyperlegible Mono', ui-monospace, monospace;
+  --ink: #15181d;
+  --page-text: #15181d;
+  --page-muted: #566070;
+  --page-line: #d5dbe3;
+  --lead: #2f3640;
+  --placeholder: #8c95a1;
+  --paper: #ffffff;
+  --grid: #eef1f5;
+  --card: #ffffff;
+  --sunken: #f3f6f9;
+  --btn: #ffffff;
+  --btn-hover: #e8f1ff;
+  --shadow: #15181d;
+  --drop: #c8d2de;
+  --blue: #1f5fbf;
+  --blue-hover: #184c99;
+  --blue-soft: #e4eeff;
+  --green: #1b7f45;
+  --green-hover: #146436;
+  --green-soft: #e1f5e8;
+  --on-accent: #ffffff;
+  --accent-text: #1f5fbf;
+  --good: #1b7a43;
+  --good-soft: #ddf3e4;
+  --good-fill: #1b7a43;
+  --warn: #985a00;
+  --warn-soft: #fff1c6;
+  --warn-ink: #5a3500;
+  --warn-fill: #ffd36b;
+  --warn-fill-ink: #3b2500;
+  --bad: #c0263a;
+  --bad-soft: #ffe1e5;
+  --bad-ink: #7a1020;
+  --danger: #c0263a;
+  --danger-hover: #a51e30;
+  --bad-flash: #ffbcc6;
+  --info: #2b62b3;
+  --info-soft: #e2ebff;
+  --seen: #c9d8f0;
+  --held: #9cb7e0;
+  --zero: #8d96a3;
+  --stage: #d3d9e1;
+  --usable-line: #bcd0f0;
+  --dot: #a3abb6;
+  --meter: rgba(21, 24, 29, 0.28);
+  --screen: #12151a;
+  --screen-glow: #262c35;
+  --screen-text: #eef1f4;
+  --screen-muted: #a9b2bd;
+  --screen-line: #363d47;
+  --screen-shadow: #000;
+  --screen-accent: #79b0ff;
+  --stage: #e2e7ed;
+  --stage-glow: #ffffff;
+  --stage-text: #15181d;
+  --stage-muted: #566070;
+  --stage-line: #c9d1da;
+  --pix-ink: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='3' height='3' shape-rendering='crispEdges'%3E%3Cpath fill='%2315181d' d='M0 0h3v3H0z'/%3E%3C/svg%3E");
+  --pix-line: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='3' height='3' shape-rendering='crispEdges'%3E%3Cpath fill='%23b3bcc7' d='M0 0h3v3H0z'/%3E%3C/svg%3E");
+  --pix-blue: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='3' height='3' shape-rendering='crispEdges'%3E%3Cpath fill='%231f5fbf' d='M0 0h3v3H0z'/%3E%3C/svg%3E");
+  --pix-good: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='3' height='3' shape-rendering='crispEdges'%3E%3Cpath fill='%231b7a43' d='M0 0h3v3H0z'/%3E%3C/svg%3E");
+  --pix-warn: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='3' height='3' shape-rendering='crispEdges'%3E%3Cpath fill='%23b06a00' d='M0 0h3v3H0z'/%3E%3C/svg%3E");
+  --pix-bad: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='3' height='3' shape-rendering='crispEdges'%3E%3Cpath fill='%23c0263a' d='M0 0h3v3H0z'/%3E%3C/svg%3E");
+  --pix-info: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='3' height='3' shape-rendering='crispEdges'%3E%3Cpath fill='%232b62b3' d='M0 0h3v3H0z'/%3E%3C/svg%3E");
+  --pix-frame: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='3' height='3' shape-rendering='crispEdges'%3E%3Cpath fill='%23f2f4f7' d='M0 0h3v3H0z'/%3E%3C/svg%3E");
+  --arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 7 4' shape-rendering='crispEdges'%3E%3Cpath fill='%2315181d' d='M0 0h7v1H0zM1 1h5v1H1zM2 2h3v1H2zM3 3h1v1H3z'/%3E%3C/svg%3E");
+  --tick: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 7 6' shape-rendering='crispEdges'%3E%3Cpath fill='%23ffffff' d='M0 2h1v2H0zM1 3h1v2H1zM2 4h1v2H2zM3 3h1v2H3zM4 2h1v2H4zM5 1h1v2H5zM6 0h1v2H6z'/%3E%3C/svg%3E");
+  --wheel: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 13 13' shape-rendering='crispEdges'%3E%3Cpath fill='%23ffffff' d='M6 0h1v13H6zM0 6h13v1H0zM1 1h1v1H1zM11 1h1v1h-1zM2 2h1v1H2zM10 2h1v1h-1zM4 2h2v1H4zM7 2h2v1H7zM3 3h1v1H3zM9 3h1v1H9zM2 4h1v2H2zM10 4h1v2h-1zM4 4h1v1H4zM8 4h1v1H8zM5 5h1v1H5zM7 5h1v1H7zM2 7h1v2H2zM10 7h1v2h-1zM5 7h1v1H5zM7 7h1v1H7zM4 8h1v1H4zM8 8h1v1H8zM3 9h1v1H3zM9 9h1v1H9zM2 10h1v1H2zM10 10h1v1h-1zM4 10h2v1H4zM7 10h2v1H7zM1 11h1v1H1zM11 11h1v1h-1z'/%3E%3C/svg%3E");
+}
+/* Night: RetroUI's black theme. Light pixel borders on black; brighter status colours; fills keep white text legible. */
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --ink: #c5ccd5;
+  --page-text: #eef1f4;
+  --page-muted: #9aa4b0;
+  --page-line: #2c323b;
+  --lead: #cdd3da;
+  --placeholder: #6b7480;
+  --paper: #0b0c0f;
+  --grid: #15181d;
+  --card: #14171b;
+  --sunken: #0f1215;
+  --btn: #1b1f25;
+  --btn-hover: #242b35;
+  --shadow: #000;
+  --drop: #000;
+  --blue: #2f6fd0;
+  --blue-hover: #3d80e3;
+  --blue-soft: #14243d;
+  --green: #1f8a4c;
+  --green-hover: #27a35b;
+  --green-soft: #10291a;
+  --on-accent: #ffffff;
+  --accent-text: #79b0ff;
+  --good: #4fd38a;
+  --good-soft: #0f2a1b;
+  --good-fill: #1f8a4c;
+  --warn: #f2c14e;
+  --warn-soft: #2d2410;
+  --warn-ink: #ffe2a6;
+  --warn-fill: #f2c14e;
+  --warn-fill-ink: #1d1400;
+  --bad: #ff6b7d;
+  --bad-soft: #341319;
+  --bad-ink: #ffd0d6;
+  --danger: #d1293f;
+  --danger-hover: #e23c52;
+  --bad-flash: #5a1f2a;
+  --info: #6fb0ff;
+  --info-soft: #12233b;
+  --seen: #203450;
+  --held: #2f5687;
+  --zero: #6b7480;
+  --stage: #2c323b;
+  --usable-line: #24406a;
+  --dot: #5c6570;
+  --meter: rgba(197, 204, 213, 0.28);
+  --screen: #0f1115;
+  --screen-glow: #1f242c;
+  --stage: #0f1115;
+  --stage-glow: #1f242c;
+  --stage-text: #eef1f4;
+  --stage-muted: #9aa4b0;
+  --stage-line: #2c323b;
+  --pix-ink: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='3' height='3' shape-rendering='crispEdges'%3E%3Cpath fill='%23c5ccd5' d='M0 0h3v3H0z'/%3E%3C/svg%3E");
+  --pix-line: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='3' height='3' shape-rendering='crispEdges'%3E%3Cpath fill='%233d4550' d='M0 0h3v3H0z'/%3E%3C/svg%3E");
+  --pix-blue: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='3' height='3' shape-rendering='crispEdges'%3E%3Cpath fill='%235b9bf0' d='M0 0h3v3H0z'/%3E%3C/svg%3E");
+  --pix-good: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='3' height='3' shape-rendering='crispEdges'%3E%3Cpath fill='%234fd38a' d='M0 0h3v3H0z'/%3E%3C/svg%3E");
+  --pix-warn: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='3' height='3' shape-rendering='crispEdges'%3E%3Cpath fill='%23f2c14e' d='M0 0h3v3H0z'/%3E%3C/svg%3E");
+  --pix-bad: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='3' height='3' shape-rendering='crispEdges'%3E%3Cpath fill='%23ff6b7d' d='M0 0h3v3H0z'/%3E%3C/svg%3E");
+  --pix-info: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='3' height='3' shape-rendering='crispEdges'%3E%3Cpath fill='%236fb0ff' d='M0 0h3v3H0z'/%3E%3C/svg%3E");
+  --pix-frame: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='3' height='3' shape-rendering='crispEdges'%3E%3Cpath fill='%23d9dee5' d='M0 0h3v3H0z'/%3E%3C/svg%3E");
+  --arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 7 4' shape-rendering='crispEdges'%3E%3Cpath fill='%23c5ccd5' d='M0 0h7v1H0zM1 1h5v1H1zM2 2h3v1H2zM3 3h1v1H3z'/%3E%3C/svg%3E");
+}
+:root {
+  --text: var(--page-text);
+  --muted: var(--page-muted);
+  --line: var(--page-line);
+  --bg: var(--paper);
+  --panel: var(--paper);
+  --raised: var(--card);
+  --accent: var(--blue);
+  --accent-soft: var(--blue-soft);
+}
+* {
+  box-sizing: border-box;
+}
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  font: 16px/1.375 var(--font);
+  color: var(--text);
+  background: var(--bg);
+}
+b,
+strong {
+  font-weight: 700;
+}
+/* Titles and values beside other controls are regular at 16 px, set apart from 12 px detail by size; bold stays on
+   eyebrows, short labels and, as in LTR WIKI and the Kitchen, on what is pressed or says a state: buttons and tabs at
+   15 px, pills at 12 px. Headings are Jersey 15, which has one weight and is sharp at 15, 30 and 45 px: h1, h2 and
+   Helm's name are set at 30 px. Live numbers are var(--mono), whose digits are one width. */
+h1,
+h2,
+.name {
+  font-family: var(--head);
+  font-weight: 400;
+  line-height: 1.1;
+}
+
+/* Controls: pixel buttons that press into their shadow; blue for the main action, green when switched on, red for
+   stopping or risk. */
+button {
+  --pix: var(--pix-ink);
+  --bw: 3px;
+  font: 700 15px/1.25 var(--font);
+  color: var(--page-text);
+  background: var(--btn);
+  border: var(--bw) solid var(--ink);
+  border-image: var(--pix) 1 / var(--bw) / 0 stretch;
+  border-radius: 0;
+  padding: 5px 11px;
+  cursor: pointer;
+  box-shadow: 3px 3px 0 var(--shadow);
+}
+button:hover:not(:disabled) {
+  background: var(--btn-hover);
+}
+button:active:not(:disabled) {
+  transform: translate(2px, 2px);
+  box-shadow: 1px 1px 0 var(--shadow);
+}
+button:disabled {
+  opacity: 0.45;
+  cursor: default;
+  box-shadow: none;
+}
+button:focus-visible {
+  outline: 3px solid var(--info);
+  outline-offset: 3px;
+}
+button.primary {
+  background: var(--blue);
+  color: var(--on-accent);
+}
+button.primary:hover:not(:disabled) {
+  background: var(--blue-hover);
+}
+button.danger {
+  background: var(--danger);
+  color: #fff;
+}
+button.danger:hover:not(:disabled) {
+  background: var(--danger-hover);
+}
+input:not([type='checkbox']):not([type='radio']):not([type='range']),
+select,
+textarea {
+  --pix: var(--pix-ink);
+  font: inherit;
+  color: var(--page-text);
+  background: var(--card);
+  border: 3px solid var(--ink);
+  border-image: var(--pix) 1/3px/0 stretch;
+  border-radius: 0;
+}
+select {
+  appearance: none;
+  padding-right: 26px !important;
+  background: var(--card) var(--arrow) no-repeat right 8px center/11px 6px;
+  cursor: pointer;
+}
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 3px solid var(--info);
+  outline-offset: 2px;
+}
+input::placeholder {
+  color: var(--placeholder);
+}
+/* Pixel checkboxes and radios: a square that fills green with a white tick. */
+input[type='checkbox'],
+input[type='radio'] {
+  appearance: none;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  vertical-align: -3px;
+  background: var(--card) no-repeat center/10px 9px;
+  border: 3px solid var(--ink);
+  border-image: var(--pix-ink) 1/3px/0 stretch;
+  cursor: pointer;
+}
+input[type='checkbox']:checked,
+input[type='radio']:checked {
+  background-color: var(--green);
+  background-image: var(--tick);
+}
+input[type='checkbox']:disabled,
+input[type='radio']:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+input[type='checkbox']:focus-visible,
+input[type='radio']:focus-visible {
+  outline: 3px solid var(--info);
+  outline-offset: 2px;
+}
+/* Pixel sliders: a framed track and a square thumb. */
+input[type='range'] {
+  appearance: none;
+  height: 22px;
+  margin: 0;
+  background: none;
+  cursor: pointer;
+}
+input[type='range']::-webkit-slider-runnable-track {
+  height: 12px;
+  background: var(--blue-soft);
+  border: 3px solid var(--ink);
+  border-image: var(--pix-ink) 1/3px/0 stretch;
+}
+input[type='range']::-webkit-slider-thumb {
+  appearance: none;
+  width: 14px;
+  height: 20px;
+  margin-top: -7px;
+  background: var(--blue);
+  border: 3px solid var(--ink);
+  box-shadow: 2px 2px 0 var(--shadow);
+}
+input[type='range']::-moz-range-track {
+  height: 6px;
+  background: var(--blue-soft);
+  border: 3px solid var(--ink);
+}
+input[type='range']::-moz-range-thumb {
+  width: 8px;
+  height: 14px;
+  border-radius: 0;
+  background: var(--blue);
+  border: 3px solid var(--ink);
+  box-shadow: 2px 2px 0 var(--shadow);
+}
+input[type='range']:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+input[type='range']:focus-visible {
+  outline: 3px solid var(--info);
+  outline-offset: 2px;
+}
+
+header {
+  height: 64px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 14px;
+  border-bottom: 3px solid var(--ink);
+  background: var(--card);
+}
+header button,
+header .via {
+  font-size: 15px;
+  white-space: nowrap;
+}
+header .pill,
+#access-claim {
+  font-size: 12px;
+  white-space: nowrap;
+}
+header .via button,
+#connect,
+.touch-shortcut {
+  padding: 4px 8px;
+}
+header .tab {
+  padding: 4px 7px;
+}
+@media (max-width: 1365px) {
+  .via > span {
+    display: none;
+  }
+  header {
+    gap: 10px;
+  }
+  .link {
+    gap: 6px;
+  }
+  header .tab {
+    padding: 4px 4px;
+  }
+  header .via button,
+  #connect,
+  .touch-shortcut {
+    padding: 4px 6px;
+  }
+} /* The Tether / Wi-Fi titles say what they choose. */
+/* At narrow widths the name gives way first, down to the mark. */
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 63px;
+}
+/* The company's mark stands at the top left, as in LTR WIKI: black by day, the gradient by night. Both files are cut
+   to the letters, 600 by 324, so nothing moves when the theme changes, and 63 by 34 puts them on whole pixels.
+   Helm's wheel stays the tab's icon. */
+.brand .logo {
+  display: block;
+  flex: none;
+  width: 63px;
+  height: 34px;
+}
+.brand .logo.night,
+:root[data-theme='dark'] .brand .logo.day {
+  display: none;
+}
+:root[data-theme='dark'] .brand .logo.night {
+  display: block;
+}
+.brand > div {
+  min-width: 0;
+  overflow: hidden;
+}
+.mark {
+  flex: none;
+  width: 38px;
+  height: 38px;
+  font-size: 0;
+  color: transparent;
+  background: var(--blue) var(--wheel) no-repeat center/26px;
+  border: 3px solid var(--ink);
+  border-image: var(--pix-ink) 1/3px/0 stretch;
+  box-shadow: 3px 3px 0 var(--shadow);
+}
+.name {
+  font-size: 30px;
+  line-height: 1;
+}
+.brand small {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+  margin-top: 3px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+nav {
+  display: flex;
+  gap: 2px;
+}
+.tab {
+  border-color: transparent;
+  border-image: none;
+  background: none;
+  box-shadow: none;
+  color: var(--muted);
+}
+.tab:disabled {
+  opacity: 0.4;
+}
+.tab:hover:not(:disabled) {
+  background: var(--blue-soft);
+  color: var(--page-text);
+}
+.tab[aria-current='page'] {
+  color: var(--on-accent);
+  background: var(--blue);
+  border-image: var(--pix-ink) 1/3px/0 stretch;
+  box-shadow: 3px 3px 0 var(--shadow);
+}
+.tab[aria-current='page']:hover:not(:disabled) {
+  background: var(--blue);
+  color: var(--on-accent);
+}
+/* Day / night: an icon button in the header (the moon by day, the sun by night) and a labelled one in Settings. */
+.theme-toggle {
+  padding: 4px 6px !important;
+  line-height: 0;
+}
+.theme-icon {
+  width: 22px;
+  height: 22px;
+}
+.theme-icon.sun,
+:root[data-theme='dark'] .theme-icon.moon {
+  display: none;
+}
+:root[data-theme='dark'] .theme-icon.sun {
+  display: block;
+}
+.link {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.pill {
+  --pix: var(--pix-line);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 3px 8px;
+  border: 3px solid var(--line);
+  border-image: var(--pix) 1/3px/0 stretch;
+  color: var(--muted);
+  background: var(--card);
+  white-space: nowrap;
+}
+.dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  background: var(--dot);
+}
+body[data-feed='reading'] .pill {
+  --pix: var(--pix-good);
+  color: var(--good);
+  background: var(--good-soft);
+}
+body[data-feed='reading'] .dot {
+  background: var(--good);
+  animation: led 1.4s steps(1) infinite;
+}
+body[data-feed='connecting'] .pill,
+body[data-feed='reconnecting'] .pill,
+body[data-feed='waiting'] .pill {
+  --pix: var(--pix-warn);
+  color: var(--warn);
+  background: var(--warn-soft);
+}
+body[data-feed='connecting'] .dot,
+body[data-feed='reconnecting'] .dot,
+body[data-feed='waiting'] .dot {
+  background: var(--warn);
+}
+body[data-feed='fault'] .pill {
+  --pix: var(--pix-bad);
+  color: var(--bad);
+  background: var(--bad-soft);
+}
+body[data-feed='fault'] .dot {
+  background: var(--bad);
+}
+@keyframes led {
+  50% {
+    opacity: 0.35;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  body[data-feed='reading'] .dot {
+    animation: none;
+  }
+}
+#banner {
+  margin: 0;
+  padding: 7px 18px;
+  font-size: 16px;
+  background: var(--warn-soft);
+  color: var(--warn-ink);
+  border-bottom: 3px solid var(--warn);
+}
+#banner.bad {
+  background: var(--bad-soft);
+  color: var(--bad-ink);
+  border-color: var(--bad);
+}
+body {
+  --aside: 440px;
+  --rail: 186px;
+}
+body[data-tab='settings'] {
+  --aside: 626px;
+}
+main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--aside);
+  height: calc(100% - 64px);
+}
+body.has-banner main {
+  height: calc(100% - 64px - 38px);
+}
+/* The 3D view is the console's stage: light by day, dark at night, with its own text colours (cards on it switch back
+   to the page's). Camera and replay video sit on a dark screen in both themes. */
+.view {
+  position: relative;
+  min-width: 0;
+  --text: var(--stage-text);
+  --muted: var(--stage-muted);
+  --line: var(--stage-line);
+  color: var(--text);
+  background: radial-gradient(ellipse at 50% 40%, var(--stage-glow), var(--stage));
+}
+.camera-live-view,
+.replay-stage {
+  --text: var(--screen-text);
+  --muted: var(--screen-muted);
+  --line: var(--screen-line);
+  color: var(--text);
+  background: radial-gradient(ellipse at 50% 40%, var(--screen-glow), var(--screen));
+}
+.view iframe {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+.view iframe[hidden],
+.task-window-note[hidden] {
+  display: none;
+}
+.task-window-note {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  padding: 12px 16px;
+  text-align: center;
+}
+/* The simulation's overview (sim_overview.js): drawn by the simulation, orbited by dragging. */
+.sim-overview {
+  width: 100%;
+  height: auto;
+  max-height: calc(100% - 72px);
+  object-fit: contain;
+  background: #000;
+  cursor: grab;
+  touch-action: none;
+}
+.sim-overview:active {
+  cursor: grabbing;
+}
+.sim-overview-bar {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  margin-top: 6px;
+}
+.task-window-note h2 {
+  max-width: 420px;
+  margin: 0 0 12px;
+  font-size: 30px;
+  line-height: 1.35;
+  color: var(--text);
+}
+.task-window-note p {
+  max-width: 400px;
+  margin: 5px 0;
+  color: var(--muted);
+  line-height: 1.6;
+}
+aside {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-left: 3px solid var(--ink);
+  background: var(--panel);
+  background-image:
+    linear-gradient(var(--grid) 1px, transparent 1px), linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 22px 22px;
+}
+.panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+}
+.panel[hidden] {
+  display: none;
+}
+.panel-head {
+  padding: 16px 20px 6px;
+}
+.eyebrow {
+  color: var(--accent-text);
+  font-size: 12px;
+  letter-spacing: 0.12em;
+  font-weight: 700;
+}
+h1 {
+  font-size: 30px;
+  line-height: 1.2;
+  margin: 6px 0 8px;
+}
+.lead {
+  font-size: 16px;
+  line-height: 1.5;
+  color: var(--lead);
+  margin: 0 0 8px;
+}
+.muted {
+  color: var(--muted);
+  font-size: 12px;
+  margin: 6px 0 0;
+}
+.scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding: 4px 20px 14px;
+}
+.arm {
+  margin: 16px 0 4px;
+  font-size: 12px;
+  letter-spacing: 0.12em;
+  color: var(--muted);
+  font-weight: 700;
+}
+/* Cards: pixel boxes with a soft shadow; their state recolours the frame. */
+.joint,
+.tjoint,
+.crow,
+.ucard,
+.verdict,
+.manual-row,
+.setting-field,
+.tuning-shortcut,
+.grip-feedback,
+.task-workflow,
+.camera-calibration,
+.display-options label,
+.gripper-zero {
+  --pix: var(--pix-ink);
+  border: 3px solid var(--ink);
+  border-image: var(--pix) 1/3px/0 stretch;
+  border-radius: 0;
+  background: var(--card);
+  box-shadow: 3px 3px 0 var(--drop);
+}
+.joint {
+  padding: 10px 12px;
+  margin: 10px 0;
+}
+.joint[data-status='confirmed'] {
+  --pix: var(--pix-info);
+}
+.joint[data-status='saved'] {
+  --pix: var(--pix-good);
+}
+.joint[data-status='changed'] {
+  --pix: var(--pix-warn);
+}
+.joint-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.joint-name {
+  font-size: 16px;
+}
+.motor {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+  margin-top: 1px;
+}
+.direction button[hidden] {
+  display: none;
+}
+.direction {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.direction .chip {
+  white-space: nowrap;
+  padding: 1px 7px;
+  border: 2px solid var(--line);
+  border-image: var(--pix-line) 1/2px/0 stretch;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.direction .chip.ok {
+  color: var(--good);
+  border-image-source: var(--pix-good);
+  background: var(--good-soft);
+}
+.direction .chip.unsure {
+  color: var(--warn);
+  border-image-source: var(--pix-warn);
+  background: var(--warn-soft);
+}
+.direction button {
+  white-space: nowrap;
+  --bw: 2px;
+  font-size: 12px;
+  padding: 1px 7px;
+  box-shadow: 2px 2px 0 var(--shadow);
+}
+/* Range tracks: a framed pale strip; the marks inside keep their meaning (now = ink, saved = green, held = blue). */
+.bar,
+.tbar {
+  position: relative;
+  border: 2px solid var(--ink);
+  border-image: var(--pix-ink) 1/2px/0 stretch;
+  background: var(--sunken);
+}
+.bar {
+  height: 20px;
+  margin: 10px 0 6px;
+}
+.bar .zero {
+  position: absolute;
+  top: -4px;
+  bottom: -4px;
+  width: 2px;
+  background: var(--zero);
+  left: 50%;
+}
+.bar .saved {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  border: 2px dashed var(--good);
+}
+.bar .held {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  background: var(--held);
+}
+.joint[data-status='confirmed'] .bar .held,
+.joint[data-status='saved'] .bar .held {
+  background: var(--info);
+}
+.bar .now {
+  position: absolute;
+  top: -5px;
+  bottom: -5px;
+  width: 4px;
+  margin-left: -2px;
+  background: var(--ink);
+}
+.numbers {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.numbers b {
+  display: block;
+  color: var(--text);
+  font: 600 12px var(--mono);
+}
+.joint-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+.status {
+  flex: 1;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+.joint[data-status='ready'] .status {
+  color: var(--info);
+}
+.joint[data-status='confirmed'] .status,
+.joint[data-status='saved'] .status {
+  color: var(--good);
+}
+.joint[data-status='changed'] .status,
+.warn {
+  color: var(--warn);
+}
+.joint-foot button {
+  font-size: 12px;
+  padding: 3px 10px;
+}
+.save-bar {
+  border-top: 3px solid var(--ink);
+  padding: 12px 20px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  background: var(--card);
+}
+.save-bar p[role='status'] {
+  flex: 1 1 180px;
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+  min-height: 16px;
+}
+.save-bar p.bad {
+  color: var(--bad);
+}
+.save-bar p.good {
+  color: var(--good);
+}
+@media (max-width: 1200px) {
+  body[data-tab='settings'] {
+    --aside: 560px;
+    --rail: 170px;
+  }
+}
+@media (max-width: 900px) {
+  body {
+    --aside: 360px;
+  }
+  body[data-tab='settings'] {
+    --aside: 500px;
+    --rail: 150px;
+  }
+  header nav {
+    display: none;
+  }
+}
+@media (max-width: 640px) {
+  html,
+  body {
+    overflow: auto;
+  }
+  main {
+    display: block;
+    height: auto;
+  }
+  .view {
+    height: 48vh;
+  }
+  aside {
+    border-left: 0;
+    border-top: 3px solid var(--ink);
+  }
+  #joints {
+    overflow: visible;
+  }
+  header {
+    gap: 12px;
+    padding: 0 12px;
+  }
+  .brand small {
+    display: none;
+  }
+}
