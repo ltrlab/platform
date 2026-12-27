@@ -2,6 +2,7 @@
 import { LiveCameraView } from './camera_live.js';
 import { PedalControls, presentation, recordingLabel } from './pedals.js';
 import { LiveReplayCard, ReplayView, replayTelemetry } from './replay.js';
+import { SettingsPanel } from './settings.js';
 import {
   canSwitchPolicyTask,
   driverText,
@@ -12,7 +13,7 @@ import {
   policyStats,
   switchLabel,
 } from './policy.js';
-import { knownInput, knownMode, NO_RECORDING } from './teleop_mode.js';
+import { knownInput, knownMode, NO_RECORDING, STILL_PENDING } from './teleop_mode.js';
 
 export function createHelmControls(ctx) {
   const { $, act, request, responseMeta, say, stateOrder, teleopView } = ctx;
@@ -436,7 +437,7 @@ export function createHelmControls(ctx) {
   });
   $('t-policy-choice').onchange = () => {
     syncPolicyTaskPlaceholder();
-    if (ctx.last) renderTeleop(ctx.last.teleop);
+    if (ctx.last) ctx.renderTeleop(ctx.last.teleop);
   }; // Start session needs a choice.
   for (const button of document.querySelectorAll('#t-mode button')) {
     button.onclick = () => {
@@ -584,7 +585,7 @@ export function createHelmControls(ctx) {
       confirming: !!ctx.pendingConfirm || $('disable-confirm').open,
       pedalTest: pedalTestShown(),
       noRecording: teleopView(ctx.last?.teleop).mode === 'calibrate' ? NO_RECORDING : '',
-      stillPending: stillBusy() ? STILL_PENDING : '',
+      stillPending: ctx.stillBusy() ? STILL_PENDING : '',
     }),
   });
   for (const button of document.querySelectorAll('[data-pedal]'))
@@ -602,8 +603,8 @@ export function createHelmControls(ctx) {
   ctx.settingsPanel = new SettingsPanel({
     request,
     navigate: showTab,
-    onDisplay: ctx.publishTelemetry,
-    onCameraView: ctx.updateCameraView,
+    onDisplay: publishTelemetry,
+    onCameraView: updateCameraView,
   });
   $('open-motor-settings').onclick = () => {
     showTab('settings');
@@ -614,15 +615,11 @@ export function createHelmControls(ctx) {
     ctx.settingsPanel.show('display');
   };
   // Replay poses the model from the episode at the playhead; every other tab shows the live joints.
-  let replayPose = null,
-    replaySequence = 0,
-    replayBadge = 'REPLAY',
-    viewerHeld = false;
   function publishTelemetry() {
     const frame = $('model-view').contentWindow;
-    const replaying = document.body.dataset.tab === 'replay' && !!replayPose;
-    const telemetry = replaying ? replayPose : ctx.last?.telemetry;
-    if (frame && !modelViewerPaused) {
+    const replaying = document.body.dataset.tab === 'replay' && !!ctx.replayPose;
+    const telemetry = replaying ? ctx.replayPose : ctx.last?.telemetry;
+    if (frame && !ctx.modelViewerPaused) {
       frame.postMessage(
         { type: 'helm-viewer-overlay', version: 1, settings: ctx.settingsPanel.display, telemetry },
         location.origin,
@@ -632,13 +629,13 @@ export function createHelmControls(ctx) {
         frame.postMessage(
           {
             type: 'helm-viewer-pose',
-            badge: replayBadge,
-            positions: Object.fromEntries(replayPose.rows.map((row) => [row.joint, row.position])),
+            badge: ctx.replayBadge,
+            positions: Object.fromEntries(ctx.replayPose.rows.map((row) => [row.joint, row.position])),
           },
           location.origin,
         );
-      else if (viewerHeld) frame.postMessage({ type: 'helm-viewer-pose', positions: null }, location.origin);
-      viewerHeld = replaying;
+      else if (ctx.viewerHeld) frame.postMessage({ type: 'helm-viewer-pose', positions: null }, location.origin);
+      ctx.viewerHeld = replaying;
     }
     const reading = (telemetry?.rows || []).filter((row) => Number.isFinite(row.position));
     $('model-source').textContent = replaying
@@ -656,6 +653,64 @@ export function createHelmControls(ctx) {
       (event.data.motor === '' || (ctx.last?.limits?.rows || []).some((row) => row.name === event.data.motor))
     )
       ctx.settingsPanel.selectMotor(event.data.motor); // '' is no joint selected.
+  });
+
+  ctx.replayView = new ReplayView({
+    request,
+    elements: {
+      list: $('replay-list'),
+      listStatus: $('replay-list-status'),
+      refresh: $('replay-refresh'),
+      details: $('replay-details'),
+      title: $('replay-title'),
+      status: $('replay-status'),
+      cameras: $('replay-cameras'),
+      play: $('replay-play'),
+      back: $('replay-back'),
+      forward: $('replay-forward'),
+      scrub: $('replay-scrub'),
+      time: $('replay-time'),
+      speed: $('replay-speed'),
+      timeline: $('replay-timeline'),
+      filter: $('replay-filter'),
+      review: $('replay-review'),
+      verdict: $('replay-verdict'),
+      note: $('replay-note'),
+      keep: $('replay-keep'),
+      discard: $('replay-discard'),
+      clear: $('replay-clear'),
+      reviewStatus: $('replay-review-status'),
+      live: $('replay-live'),
+      liveReceiver: $('replay-live-receiver'),
+      liveStart: $('replay-live-start'),
+      liveLoop: $('replay-live-loop'),
+      liveNow: $('replay-live-now'),
+      liveSession: $('replay-live-session'),
+      liveReturn: $('replay-live-return'),
+      liveDisable: $('replay-live-disable'),
+      liveStop: $('replay-live-stop'),
+      liveStatus: $('replay-live-status'),
+      stage: $('replay-stage'),
+    },
+    onLive: startReplay,
+    onKey: (key) => ctx.sendKey(key),
+    onStop: () => $('teleop-session').onclick(),
+  });
+  ctx.replayView.subscribe((view) => {
+    ctx.replayPose = replayTelemetry(view, ctx.last?.telemetry, ++ctx.replaySequence);
+    ctx.replayBadge = `REPLAY · frame ${view.index + 1} of ${view.series?.t?.length || '?'} · recorded joints`;
+    publishTelemetry();
+  });
+  ctx.replayCard = new LiveReplayCard({
+    elements: {
+      card: $('t-replay'),
+      title: $('t-replay-title'),
+      time: $('t-replay-time'),
+      track: document.querySelector('.live-replay-track'),
+      fill: $('t-replay-fill'),
+      frames: $('t-replay-frames'),
+      note: $('t-replay-note'),
+    },
   });
 
   return {

@@ -1,6 +1,5 @@
 // Helm HTTP request, state render orchestrator, startup bindings, and poll loop (extracted from helm.js).
 import { linkedEpisode } from './replay.js';
-import { SettingsPanel } from './settings.js';
 
 export function createHelmRuntime(ctx) {
   const { $, closeDisable, responseMeta, stateOrder, underTorque } = ctx;
@@ -149,8 +148,8 @@ export function createHelmRuntime(ctx) {
     ctx.renderLeaders(state.leaders);
     ctx.renderTeleop(state.teleop);
     ctx.replayView?.setTeleop(state.teleop, state.mode);
-    renderGripFeedback(state.teleop);
-    renderSteady(state.teleop);
+    ctx.renderGripFeedback(state.teleop);
+    ctx.renderSteady(state.teleop);
     ctx.renderHead(state);
     ctx.renderHeadset(state);
     ctx.renderHeadSetup(state);
@@ -185,7 +184,6 @@ export function createHelmRuntime(ctx) {
     ctx.replayView.load(episode);
   }
   addEventListener('hashchange', openLinkedReplay);
-  openLinkedReplay();
 
   $('connect').onclick = () => {
     const viewing = ctx.last?.live_view ? ctx.last.live_view.enabled : ctx.last?.link?.running;
@@ -238,6 +236,7 @@ export function createHelmRuntime(ctx) {
 
   return {
     act,
+    openLinkedReplay,
     poll,
     render,
     request,
