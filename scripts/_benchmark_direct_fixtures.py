@@ -36,6 +36,20 @@ from robot_platform.teleop.latency import distribution, summarize
 from robot_platform.teleop.openrb import LeaderSample
 
 
+_OWNER_NS = None
+
+
+def bind_owner(ns):
+    global _OWNER_NS
+    _OWNER_NS = ns
+
+
+def _sym(name):
+    if _OWNER_NS is not None and name in _OWNER_NS:
+        return _OWNER_NS[name]
+    return globals()[name]
+
+
 def sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
@@ -311,11 +325,11 @@ class MotorProcess:
     """Bounded lifetime and error reporting for synthetic feedback on verified vcan."""
 
     def __init__(self, config, positions, *, context=None):
-        ctx = context or get_context('spawn')
+        ctx = context or _sym('get_context')('spawn')
         self.reports, sender = ctx.Pipe(duplex=False)
         self.stop = ctx.Event()
         self.process = ctx.Process(
-            target=motor_process_main,
+            target=_sym('motor_process_main'),
             args=(config, positions, sender, self.stop),
             daemon=True,
             name='direct-virtual-motors',
@@ -381,17 +395,18 @@ class VirtualReceiver:
         cfg = virtual_service(config, reference, models)
         path = directory / 'virtual-service.json'
         path.write_text(json.dumps(cfg, indent=2) + '\n', encoding='utf-8')
-        subprocess.run([str(binary), str(path), '--validate'], check=True, timeout=10)
+        subprocess_mod = _sym('subprocess')
+        subprocess_mod.run([str(binary), str(path), '--validate'], check=True, timeout=10)
         try:
             # The child verifies kernel kind=vcan before opening sockets. It is
             # independent of TeleopCore's GC, recorder and view construction.
-            self.emulator = MotorProcess(cfg, initial_positions(config, reference))
+            self.emulator = _sym('MotorProcess')(cfg, initial_positions(config, reference))
             self.log = (directory / 'service.log').open('w', encoding='utf-8')
-            self.process = subprocess.Popen(
+            self.process = subprocess_mod.Popen(
                 [str(binary), str(path), '--seconds', str(seconds)], stdout=self.log, stderr=self.log
             )
-            self.transport = GuardedZmqTransport(cfg['endpoint'], timeout_ms=100)
-            controller = GuardedControllerClient(
+            self.transport = _sym('GuardedZmqTransport')(cfg['endpoint'], timeout_ms=100)
+            controller = _sym('GuardedControllerClient')(
                 self.exchange,
                 group=config['group'],
                 identity=config['identity'],
