@@ -8,6 +8,7 @@ import { StateOrder } from './pedals.js';
 import { taskView } from './task_view.js';
 import { agentView } from './agent_view.js';
 import {
+  CONTROL_LAWS,
   headsetArm,
   inputChoice,
   knownInput,
@@ -30,6 +31,13 @@ let token = null,
   lockNoticeShown = false;
 let replayView = null; // Built once the page's other panels are; showTab may run before.
 let replayCard = null; // Teleop's live replay card, built with replayView.
+let settingsPanel = null,
+  pedalControls = null,
+  liveCameras = null;
+let replayPose = null,
+  replaySequence = 0,
+  replayBadge = 'REPLAY',
+  viewerHeld = false;
 let policyListing = null,
   policyListedAt = -Infinity; // Policy mode's choices, read from Minerva when Teleop opens.
 // Teleop's mode (teleop_mode.js), remembered in this browser: Direct, Calibrate or Policy.
@@ -155,6 +163,36 @@ const pageCtx = {
   set liveCameras(v) {
     liveCameras = v;
   },
+  get modelViewerPaused() {
+    return modelViewerPaused;
+  },
+  set modelViewerPaused(v) {
+    modelViewerPaused = v;
+  },
+  get replayPose() {
+    return replayPose;
+  },
+  set replayPose(v) {
+    replayPose = v;
+  },
+  get replaySequence() {
+    return replaySequence;
+  },
+  set replaySequence(v) {
+    replaySequence = v;
+  },
+  get replayBadge() {
+    return replayBadge;
+  },
+  set replayBadge(v) {
+    replayBadge = v;
+  },
+  get viewerHeld() {
+    return viewerHeld;
+  },
+  set viewerHeld(v) {
+    viewerHeld = v;
+  },
   act: (...a) => act(...a),
   build: (...a) => build(...a),
   closeDisable: (...a) => closeDisable(...a),
@@ -166,6 +204,7 @@ const pageCtx = {
   renderCalibration: (...a) => renderCalibration(...a),
   renderCheck: (...a) => renderCheck(...a),
   renderGlobalControls: (...a) => renderGlobalControls(...a),
+  renderGripFeedback: (...a) => renderGripFeedback(...a),
   renderGripperZero: (...a) => renderGripperZero(...a),
   renderHead: (...a) => renderHead(...a),
   renderHeadSetup: (...a) => renderHeadSetup(...a),
@@ -179,6 +218,7 @@ const pageCtx = {
   renderPedals: (...a) => renderPedals(...a),
   renderPower: (...a) => renderPower(...a),
   renderRecording: (...a) => renderRecording(...a),
+  renderSteady: (...a) => renderSteady(...a),
   renderTask: (...a) => renderTask(...a),
   renderTaskViewer: (...a) => renderTaskViewer(...a),
   renderTeleop: (...a) => renderTeleop(...a),
@@ -190,13 +230,14 @@ const pageCtx = {
   say: (...a) => say(...a),
   sendKey: (...a) => sendKey(...a),
   showTab: (...a) => showTab(...a),
+  stillBusy: (...a) => stillBusy(...a),
   teleopView: (...a) => teleopView(...a),
   tuneKey: (...a) => tuneKey(...a),
   underTorque: (...a) => underTorque(...a),
   update: (...a) => update(...a),
   updateCameraView: (...a) => updateCameraView(...a),
 };
-const { act, poll, render, request, say } = createHelmRuntime(pageCtx);
+const { act, openLinkedReplay, poll, render, request, say } = createHelmRuntime(pageCtx);
 const {
   ARM_API,
   build,
@@ -909,63 +950,6 @@ document.addEventListener('keydown', (event) => {
     showTab('settings');
   }
 });
-replayView = new ReplayView({
-  request,
-  elements: {
-    list: $('replay-list'),
-    listStatus: $('replay-list-status'),
-    refresh: $('replay-refresh'),
-    details: $('replay-details'),
-    title: $('replay-title'),
-    status: $('replay-status'),
-    cameras: $('replay-cameras'),
-    play: $('replay-play'),
-    back: $('replay-back'),
-    forward: $('replay-forward'),
-    scrub: $('replay-scrub'),
-    time: $('replay-time'),
-    speed: $('replay-speed'),
-    timeline: $('replay-timeline'),
-    filter: $('replay-filter'),
-    review: $('replay-review'),
-    verdict: $('replay-verdict'),
-    note: $('replay-note'),
-    keep: $('replay-keep'),
-    discard: $('replay-discard'),
-    clear: $('replay-clear'),
-    reviewStatus: $('replay-review-status'),
-    live: $('replay-live'),
-    liveReceiver: $('replay-live-receiver'),
-    liveStart: $('replay-live-start'),
-    liveLoop: $('replay-live-loop'),
-    liveNow: $('replay-live-now'),
-    liveSession: $('replay-live-session'),
-    liveReturn: $('replay-live-return'),
-    liveDisable: $('replay-live-disable'),
-    liveStop: $('replay-live-stop'),
-    liveStatus: $('replay-live-status'),
-    stage: $('replay-stage'),
-  },
-  onLive: startReplay,
-  onKey: (key) => sendKey(key),
-  onStop: () => $('teleop-session').onclick(),
-});
-replayView.subscribe((view) => {
-  replayPose = replayTelemetry(view, last?.telemetry, ++replaySequence);
-  replayBadge = `REPLAY · frame ${view.index + 1} of ${view.series?.t?.length || '?'} · recorded joints`;
-  publishTelemetry();
-});
-replayCard = new LiveReplayCard({
-  elements: {
-    card: $('t-replay'),
-    title: $('t-replay-title'),
-    time: $('t-replay-time'),
-    track: document.querySelector('.live-replay-track'),
-    fill: $('t-replay-fill'),
-    frames: $('t-replay-frames'),
-    note: $('t-replay-note'),
-  },
-});
 for (const tab of document.querySelectorAll('.tab[data-tab]')) tab.onclick = () => showTab(tab.dataset.tab);
 try {
   showTab(localStorage.getItem('helm-tab') || 'check');
@@ -973,4 +957,5 @@ try {
   showTab('check');
 }
 // A link to one recording opens it in Replay, once: the address goes back to Helm's own.
+openLinkedReplay();
 poll();

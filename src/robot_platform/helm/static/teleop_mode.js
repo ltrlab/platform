@@ -221,3 +221,21 @@ export function headsetArm(arm, { stage = 'following', raising = false } = {}) {
     tone: a.converged === false ? 'bad' : notes.length ? 'near' : '',
   };
 }
+
+// The receiver's control law (guarded_config names it): its label in the status row and what it does.
+export const CONTROL_LAWS = {
+  'direct-position-only': ['Position only', 'No velocity is sent: Kd damps and also drags against motion.'],
+  'direct-velocity-feedforward': [
+    'Velocity feed-forward',
+    "Each joint's command speed is fed forward, so Kd damps about it instead of dragging. None is fed toward " +
+      'an end inside its braking zone.',
+  ],
+  'direct-feedforward': [
+    'Ramped feed-forward',
+    'Each command ramps over the loop period with its velocity and friction fed forward.',
+  ],
+  'interpolated-feedforward': [
+    'Interpolated feed-forward',
+    'The receiver ramps each command over the loop period with its velocity and measured friction fed forward.',
+  ],
+};

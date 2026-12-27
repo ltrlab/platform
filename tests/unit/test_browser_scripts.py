@@ -278,3 +278,50 @@ def test_the_joint_zero_card_says_what_waits_for_the_power_cycle_and_what_to_swe
     assert node, 'Node.js is required to check the joint zero card'
     result = subprocess.run([node, str(ROOT / 'tests/ui/test_helm_joint_zero.mjs')], capture_output=True, timeout=60)
     assert result.returncode == 0, result.stderr.decode(errors='replace')[-2000:]
+
+
+def test_helm_page_boots_and_renders_real_state(tmp_path):
+    """Importing helm.js and rendering a real /api/helm/state payload must succeed across all tabs with zero errors."""
+    import asyncio
+    import json
+
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from robot_platform.helm.server import create_app
+    from robot_platform.helm.session import HelmSession
+
+    node = shutil.which('node')
+    assert node, 'Node.js is required to check the Helm page boot'
+
+    class _FakeLink:
+        running = False
+
+        def connect(self):
+            self.running = True
+
+        def disconnect(self):
+            self.running = False
+
+    async def _fetch_state():
+        session = HelmSession(
+            ROOT / 'config/devices/minerva-joint-calibration.json',
+            runs=tmp_path / 'runs',
+            limits=ROOT / 'config/devices/minerva-production-01-joint-limits.json',
+            seed=ROOT / 'docs/devices/MINERVA_ARM_DIRECTIONS_20260924.json',
+        )
+        try:
+            async with TestClient(TestServer(create_app(session, _FakeLink(), token='secret'))) as client:
+                response = await client.get('/api/helm/state')
+                assert response.status == 200
+                return await response.json()
+        finally:
+            session.close()
+
+    state = asyncio.run(_fetch_state())
+    result = subprocess.run(
+        [node, str(ROOT / 'tests/ui/test_helm_boot.mjs'), json.dumps(state)],
+        cwd=ROOT,
+        capture_output=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr.decode(errors='replace')[-2000:]

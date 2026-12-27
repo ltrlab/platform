@@ -37,7 +37,7 @@ export const TIMELINE = {
     colors: JOINT_COLORS_DAY,
   },
 };
-const timelineLook = (canvas) => {
+export const timelineLook = (canvas) => {
   const root = canvas.ownerDocument?.documentElement?.dataset || {};
   return TIMELINE[root.theme === 'dark' ? 'night' : 'day'];
 };

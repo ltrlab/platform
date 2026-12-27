@@ -4,7 +4,7 @@ import { taskNameView, tidyTask } from './task_view.js';
 import { jointZeroBlocked, jointZeroResult, jointZeroStatus, pendingLines, zeroChoices } from './joint_zero.js';
 
 export function createLimitsViews(ctx) {
-  const { $, act, fixed, range, request, say, signed } = ctx;
+  const { $, DEG, act, fixed, range, request, say, signed } = ctx;
 
   const ARM_API = { limits: '/api/helm/limits', direction: '/api/helm/direction' };
   function build(row, api = ARM_API) {

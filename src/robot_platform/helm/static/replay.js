@@ -28,6 +28,7 @@ import {
   sessionDate,
   sessionPlaylist,
   shownBy,
+  timelineLook,
   verdictOf,
 } from './replay_model.js';
 export * from './replay_model.js';
