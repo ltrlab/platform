@@ -1,13 +1,15 @@
 # Status
 
-What has run on a real robot, what has only passed offline tests, and what is open. Updated 2026-12-23. The dated
+What has run on a real robot, what has only passed offline tests, and what is open. Updated 2026-12-26. The dated
 records behind this page are in [`history/`](history/) and [`devices/`](devices/).
 
 ## Minerva
 
-On 2026-12-21 the robot runs this page's code up to `74896e5`, with work on top of it that is not merged yet. The
-change after it (`d4248b0`: session logs kept out of the page cache, the loop's pages kept in RAM) is not installed
-yet. What is below "In the release, not tried on the robot" has no record of working on the arms. [What v1 must do](robots/minerva/V1_ACCEPTANCE.md) lists what delivery needs against
+On 2026-12-23 Minerva ran release `20261223T185825Z-b0ef2d3` (which includes `d4248b0`, `f922233` and `b0ef2d3`). On
+2026-12-26 it was updated to release `20261226T212937Z-e2b2a0d` (adding PR #17 `3cae9ae`, PR #18 `7c60d44` and PR #19
+`efd0f63`; the subsequent monolith decomposition PR #20 and its Helm UI boot fix are queued for the next rollout, and a
+multi-hour soak on the post-`b0ef2d3` release has not yet run). What
+is below "In the release, not tried on the robot" has no record of working on the arms. [What v1 must do](robots/minerva/V1_ACCEPTANCE.md) lists what delivery needs against
 this page.
 
 ### Proven on the robot
@@ -75,7 +77,9 @@ These pass the offline gate and are in the running release, with no record of th
   camera wait was deployed; the wait for it added on 2026-12-22 did not cover it.
 - **The right gripper's finger** broke on 2026-12-22; the right arm has not run since.
 - **The gripper against its open stop.** Fully open commands the left jaw past its stop (it reads 0.07 rad short), and
-  the gripper stayed at 60 C through a 45 minute rest. The trial scripts now open to 0.93; the tool itself is unchanged.
+  the gripper stayed at 60 C through a 45 minute rest. `AgentPlanner` (`helm/agent_planner.py`,
+  `GRIPPER_OPEN_RESERVE = 0.07`, merged in `3cae9ae` and deployed in `20261226T212937Z-e2b2a0d`) now applies the 7%
+  open-stop reserve in code, pending thermal verification on a long run.
 - **Eight hours without a stop.** The longest run is 4 h, the left arm alone. What ends runs is hardware:
   - Right J2 to the gripper lose power together, by the evidence at the link between J1 and J2. It has ended sessions
     since 2026-12-13, last on 12-21, 36 minutes into a two-arm run.
@@ -84,8 +88,9 @@ These pass the offline gate and are in the running release, with no record of th
   - The head's tilt servo passes its 65 °C limit after about 15 minutes at the aim that shows the table.
 - **The receivers' memory.** On 2026-12-21 a page of the arms' receiver was read back from the SD card mid-run, and
   drive feedback was 25.4 ms old against the 30 ms timeout. The receivers now keep their pages in RAM, checked in a
-  4-minute session that day; the loop's pages and the session logs follow with `d4248b0`
-  ([CPU split](architecture/JETSON_CPU_SPLIT.md)). No long run has tested any of it.
+  4-minute session that day; the loop's pages and the session logs followed in `d4248b0` (deployed in
+  `20261223T185825Z-b0ef2d3` and `20261226T212937Z-e2b2a0d`; [CPU split](architecture/JETSON_CPU_SPLIT.md)). No long run
+  has tested any of it.
 - **Format 9's first live check is not finished.** The recorded files pass; losing the head mid-episode, and exporting a
   real episode and checking it on the training server, are not on record.
 - **The wrist cameras drop off USB.** Four drops on 2026-11-08 across both wrists, before and after a reboot and after
@@ -119,7 +124,8 @@ Kept as a robot option and not under active work. [Its page](robots/aizee/README
 
 ## The offline gate
 
-`python scripts/dev.py check` passes with no skips. It does not cover what needs torch or OpenCV (`tests/ml`, the
-learning and policy-session tests, the collector simulation process), Linux services or hardware. One timing test,
+`python scripts/dev.py check` passes with no skips. It does not cover what needs torch, OpenCV or `aiortc`
+(`tests/ml`, `tests/contract/test_simulation.py`, `tests/unit/test_helm_webrtc_peer.py`, the learning and
+policy-session tests, the collector simulation process), Linux services or hardware. One timing test,
 `test_a_live_head_cycles_in_a_process_of_its_own_so_the_arms_never_wait_for_it`, fails about one gate in four on a
 Windows laptop, when a scheduler stall exceeds its bound. It has not been relaxed; rerun the gate.

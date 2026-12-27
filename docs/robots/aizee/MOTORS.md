@@ -2,8 +2,8 @@
 
 AIZEE drives **9 ROBSTRIDE actuators on a single CAN bus** (`can1` @ 1 Mbps).
 The Rust service `rust/motor_control` (systemd unit `aizee-motor-control-rover`)
-owns the bus, runs the control loops, accepts JSON commands on ZMQ `:5555`, and
-publishes motor telemetry on `:5556`. Config: `config/hardware_jetson_rover.yaml`.
+owns the bus, runs the control loops, accepts MessagePack commands on ZMQ `:5555`, and
+publishes MessagePack motor telemetry on `:5556`. Config: `config/hardware_jetson_rover.yaml`.
 
 ## Motor Roster
 
@@ -45,8 +45,8 @@ ip link show can1
 
 ## Command & Telemetry Interface
 
-Commands are JSON on `tcp://localhost:5555` (`enable`, `drive`, `arm_joints`,
-`emergency_stop`); telemetry is JSON on `tcp://localhost:5556` (per-motor
+Commands are MessagePack on `tcp://localhost:5555` (`enable`, `drive`, `arm_joints`,
+`emergency_stop`); telemetry is MessagePack on `tcp://localhost:5556` (per-motor
 position, velocity, torque, temperature, error). See `rust/motor_control/README.md`
 for the full message shapes and `rust/motor_control/src/robstride.rs` for the
 protocol implementation.

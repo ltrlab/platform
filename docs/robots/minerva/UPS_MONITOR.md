@@ -4,7 +4,7 @@ Minerva's Jetson runs from a UPS. The system service `minerva-ups` reads the bat
 and shuts the Jetson down cleanly before the battery runs out, ending any session and lowering the arms first.
 Installing it is step 7 of [INSTALL_JETSON.md](../../getting-started/INSTALL_JETSON.md#7-ups-monitor).
 
-It replaced AIZEE's `aizee-ups-monitor`, which only published readings over ZMQ (`tcp://*:5562`) for a status display
+It replaced AIZEE's `aizee-ups-monitor`, which only published readings over ZMQ (`tcp://127.0.0.1:5562`) for a status display
 and never shut anything down. The install stops and disables that service; port 5562 is closed on Minerva
 ([AIZEE's UPS page](../aizee/UPS.md) describes the old one).
 

@@ -31,8 +31,17 @@ device build dependencies.
 
 ## Cross-compile locally for Jetson
 
-Windows x64 can build both Linux AArch64 services using the existing Visual
-Studio C++ Build Tools and a repository-local Rust/Zig toolchain:
+Windows and Linux x86_64 hosts can cross-build Minerva's Linux AArch64 release
+binaries (`robot_control` and `robot_collision`) using the portable helper:
+
+```sh
+python scripts/build_release.py --bootstrap  # First setup; downloads pinned tools
+python scripts/build_release.py --offline    # Rebuild using cached dependencies
+```
+
+On Windows x64, the PowerShell helper can also build the older services or
+selected packages using Visual Studio C++ Build Tools and a repository-local
+Rust/Zig toolchain:
 
 ```powershell
 ./scripts/build_jetson.ps1 -Bootstrap  # First setup; downloads pinned tools

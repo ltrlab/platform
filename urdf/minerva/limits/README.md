@@ -33,6 +33,6 @@ j5 reached the ±180° source search bounds without contact on both arms. No mec
 
 Open `robot-platform view --robot minerva`. Use each joint’s **Lower / Upper** buttons: they restore the exact sweep reference, move that joint to its candidate boundary, and highlight the limit-driving links in amber. The collision is just beyond the candidate range, inside the recorded bracket. **Sweep reference pose** restores the starting arrangement.
 
-Review the 44 part-interface hypotheses and the contact-driving parts in [the report](collision-round-1.json), particularly the corrected shoulder. The source URDF, all mesh hashes, sample traces and contact brackets are recorded. The [request](collision-round-1-request.json) reproduces the sweep offline.
+Review the 44 part-interface hypotheses and the contact-driving parts in [the report](collision-v1.2.json), particularly the corrected shoulder. The source URDF, all mesh hashes, sample traces and contact brackets are recorded. The [request](collision-v1.2-request.json) reproduces the sweep offline.
 
 Combining independently found ranges does not establish a collision-free pose or path. The viewer’s **Check pose** remains a strict whole-robot diagnostic, including inter-arm checks and all bearing/rail contacts; it does not apply the provisional interface exceptions. Finite mesh samples do not establish continuous clearance or solid containment. Hardware calibration and motor settings are unchanged.

@@ -71,9 +71,9 @@ zero.
 | Python driver | `neck/feetech.py`, `neck/sim.py`, `neck/probe.py` | The same protocol for tools; a byte-level simulator |
 | Setup | `neck/setup.py`, `robot-platform neck ...` | Ids, centring, servo limits, the head's files, described below |
 | Derivation | `config/devices/minerva-head.json`, `neck/head.py` | The arms' `derive_receiver`, described below |
-| Tune | `helm/tune.py`, the Tune tab | The arms' sweep engine on the head, described below |
+| Tune | `helm/tune.py` (`tune_session.py`), the Tune tab | The arms' sweep engine on the head, described below |
 | Release | `ops/release.py` | Carries `bin/head_controller` and the head model's URDF, its mesh digests in the asset lock |
-| Teleop | `helm/head_teleop.py`, `helm/teleop.py` | The head in the arms' session, described below |
+| Teleop | `helm/head_teleop.py` (`head_process.py`), `helm/teleop.py` (`teleop_{setup,tick,faults}.py`) | The head in the arms' session, described below |
 | Headset | `helm/xr.py`, `static/xr.html`, `static/xr.js`, the Teleop tab's Head card (`static/head.js`) | The Quest steering the head, described below |
 
 **Head receiver.** It runs the arms' receiver core behind `FeetechHardware`.
@@ -104,7 +104,8 @@ the receiver ramps each over 40 ms, so the servos get 100 Hz goals.
 
 **Tune: a jog, never a sweep.** With the head tilted all the way down and turned to a side it hits its shoulder, so
 the head is only ever jogged slowly to its limits, one joint at a time from the reference. The Tune tab's Head choice runs the
-arms' sweep engine in its `jog` mode (`servo_sweep.SweepEngine._jog_joint`) on the head's receiver, with direct
+arms' sweep engine in its `jog` mode (`servo_sweep_analysis._SweepAnalysisMixin._jog_joint`, inherited by
+`servo_sweep.SweepEngine`) on the head's receiver, with direct
 updates and the head's own settings (nothing raised to try):
 
 1. each joint alone, the other held at its reference;
@@ -130,7 +131,7 @@ may tilt depends on how far it is turned, as NAO's head pitch range narrows with
   move toward a clear pose could cut through the corner below it. Aligning (Engage), the head holds where it is;
   following, it goes at the alignment speed until it first reaches its target, then at its own speed. A head left
   below the floor rises straight up first.
-- Live sessions take the head only once its clearance is saved (`TeleopSession._head_bundle`); virtual ones always.
+- Live sessions take the head only once its clearance is saved (`helm/teleop_session_config.py`, `TeleopSession._head_bundle`); virtual ones always.
 
 **Where the head rests.** Limp, the assembled head droops and cannot stay straight ahead, so it has a resting
 position and an engage phase. A live head session or jog starts where it rests:
@@ -173,7 +174,7 @@ arms' speed caps, alignment and braking near the ends apply. It cycles every 40 
 - **Its own process, live:** each exchange with the head's service waits for the service's next 10 ms tick. In the
   arms' 100 Hz loop, a head cycle (two exchanges) took 22 ms of every 40 ms: the arms' commands went out 10 and
   30 ms apart, each 30 ms long, and Enable faulted ("command_expired · wrong_owner"). A live head now
-  cycles in a process of its own (`helm.head_teleop.HeadProcess`, its child `serve_head`): the arms' loop posts it
+  cycles in a process of its own (`helm.head_process.HeadProcess`, re-exported by `helm.head_teleop`, its child `serve_head`): the arms' loop posts it
   their actions and the headset's poses, and reads its last status, and never waits for it (a sender thread and a
   reader thread do the pipe's work). The child moves itself, and so its service, to the background CPUs before it
   builds the head, and cycles it there on its own 40 ms grid (`HeadLoop`). A fault there, or the child dying,
@@ -271,7 +272,7 @@ arms' speed caps, alignment and braking near the ends apply. It cycles every 40 
     - Model: Minerva's model with the world-locked 3D (`static/xr_model.js`), the display model's meshes made coarse
       (`?detail=coarse`, 89 k triangles), its head left out, posed by Helm's guide and placed as the 3D is. On by
       default.
-    - Hands: the wrist cameras' pictures above the tracked hands, facing the eyes (`static/xr_hands.js`; the session
+    - Hands: the wrist cameras' pictures above the tracked hands, facing the eyes (`static/xr_wrists.js`; the session
       asks for hand tracking; without it, the controllers carry them). On by default; the two streams add about
       1 MB/s to the Quest's Wi-Fi.
     - On a second row, two sliders, 0 to 100 % in 5 % steps: Picture, for the room to show through the picture

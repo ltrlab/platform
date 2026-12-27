@@ -4,8 +4,9 @@ Helm has an endpoint an AI agent can use, through the Model Context Protocol (MC
 arms, grippers and head. It is not the main way to drive Minerva: the leaders, the headset and policies are. It is for
 trying things and for collecting data with an agent at the controls while the operator stands beside the robot.
 
-Code: `src/robot_platform/helm/agent.py` (the endpoint and its checks), `src/robot_platform/teleop/agent_source.py`
-(what the control loop follows), `src/robot_platform/helm/agent_bridge.py` (the stdio bridge an MCP client starts).
+Code: `src/robot_platform/helm/agent.py` (the endpoint and desk), `src/robot_platform/helm/agent_planner.py` (planner,
+collision and range checks, grant, tool schemas), `src/robot_platform/teleop/agent_source.py` (what the control loop
+follows), `src/robot_platform/helm/agent_bridge.py` (the stdio bridge an MCP client starts).
 
 ## Who can connect
 
@@ -67,7 +68,8 @@ pan and looks up with a positive tilt.
 
 Before a move reaches the loop, Helm checks it (`AgentPlanner.check`):
 
-- each goal inside its joint's usable range (the saved limits less their reserve);
+- each goal inside its joint's usable range (the saved limits less their reserve); for grippers,
+  `GRIPPER_OPEN_RESERVE = 0.07` stops `opening = 1.0` 7% short of the swept open stop to prevent stall and heating;
 - no arm joint turned more than 1.2 rad in one move, except to a named pose; big swings go in steps, each checked;
 - timed at the agent's speed: an arm joint's peak speed at most half its receiver cap and never over 0.4 rad/s, a
   gripper at half its own cap, on a minimum-jerk path;
@@ -94,9 +96,10 @@ receiver checks no collisions of its own, so these checks are the only ones.
 ## Recording
 
 An agent session records like any Live both arms session: Record from the agent (`record`) or from the page. Every
-frame's `authority` is `agent` (docs/data/EPISODE_FORMAT.md). The LeRobot export refuses an episode an agent drove:
-it is never a human demonstration. Such episodes are for trying things, checking the pipeline and the cameras, and
-measuring how the arms follow their commands.
+frame's `authority` is `agent` (docs/data/EPISODE_FORMAT.md). The LeRobot export refuses agent-driven episodes by
+default: they are never mixed in as human demonstrations. To opt them in explicitly, pass `--include-agent-outcomes`,
+which exports only episodes logged with `"outcome": "success"` in `agent-episodes.jsonl`. Otherwise such episodes are
+for trying things, checking the pipeline and the cameras, and measuring how the arms follow their commands.
 
 `record` with `stop` takes how the agent says the attempt went: `outcome` (`success` or `failure`) and a `note`. It is
 written as one line of `agent-episodes.jsonl` in the session's evidence folder, beside `episodes/`: the episode's file
@@ -111,3 +114,5 @@ say), not a measurement.
   ready pose, the hands brought together refused, the agent's Hold and look).
 - `helm --sim` end to end through the bridge: start, power on, engage, the ready pose, a hand move, the grippers, the
   head and a recorded episode whose frames say `agent`.
+- Live robot trials (2026-12-22 to 2026-12-23): 174 pick-and-place episodes recorded on Minerva through the MCP
+  endpoint (see [Status](../STATUS.md)).

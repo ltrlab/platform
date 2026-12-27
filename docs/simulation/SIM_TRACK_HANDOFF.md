@@ -87,5 +87,5 @@ which a handoff cannot meet.
 - **Gripper force.** Squeeze is kp x shortfall / 9.2 mm/rad (about 310 N combined at kp 2 and 1.4 rad), not measured. A
   squeeze on a kitchen scale would calibrate it. The drive's inertia and friction are nominal.
 - **Scope.** The arms stay kinematic: no robot/table push-back and no gripper-to-gripper contact. The scene audits one arm
-  passing into the other instead, and at the handoff the grippers clear each other by about 5 mm. Live `helm --sim` still
-  uses kinematic grippers.
+  passing into the other instead, and at the handoff the grippers clear each other by about 5 mm. Human leader teleop in
+  `helm --sim` still uses kinematic grippers, while replays and policy rollouts in `helm --sim` use driven grippers.

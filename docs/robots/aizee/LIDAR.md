@@ -31,12 +31,17 @@ lidars:
 network:
   device:
     zmq:
-      lidar_pub: "tcp://*:5561"
+      lidar_pub: "tcp://127.0.0.1:5561"
 ```
+
+The shipped `config/hardware_jetson_rover.yaml` binds `:5561` to loopback
+(`127.0.0.1`) by default; off-Jetson subscribers need an SSH port forward or an
+explicit bind override in the Jetson YAML.
 
 ## Message Format
 
-Published as a `TelemetryMessage` JSON on `:5561`. Each scan entry carries
+Published as a `TelemetryMessage` MessagePack map (`rmp_serde::to_vec_named`) on
+`:5561`. Each scan entry carries
 `sensor_id`, angle bounds/increment, `range_min`/`range_max` (0.15–12.0 m),
 and the `ranges` / `intensities` arrays:
 
@@ -66,7 +71,7 @@ RPLiDAR A1M8 ×2 ──USB serial──> udev (/dev/rplidar_front, /dev/rplidar_
                           rust/lidar_control
                             ├─ LidarScanner (front)   spawn_blocking
                             ├─ LidarScanner (back)    spawn_blocking
-                            └─ async main loop ──> ZMQ PUB tcp://*:5561
+                            └─ async main loop ──> ZMQ PUB tcp://127.0.0.1:5561
 ```
 
 Each sensor runs in its own `spawn_blocking` thread for failure isolation; one
@@ -116,6 +121,9 @@ RUST_LOG=info \
 
 ## Viewing Scans
 
+With the default loopback bind (`tcp://127.0.0.1:5561`), off-Jetson subscribers
+need an SSH tunnel or an explicit bind override in the Jetson YAML.
+
 ```bash
 # From the dev machine — point cloud in Rerun
 python python/rerun_bridge.py --lidar tcp://192.168.0.27:5561
@@ -129,12 +137,14 @@ python python/rerun_bridge.py \
 Quick subscribe check in Python:
 
 ```python
+import msgpack
 import zmq
+
 ctx = zmq.Context()
 sub = ctx.socket(zmq.SUB)
-sub.connect("tcp://192.168.0.27:5561")
+sub.connect("tcp://127.0.0.1:5561")  # over SSH tunnel, or Jetson IP if bound externally
 sub.subscribe(b"")
-msg = sub.recv_json()
+msg = msgpack.unpackb(sub.recv(), raw=False)  # or common.wire.unpack_msg(sub.recv())
 print(f"Received {len(msg['lidar_scans'])} scans")
 ```
 

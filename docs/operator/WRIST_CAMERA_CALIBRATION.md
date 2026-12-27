@@ -88,7 +88,7 @@ deliver them (640 x 480 JPEG q85). Measured with the wrist cameras looking at th
 
 **Not yet done: the light-panel session.** Light the work area with panels at one colour temperature (no session), hold a panel's
 diffuser in front of a wrist camera and sweep its white balance against the known temperature:
-`python3 camera_noise_stack.py --label panel5600 --roles left_wrist right_wrist --frames 60 --set white_balance_automatic=0
+`python3 scripts/camera_noise_stack.py --label panel5600 --roles left_wrist right_wrist --frames 60 --set white_balance_automatic=0
 --sweep white_balance_temperature=4000,4800,5600,6400`. R/G and B/G of the centre are 1 for a neutral camera: the setting
 nearest 1 is that camera's white balance under that light. The same stack gives vignetting and photo-response non-uniformity.
 
@@ -102,5 +102,6 @@ error is the honest measure. The head camera uses the same solver with the mount
 
 `config/devices/minerva-table-board.json`, `config/devices/minerva-wrist-cameras.json`; `src/robot_platform/vision/`
 (`geometry`, `board`, `chain`, `rig`, `wrist_calibration`, `solve`, `synthetic`); `src/robot_platform/helm/calibration.py`,
-`calibration_still.py`, `static/calibration.js`, `static/calibration_guide.js`; `scripts/camera_noise_stack.py`; tests
+`calibration_still.py`, `server_routes_device.py`, `static/calibration.js`, `static/calibration_guide.js`,
+`static/helm_calibration_views.js`; `scripts/camera_noise_stack.py`; tests
 `tests/unit/test_vision_geometry.py`, `test_wrist_calibration.py`, `test_helm_calibration.py`, `tests/ui/test_helm_calibration.mjs`.

@@ -6,7 +6,9 @@ teleop. It shares its source interface with [Replay on the arms](LIVE_REPLAY.md)
 
 **Status.** Built and tested offline (a scripted policy against the real Rust receiver, guarded and direct profiles) and
 rehearsed in `helm --sim` with `hold_still`. An ACT policy exported for the Jetson loads and runs there (about 37 ms a chunk at
-the median on the Jetson's GPU). No document records a policy driving the arms, or a policy-correction session, on the robot.
+the median on the Jetson's GPU). No completed policy run or policy-correction session is on record on the robot (a
+0.6 s live ACT test on 2026-12-21 stopped on a gripper range edge, before range clamping and first-chunk blending were
+added; see [Status](../STATUS.md)).
 **It drives 14 axes**: `data/lerobot_policy.py` matches a policy's joints to the receiver's by name and refuses any other set.
 A policy trained on [format 9](../data/EPISODE_FORMAT.md)'s 16 axes cannot drive the robot yet; one trained on an arms-only
 export (`--joints left,right`, [training](../data/TRAINING.md)) can.
@@ -18,8 +20,9 @@ policies in `~/minerva/policies/`; **Refresh** reads them again), optionally ent
 instruction (defaults to the policy's `task` in `minerva_policy.json`), and press Start. It starts a teleop session
 with the leaders connected and the live confirmation. **Enable (E)** shows the policy's first action as a preview,
 unmoving; **Engage (T)** aligns to it at the alignment speed; the policy then drives. While holding (**Hold (T)**),
-idle or disabled (and while no episode is recording), edit the task instruction and press **Set task** to switch a
-multi-task VLA to another task and compute a fresh preview before engaging again. A card shows the chunks, their age,
+idle, disabled, or while the operator's leaders are driving in takeover (`ENGAGING`/`TELEOP`, `driver == 'leaders'`)—and
+while no episode is recording—edit the task instruction and press **Set task** to switch a multi-task VLA to another
+task and compute a fresh preview before engaging again. A card shows the chunks, their age,
 inference time, stale cycles and errors. Task workflow, force feedback and Set zero are hidden or off. On the arms a
 policy session runs only a trained checkpoint (`checkpoint:`, `lerobot:`, `remote:`) or `hold_still`; the evaluator's
 other reference policies are simulation checks (`penetrating` drives a gripper through the table on purpose).
@@ -70,15 +73,18 @@ robot the operator raises the arms with the leaders and hands over ([LIVE_POLICY
   observation (measured `q`, `dq`, effort, the receiver's `qcmd`, and the cameras' latest frames) with a chunk, and reports
   failures without dying.
 - **Cameras:** the worker subscribes to the capture profile's loopback endpoints and decodes through the task capture's
-  `CameraCache`, taking the newest coherent set within the recording's age and skew bounds, stored at the recorded size
-  (320 x 240). Without a fresh set the observation fails and the arms hold.
+  `CameraCache` (`helm/task_capture_cache.py`), taking the newest coherent set within the recording's age and skew
+  bounds, stored at the recorded size (320 x 240). Without a fresh set the observation fails and the arms hold.
 - **Export and LAN serving:** ACT exports (on the training server, with the pinned LeRobot) trace LeRobot's
   normalization and network into one TorchScript file plus `minerva_policy.json` (joints, fps, cameras, image shape),
   differing from LeRobot by 0.15 mrad (bound 1 mrad) and running on the Jetson with plain torch. Larger VLAs (SmolVLA,
-  Isaac GR00T) run on a LAN GPU host through `python -m robot_platform.data.remote_policy serve`, with a
-  `minerva_policy.json` (`kind: "minerva_remote_policy"`) in `~/minerva/policies/<name>` pointing to
-  `tcp://<server-address>:<port>` (timeout 800 ms, below the 1 s chunk freshness bound). Both warm up before reporting
-  ready. See [Training](../data/TRAINING.md).
+  Isaac GR00T) run on a LAN GPU host through `scripts/training_server/serve_remote_policy.sh` or
+  `python -m robot_platform.data.remote_policy serve --backend <smolvla|lerobot|groot|hold_still>` (with `write-config`
+  to generate the Jetson's `minerva_policy.json` with `kind: "minerva_remote_policy"` pointing to
+  `tcp://<server-address>:<port>`, and `ping` to check round-trip health; timeout 800 ms, below the 1 s chunk freshness
+  bound). **Security:** `serve` defaults to unauthenticated `tcp://0.0.0.0:5580`; bind explicitly to the robot/tether
+  interface (`--bind tcp://<lan-ip>:5580`) or firewall port 5580 rather than leaving it exposed on all networks. Both
+  local and remote policies warm up before reporting ready. See [Training](../data/TRAINING.md).
 - **Safety:** every target goes through the lifecycle (alignment speed, speed caps, settle), the receiver's limits, H and X, the
   pedals and the foot switch, as a leader target does. A target just past a joint's usable range is held at the end of
   it, as a leader pushed past its own end is: demonstrations rest there, so a policy's small errors land outside. One

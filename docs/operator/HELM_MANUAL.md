@@ -185,7 +185,7 @@ position commands, **collision checking off**.
 |---|---|
 | **Receiver** | **Virtual** (no motors move). **Live**: **Left**, **Right**, **Both**, or **Head** (the head alone, steered by the headset or the Head card; the arms are left as they are). Live needs the wired route and the loop on the Jetson. |
 | **Mode** | **Direct** (drive and record, pedal A), **Calibrate** (camera stills, nothing recorded), **Policy** (a trained policy drives) |
-| **Input** | **GELLO** (the leaders) or **Headset** (the Quest's controllers drag the grippers; not recorded) |
+| **Input** | **GELLO** (the leaders), **Headset** (the Quest's controllers drag the grippers; not recorded), or **Agent** (an AI agent through Helm's MCP endpoint) |
 
 There is no "Loop runs on" choice on Minerva: every loop runs in its own process on the Jetson. "Enforced" is hidden: it exists
 only with a collision-enabled profile in a virtual rehearsal.
@@ -249,7 +249,8 @@ lost, the arms hold; the receiver trips, Helm takes the arms back where the rece
 never lowers them on its own; a camera drops off USB, the arms pause; a drive goes quiet, the arm holds on the others. After
 a late cycle, a joint-speed trip or a camera dropping out, Engage (T) follows again. After any other trip the banner reads
 **Hold · after a fault**: move the table out of the arms' path, then **X** lowers them; **H** disables them (limp); a new
-session follows again. When Helm holds following arms itself, the banner says why: **Hold · camera dropped**, **leader
+session follows again. If you press **Stop session** while faulted and lowering cannot re-arm within 20 s
+(`CLOSING_REARM_WAIT_S = 20.0`), Stop closes the receiver and cuts torque where the arms are held. When Helm holds following arms itself, the banner says why: **Hold · camera dropped**, **leader
 input lost**, **late command**, **speed trip**, **head fault**, **episode failed**, **new zero**, **replay finished**, or
 held from the headset or by the agent. **Hold · paused** and **Hold · enabled** are your own holds.
 
@@ -330,8 +331,9 @@ which task this episode and the next record. Helm keeps it on the robot (`<asset
 folder) for every later session. With no task named, episodes are saved without one (the simulator records its cube handoff).
 
 Episodes are HDF5 files under the receiver session folder (`~/minerva/evidence/live-<time>/episodes/`). Recording is
-[episode format 9](../data/EPISODE_FORMAT.md): 16 axes. **Format 9 has never run on the robot**; the running release recorded
-format 8 (14 axes, no torque), with one real demonstration at the last count.
+[episode format 9](../data/EPISODE_FORMAT.md): 16 axes. Format 9 is running on Minerva (104+ teleop episodes and 174
+agent episodes recorded; file-level checks pass, while mid-episode head-loss and training-server export checks remain
+unrecorded—see [Status](../STATUS.md) and [EPISODE_FORMAT.md](../data/EPISODE_FORMAT.md#first-live-check-of-format-9)).
 
 ## Replay tab
 
@@ -350,8 +352,11 @@ and the Teleop keys, pedals and foot switch work as ever. Nothing is recorded. S
 
 ## Policy mode
 
-**Mode: Policy** runs a trained policy that drives the arms in a session with the leaders connected. Choose it in the policy card
-and press Start. See [policy mode](POLICY_MODE.md); it drives 14 axes, takes a policy's joints by name and refuses any other set.
+**Mode: Policy** runs a trained policy (local ACT TorchScript exports, or remote LAN policies prefixed `remote:`, such
+as SmolVLA or Isaac GR00T) that drives the arms in a session with the leaders connected. Choose it in the policy card,
+optionally edit the **Task instruction** and press **Set task** (when holding, idle, disabled, or driving with the
+leaders and not recording), and press Start. See [policy mode](POLICY_MODE.md); it drives 14 axes, takes a policy's
+joints by name and refuses any other set.
 
 The **Agent** input hands the arms to an AI agent through Helm's MCP endpoint, after you Enable (E): it engages, moves
 in small checked steps, looks through the cameras and records, its frames labelled `agent`. Hold, Return, Disable and
@@ -404,8 +409,10 @@ slow jog to each end, never a sweep, because the head can reach its shoulder; no
 ## Settings
 
 A rail with search: **Changed from profile**, **Motor tuning**, **Grippers**, **Pedals**, further session categories, read-only
-categories (limits, braking guards, the full profile, bindings), then **Network**, **Headset**, **Cameras**, **Display & touch**.
+categories (limits, braking guards, the full profile, bindings), then **Power**, **Network**, **Paired devices**,
+**Headset**, **Cameras**, **Display & touch**.
 
+- **Power:** status of the UPS, Jetson, arm motors, and head servos.
 - **Grippers:** *Gripper zero* (per gripper: its live reading and **Zero the left gripper...** / **Zero the right gripper...**:
   close the jaws fully by hand, inner faces together, and zero; arms stay disabled; a power cycle confirms the drive kept it)
   and the force feedback settings above.
@@ -413,6 +420,7 @@ categories (limits, braking guards, the full profile, bindings), then **Network*
   camera service restarts. A preview drops frames on a slow link rather than closing.
 - **Network:** how Minerva is connected (wired, tether, Wi-Fi) and **Turn the access point on** (the access point `minerva`
   puts devices on Minerva's own Wi-Fi). Not while a session holds the motors.
+- **Paired devices:** one-time pairing codes for external clients and management of paired devices.
 - **Display & touch:** *Touchscreen layout*, *Day and night*, and the 3D telemetry options (position, torque,
   temperature, direction arrows) with **Reset display preferences**.
 
@@ -423,7 +431,7 @@ categories (limits, braking guards, the full profile, bindings), then **Network*
 | `~/minerva/helm/logs/helm.log` | What Helm prints |
 | `~/minerva/helm/operator/` | Limits, servo calibration, leader ranges, head files, the arms' reference |
 | `~/minerva/helm/runs/` | Helm's sessions and evidence |
-| `~/minerva/evidence/live-<time>/` | A live session: `samples.f32`, `direct-latency.jsonl` (each cycle's record), `events.jsonl`, `live-<bus>-last.json`, `episodes/`. The two record files stop at 16 GiB together, about 8.7 hours of both arms counting Idle (`recording_full` in `events.jsonl`); events go on. |
+| `~/minerva/evidence/live-<time>/` | A live session: `samples.f32`, `columns.json`, `direct-latency.jsonl` (each cycle's record), `events.jsonl`, `live-<bus>-last.json`, `reviews.jsonl`, `agent-episodes.jsonl`, `episodes/`. The two record files stop at 16 GiB together, about 8.7 hours of both arms counting Idle (`recording_full` in `events.jsonl`); events go on. |
 | `~/minerva/helm/calibration/<run>/` | Camera calibration stills and solves |
 | `~/minerva/releases/`, `~/minerva/current` | Deployed releases |
 

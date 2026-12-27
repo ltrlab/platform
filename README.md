@@ -58,6 +58,9 @@ src/robot_platform/    The Python package
   data/                  Episode formats, recording, export to LeRobot
   vision/                Camera calibration and the table's fiducials
   simulation/            MuJoCo task scene, plants, the loopback simulator
+  real2sim/              Workcell capture, Gaussian splat backdrops, measurements, replay
+  rl/                    Simulation RL practice and training
+  training/              One-PC training pipeline, job runner, report server
   evaluation/            Scripted demonstrations and N-trial policy evaluation
   ops/                   Releases, deployment and the services installed on the Jetson
   robots/ settings/      Robot definitions and deployment settings, one of each per robot

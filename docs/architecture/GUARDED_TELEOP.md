@@ -10,7 +10,7 @@ a mapping and a supervisor, and the Rust receiver (`rust/control_core`) decides 
 - The loop runs on Minerva's Jetson (`helm/edge.py`), with leader samples over the authenticated UDP link from the
   operator station's GELLO bridge ([GELLO_TELEOP.md](GELLO_TELEOP.md)).
 - Loaded stopping and host and CAN loss response are still attended-test matters; the arms hold after a joint-speed
-  trip (`_trip_hold_due` in `helm/teleop.py`; merged, not yet on the robot).
+  trip (`_trip_hold_due` in `helm/teleop_faults.py`; proven on the robot 2026-12-19).
 
 ## Components and ownership
 
@@ -27,7 +27,7 @@ a mapping and a supervisor, and the Rust receiver (`rust/control_core`) decides 
 | `control/mechanical_zero.py` | Explicit, stopped-only mechanical-zero and optional parameter-save maintenance |
 | `teleop/leader_link.py` | Authenticated UDP leader samples over the tether; the PC end in its own responsive process |
 | `helm/edge.py` | Helm's teleop loop on the robot computer, driven over one pinned SSH channel |
-| `helm/teleop.py` | The session lifecycle (Idle, Enable, Engage/Align, Hold, Shutdown, Disable) and the control cycle |
+| `helm/teleop.py` (`teleop_{setup,tick,faults}.py`) | The session lifecycle (Idle, Enable, Engage/Align, Hold, Shutdown, Disable) and the control cycle |
 | `teleop/direct_lifecycle.py`, `teleop/guarded_lifecycle.py` | The direct (collision-free) and the collision-gated lifecycles |
 | `control/live_receiver.py` | A live session's stopped pre-scan, CAN link and `teleop` service for one arm or both |
 

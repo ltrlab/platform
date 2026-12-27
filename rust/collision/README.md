@@ -5,8 +5,9 @@ This is one member of the shared Rust workspace. It performs no IO and has no
 ROS, ZMQ or hardware dependency.
 
 Build on the current Windows development host with
-`./scripts/build_collision.ps1 -Test`; cross-build for JetPack 6 with
-`./scripts/build_jetson.ps1 -Offline -Package robot_collision`.
+`./scripts/build_collision.ps1 -Test`; cross-build for JetPack 6 on Windows or
+Linux x86_64 with `python scripts/build_release.py --bootstrap` (or on Windows
+PowerShell with `./scripts/build_jetson.ps1 -Offline -Package robot_collision`).
 
 ABI v3 exposes `rpc_create`, `rpc_query`, `rpc_destroy` and `rpc_abi_version`.
 Creation consumes JSON shapes (convex hull vertices, boxes, spheres, cylinders).

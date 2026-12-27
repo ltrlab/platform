@@ -10,7 +10,8 @@ python scripts/dev.py quick     # the gate's tests that touch what changed since
 
 `check` is the required development gate; `quick` is the shorter lane for changes that leave the motion contract, Rust
 and the locks alone. The workflow is in [DEVELOPMENT.md](../docs/DEVELOPMENT.md), CI in
-[CI_RELEASE_GATE.md](../docs/development/CI_RELEASE_GATE.md). Each run writes a report under `build/dev-check/`.
+[CI_RELEASE_GATE.md](../docs/development/CI_RELEASE_GATE.md). Each run writes a report under `build/dev-check/` (or
+`build/dev-quick/` for `quick`).
 
 The gate runs an explicit list of files (`CORE` in `scripts/dev.py`), not just pytest's default discovery. Plain
 `python -m pytest` runs `tests/unit` and `tests/contract` (`pyproject.toml`). A passing offline gate is not hardware
@@ -19,7 +20,8 @@ qualification: deterministic tests come first, then Linux vcan, Jetson timing an
 On Linux, `tests/conftest.py` hands freed heap back to the system after every test. glibc keeps it otherwise, and the
 workers would grow to about 10 GB each and take a 16 GB CI runner down.
 
-**What the gate leaves out.** Tests that need torch or OpenCV (the environment does not install them), and
+**What the gate leaves out.** Tests that need torch or OpenCV (the environment does not install them, including
+`tests/contract/test_simulation.py`), and
 `tests/unit/test_helm_webrtc_peer.py`, which needs `aiortc` and is run by name from an environment that has it
 (`requirements/helm-webrtc.in`). The Qt and learning checks under `tests/ml/` and `python/tests/ml/` are also explicit
 commands.

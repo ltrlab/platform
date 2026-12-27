@@ -6,9 +6,10 @@ cannot act when it cannot (which camera it waits for, the head pose, the arms ne
 episode ends only itself: its partial file is kept with its reason and Record starts the next one in the same session. The same card runs against the simulator (`helm --sim`, for rehearsal; see
 [Simulate](../getting-started/SIMULATE.md)) and against the robot.
 
-**Status.** The running release records episode format 8 (14 axes, no torque); one real demonstration had been recorded at the
-last count. The code in this repository records [format 9](../data/EPISODE_FORMAT.md) (16 axes with the head, effort and
-velocity, the head camera's pose) and refuses to record without a live head. **Format 9 has never run on the robot.**
+**Status.** [Episode format 9](../data/EPISODE_FORMAT.md) (16 axes with the head, effort and velocity, and the head
+camera's pose) is running on Minerva (104+ teleop episodes and 174 agent episodes recorded; file-level checks pass,
+while mid-episode head-loss and training-server export checks remain unrecorded—see [Status](../STATUS.md)). Capture
+refuses to record without a live head.
 
 ## In the simulator
 
@@ -59,8 +60,9 @@ only, even though the D435 also publishes depth. The head camera moves with the 
 the camera's pose from the head pose feed (`tcp://127.0.0.1:5596`, at most 0.1 s old at the frame's cutoff). That pose is Helm's
 saved head alignment when there is one, else the CAD mount. Stored images' intrinsics are not recorded.
 
-`recording_image_size: [320, 240]` downsamples each 640 x 480 RGB frame by an integer factor with `Image.reduce(2)` (recorded as
-`operation: integer_reduce` with the Pillow version, shapes and RGB order); live previews keep 640 x 480. The profile requests
+`recording_image_size: [320, 240]` downsamples each 640 x 480 JPEG frame during decode with `Pillow.Image.draft`
+(recorded as `operation: jpeg_dct_scale` with the Pillow version, shapes and RGB order), falling back to
+`Image.reduce(2)` (`operation: integer_reduce`) or `BOX` for other sizes; live previews keep 640 x 480. The profile requests
 **15 Hz** (the head publishes about 15 fps and every recorded frame needs a new acquisition from every camera). The wrist
 cameras deliver about 50 fps whatever their configuration asks (measured 2026-11-08); the capture keeps each camera's newest
 8 frames and records the newest set inside the bounds below. Admission bounds:
@@ -103,10 +105,15 @@ off USB) closes that episode's partial file with its reason, and Helm:
 - shows `Episode failed: <reason>. Its partial file is kept` on the task card. **Record** starts the next episode in the
   same session once every camera is fresh again.
 
-A frame is never written with a receiver sample more than 30 ms old where it is admitted. One that ages past that while
-its images are prepared (a pause in the capture process, about 1 frame in 5,000 on 2026-12-20) is not written, and is paired
-again with a newer sample on the next pass, until a period after it was due; its `task_state.admission_retries` counts the
-tries. Only a longer pause, or a receiver that has stopped, fails the episode with `Receiver sample expired before capture`.
+A frame is never written past its freshness bounds. Before failing an episode, capture makes bounded waits—counted in
+`task_state.admission_retries`—without ever restamping or admitting a frame past its bounds:
+
+- **`AdmissionExpired`** (up to 1 period): a receiver sample that ages past 30 ms while images are prepared (about
+  1 frame in 5,000 on 2026-12-20) is discarded and paired again with a newer sample on the next pass. A longer pause,
+  or a stopped receiver, fails the episode with `Receiver sample expired before capture`.
+- **`CameraLate`** (up to `CAMERA_WAIT_PERIODS = 2` periods): waits for a lagging camera to deliver a fresh, in-skew
+  frame before failing.
+- **`HeadStale`** (up to 1 period): waits for a fresh head pose sample before aborting.
 
 A timestamp-skew failure names the camera that fell behind, for example `left_wrist's newest frame is 41 ms older than the
 others' (stalling, or off USB?)`. A failed episode that does not close within 5 seconds stops the capture, as below.

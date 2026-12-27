@@ -39,7 +39,9 @@ order:
 
 1. `10.42.0.1` (the tether or the access point);
 2. the addresses Helm reported last time, wired first;
-3. `minerva.local` (mDNS; the name is the Jetson's host name, the device profile's `hostname`);
+3. `minerva.local` (mDNS; from `config/devices/minerva-production-01-network.json` via `ops.ssh.network_names`, with
+   the device profile's legacy `hostname`, `aizee-rover`, kept immutable because its bytes bind calibration, as
+   fallback);
 4. the device profile's address.
 
 The first that answers and proves to be Minerva wins: its host key is pinned, and the machine id is checked in Helm's

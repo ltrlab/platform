@@ -6,7 +6,7 @@ The task is to pick up the cube with one gripper, pass it to the other, and rele
 
 ## Implemented mechanics and limits
 
-`robot_platform.simulation.task_scene.MinervaTaskScene` uses the generated Minerva model for forward kinematics. The default `collision_proxy` visual mode draws the source collision meshes; `cad` remains available for full CAD visuals. The selected visual mode is recorded in every episode capability manifest. Both modes use identical contact geometry and object physics. Shadows, reflections and offscreen MSAA are disabled for capture; this is an explicit visual approximation, not a measured real-camera appearance model. The whole robot is drawn dark grey, and the scene stands in a house room ("Room and look" below). Colour and backdrop only: the nominal trial is bit for bit the same as before (`scripts/sim/trial_trace.py`). A separate MuJoCo model has one dynamically integrated body: a 36 mm, 35 g cube. The robot consists of FK-posed mocap bodies. A table and five-piece open bucket have ordinary rigid contact geometry. ArmPlant motor dynamics are outside this object scene; contact reaction does not load the arms or change motor response.
+`robot_platform.simulation.task_scene.MinervaTaskScene` (split across `task_scene.py`, XML builders in `task_scene_xml.py`, contact and appearance helpers in `task_scene_contacts.py`, and the subprocess wrapper `TaskSceneView` in `task_scene_view.py` / `task_scene_process.py`) uses the generated Minerva model for forward kinematics. The default `collision_proxy` visual mode draws the source collision meshes; `cad` remains available for full CAD visuals. The selected visual mode is recorded in every episode capability manifest. Both modes use identical contact geometry and object physics. Shadows, reflections and offscreen MSAA are disabled for capture; this is an explicit visual approximation, not a measured real-camera appearance model. The whole robot is drawn dark grey, and the scene stands in a house room ("Room and look" below). Colour and backdrop only: the nominal trial is bit for bit the same as before (`scripts/sim/trial_trace.py`). A separate MuJoCo model has one dynamically integrated body: a 36 mm, 35 g cube. The robot consists of FK-posed mocap bodies. A table and five-piece open bucket have ordinary rigid contact geometry. ArmPlant motor dynamics are outside this object scene; contact reaction does not load the arms or change motor response.
 
 The source finger mesh is concave. MuJoCo's convex hull fills the open jaw, which prevented a valid pinch in an initial contact probe. The scene therefore splits each finger's paddle into convex pieces of its CAD surface: one per 5 mm slab from the tip, each the hull of the surface points in its slab, 20 per finger. The pieces follow the paddle's taper and chamfers. On a 0.5 mm voxel grid they stick out of the CAD by at most 1.8 mm, 95% of it within 1.0 mm. The paddle ends where the finger's cross-section narrows below 80% of its widest, 99 mm up. Above that, the rack and pinion mount sits inside the gripper and is left out of contact. A box fitted to the CAD vertex bounds of the straight terminal 30 mm still marks the grasp frame for `evaluation.reach`, but collides with nothing. Until 2026-10-17 that box was each finger's only contact, and a cube held higher up passed through the finger. Other robot collision meshes retain their source convex geometry. The capability manifest lists every active collision geometry and records the scene XML hash, MuJoCo version, task dimensions and limitations.
 
@@ -20,11 +20,11 @@ The table is 0.28 m above the source model base. The bucket rim is 0.36 m high. 
 
 A dark grey robot against a blurred, warm house room reads better to the cameras than a pitch-black robot. `simulation/room.py` holds that look (`LOOK`, a design choice, not measured):
 
-- **The robot** is dark grey, 0.22 on each channel, through a material with a little specular (0.3, shininess 0.25) so that its edges read, and no reflection (`ROBOT_FINISH`, the capabilities' `robot_finish`). Every robot geom in both visual modes; the source model's colours are not used, and the appearance variation leaves the robot alone. Against the black table its grippers now stand out: in renders of the nominal trial (`scripts/sim/render_look.py`, CAD, 640 x 480), the grippers' mean sRGB luma is 62-84 against the table top's 20-21 in the head view, 71 against 13 in the left's wrist view as it closes on the block, and 45 against 10 in the right's; drawn black they were 7-12, darker than the table top's 10-21.
+- **The robot** is dark grey, 0.22 on each channel, through a material with a little specular (0.3, shininess 0.25) so that its edges read, and no reflection (`task_scene_xml.ROBOT_FINISH`, re-exported by `task_scene`, the capabilities' `robot_finish`). Every robot geom in both visual modes; the source model's colours are not used, and the appearance variation leaves the robot alone. Against the black table its grippers now stand out: in renders of the nominal trial (`scripts/sim/render_look.py`, CAD, 640 x 480), the grippers' mean sRGB luma is 62-84 against the table top's 20-21 in the head view, 71 against 13 in the left's wrist view as it closes on the block, and 45 against 10 in the right's; drawn black they were 7-12, darker than the table top's 10-21.
 - **The room** is the skybox: a house room painted procedurally from the head camera's place (grey walls with a warm tint, a baseboard, a wooden floor of 14 cm planks with grain, a window's light between curtains, a framed picture, a doorway, a couch, a bookshelf, a rug, a ceiling light and a lamp, lit warm, corners darker), then blurred by 11 px (about 2 degrees) so that it reads as out of focus and infinitely far. Each face is painted with a margin of its neighbours so that the blur runs across the seams. `python -m robot_platform.simulation.room` paints the six 512 px faces and the floor's wood into `src/robot_platform/simulation/room/` the same for its seed (`tests/unit/test_room.py` checks that the committed files are what it paints, and where MuJoCo shows each face). No downloads.
 - **The floor plane** carries the same wood (`room/floor.png`, 1024 px over its 4 x 4 m), lit by the scene's lights; the workcell's floor colour is not used. MuJoCo's horizon haze, in the backdrop's colour where its floor meets its walls, fades the plane's far edge into the backdrop. No fog.
 - **The lights** (the headlight and the scene's directional light) are warm, 4500 K, at the strength they had: the colour is scaled to luma 1, so the table, the tags, the box and the block keep their brightness (in the head view the box's mean luma is 104 against 103 before, the block's 188 against 189, the tags' 160 against 160).
-- **Render flags** (`RENDER_FLAGS`, for the scene's cameras and the viewer alike): no shadows, reflections or fog; the skybox and its haze on.
+- **Render flags** (`task_scene_xml.RENDER_FLAGS`, re-exported by `task_scene`, for the scene's cameras and the viewer alike): no shadows, reflections or fog; the skybox and its haze on.
 
 A workcell may give its own look (`look`: `robot_grey`, `room_tone` and `floor_tone` as three factors, `light_kelvin`; SIM_WORKCELL.md), and a training randomization file may draw one per layout (SIM_GENERATION.md): the scene takes the robot's grey and the lights' colour into its model, the floor tone onto the plane's colour, and the room tone onto the backdrop's pixels after compiling (the look is written into the scene's XML as a comment, so `scene_sha256` tells looks apart). The capabilities record the look (`look`) and where the backdrop came from (`room_backdrop`: the painting's seed and each file's sha256).
 
@@ -36,7 +36,7 @@ A pickup requires force-bearing contacts on both opposing fingers of one gripper
 
 ## Process and capture interfaces
 
-`TaskSceneView(scene, joint_map, names, directory=..., metadata=..., viewer=True, camera_roles=("right_wrist", "head"), visual_mode="collision_proxy")` owns physics and capture commands in a separate subprocess. A second owned subprocess owns the visible MuJoCo window and renders one exact MuJoCo state at a time, returning pixels through a fixed shared-memory buffer. The controller sends only the latest paired motor sample; its callback never renders, serializes JSON or writes a pipe. A bounded sender thread and status reader handle IPC. The renderer cannot hold the controller or physics interpreter lock. Its interface is:
+`TaskSceneView(scene, joint_map, names, directory=..., metadata=..., viewer=True, camera_roles=("right_wrist", "head"), visual_mode="collision_proxy")` (`simulation/task_scene_view.py` / `simulation/task_scene_process.py`, re-exported by `task_scene.py`) owns physics and capture commands in a separate subprocess. A second owned subprocess owns the visible MuJoCo window and renders one exact MuJoCo state at a time, returning pixels through a fixed shared-memory buffer. The controller sends only the latest paired motor sample; its callback never renders, serializes JSON or writes a pipe. A bounded sender thread and status reader handle IPC. The renderer cannot hold the controller or physics interpreter lock. Its interface is:
 
 - `show(q, qcmd=None, source_time=None, authority="human", command_valid=True, head=None, lifecycle=None, drives=None)`: nonblocking latest paired receiver-snapshot mailbox. Coordinates use the supplied 14-axis arm motor order (the receiver’s) and joint map. Without a neck (below) the episode appends the neck's two axes at its zero; with one, `head` is the virtual head's latest reading (`HeadTeleop.sample()`) and the episode records it. The adapter must pass q, qcmd and time from the same receiver row and explicitly declare whether that receiver is armed and emitting valid commands. Loss of command validity during a recording aborts it, including a transient loss that might otherwise be overwritten in the latest-sample mailbox. With driven grippers (`TaskSceneView(grippers=...)`), `drives` is the command each gripper's drive holds; the scene moves the jaws under it.
 - `command("reset" | "start_record" | "stop_record", payload=None)`: bounded asynchronous request with an ID. `snapshot()["last_command"]` reports pending, complete or failed.
@@ -84,8 +84,9 @@ robot's 5563-5565 or 5596.
   overview took longer than the capture deadline between two recorded frames.
 
 `TaskSceneView(..., neck=neck_spec(head_profile))` (`simulation/neck.py`) adds the head's neck to the scene, and
-`helm --sim` turns it on when the session has a head. Without it the scene is as before: generation, its head-camera
-layout checks and the evaluation results keep the workcell's fixed head camera.
+`helm --sim` turns it on when the session has a head. The `evaluation run` and `evaluation generate` CLIs also default
+to `--neck config/devices/minerva-head.json`; pass `--neck none` (or omit `neck` on `TaskSceneView` /
+`MinervaTaskScene`) to keep the workcell's fixed head camera.
 
 - **Bodies.** The head-v1 model's (`urdf/minerva/onshape-to-robot-head-v1`) pan and tilt links, `part_6` and
   `awg_rgb_camera_5`, as mocap bodies with their visual meshes. They are drawn only: no contacts, not in
@@ -156,7 +157,8 @@ failed.
   bounds, workcell constants, contact names built only for a snapshot):
   - **The audit's shortcut.** While every robot body stays inside bounds 1 cm larger than its own that the cull's
     own comparisons found clear of the table, the bucket and the other arm, the cull would find nothing, and it
-    is not run (`CLEAR_GROWTH_M`, `_clear_of_everything`).
+    is not run (`task_scene_xml.CLEAR_GROWTH_M`, `task_scene_contacts._clear_of_everything`; `randomize_appearance`
+    also lives in `task_scene_contacts.py`).
   - **Posed steps worked out ahead.** With posed grippers (`helm --sim`), where the robot's geoms are at each step
     does not depend on the physics, so an update works every step's pose, surface velocities and the audit's
     bounds out first, as arrays (`_posed_steps_ahead`). Driven grippers keep the step-at-a-time loop.
@@ -194,9 +196,10 @@ run faulted before recording: the probe pressed Enable 91 ms after Idle, the gua
 (`invalid_state`) and the receiver stopped itself. It did not recur in six other runs and is not investigated here.
 
 **Recording what the robot's capture records** (2026-12-09, the same machine). `helm --sim` now records the capture
-profile's camera roles at its rate (`TeleopSession._simulated_capture`: `--capture-profile`, else
-`config/devices/minerva-task-capture.json`, three cameras at 15 Hz), as the robot's capture and the generator do;
-before, it recorded the right wrist and the head at 20 Hz. `TaskSceneView` keeps its own defaults for other callers.
+profile's camera roles at its rate (`helm/teleop_session_config.py`, `TeleopSession._simulated_capture`:
+`--capture-profile`, else `config/devices/minerva-task-capture.json`, three cameras at 15 Hz), as the robot's capture
+and the generator do; before, it recorded the right wrist and the head at 20 Hz. `TaskSceneView` keeps its own defaults
+for other callers.
 
 | Run (30 s, three cameras at 15 Hz, the neck on) | Frames | Achieved | Largest frame gap | Faults |
 | --- | --- | --- | --- | --- |

@@ -24,6 +24,8 @@ hardware fallback. Existing systemd units set the appropriate profile.
 | `config/hardware_minerva_left.yaml` | `canL` | `5555 / 5556` |
 | `config/hardware_minerva_right.yaml` | `canR` | `5575 / 5576` |
 
+Shipped profiles bind loopback (`127.0.0.1`) by default.
+
 Minerva runs two controller processes. The profile parser retains the
 historical `wheels`, `swivel`, and `arm` grouping; Minerva uses those groups to
 represent its per-arm motors. Do not substitute one robot's profile for another.

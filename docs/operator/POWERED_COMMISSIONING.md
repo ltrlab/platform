@@ -38,10 +38,11 @@ transmission mapping and interface identities are configuration data.
 | `motor_diagnostics` | MCU UID, firmware, stop feedback and whitelisted typed parameter reads; no enable |
 | `zero_torque_trial` service mode | Stopped watchdog setup before socket readiness; explicit single-actuator nominal zero feedforward/P/D enable, at most 250 ms; no move commands |
 | `motor_watchdog_trial` executable | Pinned single-actuator watchdog write/readback and command-loss experiment; optional separately authorized bounded jog or breakaway ramp |
-| `teleop` service mode | One arm (one CAN bus) under leases, expiring collision envelopes and stops; the same watchdog and reference gates as `zero_torque_trial` before socket readiness; single-use enable; requires `--allow-powered-teleop --confirm-reference-pose`. Started by Helm's live teleop (see [Helm](HELM_MANUAL.md#teleop)) |
+| `teleop` service mode | One or both arms under leases, expiring collision envelopes and stops; the same watchdog and reference gates as `zero_torque_trial` before socket readiness; single-use enable; requires `--allow-powered-teleop --confirm-reference-pose`. |
+| `teleop_direct` service mode | Production collision-disabled mode for one or both arms (100 Hz direct position commands); the same watchdog, reference and lease gates, single-use enable; requires `--allow-powered-teleop --confirm-reference-pose`. Started by Helm's live teleop (see [Helm](HELM_MANUAL.md#teleop)) |
 
 Physical service trials require `--allow-powered-trial` and a finite duration
-no longer than 30 seconds. Outside the one-arm `teleop` mode, the service
+no longer than 30 seconds. Outside the `teleop` and `teleop_direct` modes, the service
 rejects physical `move` requests; its
 `bounded_jog_trial` and `breakaway_trial` profiles cannot arm through the network
 service. The finite standalone executable is the only physical movement path. The GUI
@@ -162,11 +163,13 @@ Position and effort are motor-side quantities until transmission calibration.
 ./.venv-dev/Scripts/python.exe -m pytest tests/unit tests/contract -q
 ```
 
-The cross-build produces `control_harness`, `guarded_controller` and
-`motor_watchdog_trial` for AArch64. It does not deploy or operate hardware.
-For synthetic Linux tests, create and bring up `vcanGuardL` and `vcanGuardR`, then:
+The cross-build produces `control_harness`, `guarded_controller`, `head_controller` and
+`motor_watchdog_trial` for AArch64 (all built by `robot_control` with `--features linux-service`). It does not deploy
+or operate hardware. For synthetic Linux tests, build the native Linux binaries and create and bring up `vcanGuardL`
+and `vcanGuardR`, then:
 
 ```sh
+cargo build --release --locked -p robot_control --features robot_control/linux-service
 PYTHONPATH=src python3 scripts/guarded_vcan_bench.py \
   --binary rust/target/release/guarded_controller --cycles 1000 \
   --output simulation_runs/guarded-vcan-new

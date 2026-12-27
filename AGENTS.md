@@ -20,7 +20,8 @@ the status file.
 
 - `python scripts/dev.py setup` creates this checkout's `.venv-dev` from the
   hash-locked development requirements. `python scripts/dev.py check` builds and
-  tests Rust, then runs required control contracts with zero skips/xfails.
+  tests Rust, then runs the required offline unit, contract, and browser-script
+  tests (`CORE` in `scripts/dev.py`) with zero skips/xfails.
 - A small change that leaves the motion contract, Rust and the locks untouched may
   be deployed (with the deployment owner's approval) once `python scripts/dev.py
   quick` passes; it runs the gate's tests that touch what changed since the last

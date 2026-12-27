@@ -35,16 +35,17 @@ This crate provides a standalone service that:
 │          └────────┬────────┘                       │
 │                   │                                │
 │                   ▼                                │
-│          ┌─────────────────┐                       │
-│          │   ZMQ PUB       │                       │
-│          │   tcp://*:5561  │                       │
-│          └─────────────────┘                       │
+│          ┌───────────────────────┐                 │
+│          │   ZMQ PUB             │                 │
+│          │   tcp://127.0.0.1:5561│                 │
+│          └───────────────────────┘                 │
 └─────────────────────────────────────────────────────┘
 ```
 
 ## Message Format
 
-Published as `TelemetryMessage` JSON on ZMQ port 5561:
+Published as **MessagePack** (`rmp_serde::to_vec_named`) encoding a `TelemetryMessage` on ZMQ port 5561 (shown as
+JSON for readability):
 
 ```json
 {
@@ -93,7 +94,7 @@ lidars:
 network:
   device:
     zmq:
-      lidar_pub: "tcp://*:5561"
+      lidar_pub: "tcp://127.0.0.1:5561"
 ```
 
 ## Building
@@ -123,7 +124,8 @@ export RUST_LOG=info
 
 ## Dependencies
 
-- **rplidar_drv** (0.6): RPLiDAR SDK bindings
+- **rplidar_driver**: RPLiDAR driver (git dependency pinned in root `Cargo.lock`)
+- **rmp-serde**: MessagePack serialization
 - **serialport** (4.2): Cross-platform serial port access
 - **tokio**: Async runtime
 - **zmq**: ZeroMQ bindings
@@ -143,14 +145,15 @@ The service is designed for robustness:
 Subscribe to telemetry with Python:
 
 ```python
+import msgpack
 import zmq
 
 ctx = zmq.Context()
 sub = ctx.socket(zmq.SUB)
-sub.connect("tcp://192.168.0.27:5561")
+sub.connect("tcp://127.0.0.1:5561")  # or tcp://<robot-address>:5561 over an SSH tunnel
 sub.subscribe(b"")
 
-msg = sub.recv_json()
+msg = msgpack.unpackb(sub.recv(), raw=False)  # or robot_platform.transport.wire.unpack_msg(sub.recv())
 print(f"Received {len(msg['lidar_scans'])} scans")
 ```
 

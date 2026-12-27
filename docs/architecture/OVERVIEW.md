@@ -32,7 +32,7 @@ robot option. `lift` is declared in Minerva's definition but inactive: there is 
 | Process | Where | What it does |
 |---|---|---|
 | **Helm** (`helm --on-robot`, user service `minerva-helm`) | Jetson | The operator web UI and API: login, one device in control, Check, Limits, Leaders, Teleop, Tune, Replay, settings, the camera relay, the headset page. It starts a loop process per session and never runs a control loop inside itself. Entry: `src/robot_platform/helm/cli.py`; installed by `src/robot_platform/ops/helm_service.py`. Details in [HELM_ON_JETSON.md](HELM_ON_JETSON.md). |
-| **Loop process** (`helm.edge`, with `helm/teleop.py`) | Jetson, CPUs 4-5 | One per session: teleop, a Tune sweep or a Replay/policy source. It reads the leader link, runs the control cycle (100 Hz in the production profile), drives the receivers, feeds recording, and sends views back to Helm. |
+| **Loop process** (`helm.edge`, with `helm/teleop.py`, `teleop_{setup,tick,faults}.py`) | Jetson, CPUs 4-5 | One per session: teleop, a Tune sweep or a Replay/policy source. It reads the leader link, runs the control cycle (100 Hz in the production profile), drives the receivers, feeds recording, and sends views back to Helm. |
 | **Rust receiver** (`guarded_controller`, from `rust/control_core`) | Jetson, child of the loop | Owns both arms' CAN buses. Checks every command (limits, speed, lease, watchdogs, optional collision envelope) and stops the motors itself. ZMQ at `tcp://127.0.0.1:5590`. See [GUARDED_CONTROLLER.md](GUARDED_CONTROLLER.md). |
 | **Head controller** (`head_controller`, `rust/control_core/src/bin/head_controller.rs`) | Jetson | Drives the two Feetech neck servos; ZMQ at `tcp://127.0.0.1:5591`, head pose published at `tcp://127.0.0.1:5596`. Python side: `src/robot_platform/neck/`. |
 | **Camera publishers** (`python/nodes/gripper_camera_node.py` for the wrists, `camera_node.py` for the head) | Jetson, CPUs 0-2 | Multipart ZMQ PUB of JPEG frames: left wrist 5563, right wrist 5565, head 5564; wrist control ports 5573/5574. Units: `minerva-left-wrist`, `minerva-right-wrist` and `aizee-scene-cam` (the head D435; the name predates Minerva). |
@@ -58,7 +58,7 @@ receivers and capture to cameras is MessagePack over ZMQ on loopback. Leader lin
 
 ### Data flow into episodes
 
-Task capture (`helm/task_capture.py`, `helm/task_capture_process.py`, profile `config/devices/minerva-task-capture.json`)
+Task capture (`helm/task_capture.py`, `helm/task_capture_process.py`, `helm/task_capture_cache.py`, profile `config/devices/minerva-task-capture.json`)
 runs beside the receiver. It is read-only: its worker subscribes to the three camera sockets, takes one immutable paired
 receiver row per control cycle from the loop, and `data/task_capture.TaskEpisodeWriter` writes `task_episode_*.hdf5`
 atomically on the Jetson (`~/minerva/evidence`). Replay (`helm/episodes.py`) reviews episodes in place; Keep/Discard
@@ -73,7 +73,7 @@ policy mode (`teleop/episode_source.py`, `teleop/policy_source.py`) feed the sam
 | 4, 5 | AIZEE (5 adds the scene camera) | `data/formats/aizee.py`, AIZEE collector | Legacy; read by the AIZEE training code. |
 | 6, 7 | Minerva, 17-slot arrays | `data/formats/minerva.py`, the older `collect_minerva` collector (7 adds segments) | Legacy collector output. |
 | 8 | Minerva, 14 axes, no torque | Helm task capture | What the running release recorded. Still read by export, Replay and the episode source. |
-| 9 | Minerva, 16 axes with effort, velocity and head pose | Helm task capture (`data/roster.FORMAT_VERSION`) | **Current in the code. Never run on the robot.** Recording refuses without a live head. |
+| 9 | Minerva, 16 axes with effort, velocity and head pose | Helm task capture (`data/roster.FORMAT_VERSION`) | **Current in the code and proven on Minerva** (see [docs/STATUS.md](../STATUS.md)). Recording refuses without a live head. |
 
 Policy mode drives 14 axes, takes a policy's joints by name and refuses any other set (`data/lerobot_policy.py`), so a
 16-axis policy cannot drive the robot yet. The exporter's `--joints left,right` cuts format 9 to those 14.
@@ -89,14 +89,17 @@ Policy mode drives 14 axes, takes a policy's joints by name and refuses any othe
 | `settings/` | Packaged per-robot defaults, layered JSON overlays, endpoint validation. |
 | `apps/` | `launcher.py`: the older launch adapters for the legacy collectors and trainers in `python/`. |
 | `transport/` | MessagePack wire envelopes (`wire.py`) and network discovery. |
-| `control/` | Robot session and freshness, the Python side of the guarded motion contract (approach, collision envelope, guarded config, live receiver start-up, scheduling), calibration, mechanical zero and servo analysis. Motion checks are enforced in Rust (`rust/control_core`); Python prepares and audits them. |
+| `control/` | Robot session and freshness, the Python side of the guarded motion contract (approach, collision envelope, guarded config, live receiver start-up, scheduling), calibration, mechanical zero and servo analysis (`servo_sweep_{types,analysis}.py`). Motion checks are enforced in Rust (`rust/control_core`); Python prepares and audits them. |
 | `teleop/` | Leader input and mapping, the leader link, the GELLO bridge, direct and guarded lifecycles, supervisor, episode, policy and headset sources, VR arm control. |
-| `helm/` | The operator application: aiohttp server and static UI (`static/`, including `xr*.js` for the headset), access control, loop edge, teleop session, Check, Limits, Tune, cameras and WebRTC relay, task capture, Replay, head setup and headset teleop (`xr.py`, `head_teleop.py`). |
+| `helm/` | The operator application: aiohttp server (`server.py`, `server_routes_{device,teleop,media}.py`) and split static UI (`static/`, including `xr*.js` for the headset), access control, loop edge, teleop session (`teleop.py`, `teleop_{setup,tick,faults}.py`), MCP agent (`agent.py`, `agent_planner.py`), Check, Limits, Tune (`tune*.py`), cameras and WebRTC relay, task capture (`task_capture*.py`), Replay, head setup and headset teleop (`xr.py`, `head_teleop.py`, `head_process.py`). |
 | `neck/` | Feetech neck: bus access, head pose, clearance, setup and the CLI. |
-| `ops/` | Everything installed or deployed on the Jetson from the build PC: release build and deploy, `helm_service`, `helm_robot` (dependencies, meshes, bridge package), `network`, `ups`, `cpu_partition`, Check and smoke tests, SSH pinning. |
+| `ops/` | Everything installed or deployed on the Jetson from the build PC: release build and deploy, `helm_service`, `helm_robot` (dependencies, meshes, bridge package), `network`, `ups`, `cpu_partition`, `realtime`, Check and smoke tests, SSH pinning. |
 | `data/` | Episode writers (`formats/`), task capture, the roster of axes, LeRobot export and policy loading, provenance. |
+| `real2sim/` | Workcell capture, Gaussian splat backdrops, measurements and replay of real demonstrations in simulation. |
+| `rl/` | Simulation reinforcement-learning practice and training from demonstrated motion. |
+| `training/` | One-PC training pipeline, job runner and report server. |
 | `evaluation/` | N-trial closed-loop policy evaluation against simulation or the robot. |
-| `simulation/` | Loopback simulator, MuJoCo plant, task scene and workcell, collision queries, limit sweeps, model audit. |
+| `simulation/` | Loopback simulator, MuJoCo plant, task scene (`task_scene_{xml,contacts,view}.py`) and workcell, collision queries, limit sweeps, model audit. |
 | `models/`, `viewer/` | Mechanical profiles (URDF, MJCF, physics audit) and the shared model viewer. |
 | `vision/` | Camera geometry, fiducial board, wrist and head alignment solves. |
 | `characterization/` | Actuator manual audit, response fits, sim-to-real comparison. |

@@ -16,7 +16,9 @@ Task capture episodes are HDF5 files named `task_episode_<uuid>.hdf5`, written b
 | 8 | Helm's task capture before the head was recorded | 14 (arms, grippers) | The exporter, Replay, `minerva_dataset.py` |
 | **9** | **Helm's task capture now, and the simulator's generator** | **16 (adds the head)** | The exporter, Replay, `minerva_dataset.py` |
 
-Format 9 is current. The robot's running release still recorded format 8; format 9 has never run on the robot.
+Format 9 is current and running on Minerva (104+ teleop episodes and 174 agent episodes recorded; file-level checks
+pass, while mid-episode head-loss and training-server export checks remain unrecorded—see
+[First live check of format 9](#first-live-check-of-format-9)).
 
 Format 9 records the **whole robot**: 16 axes, the arms' measured effort and velocity, and the head's pose. Format 8
 recorded the two arms and grippers alone (14 axes) and is still read by the exporter, Replay and the episode source.
@@ -38,7 +40,8 @@ motor's sign, scale and offset onto its URDF joint. `head_pan` drives `neck_z` a
 
 ## Datasets
 
-`T` is the number of frames. Every dataset is chunked one row per frame and compressed with gzip.
+`T` is the number of frames. Numeric and image datasets are chunked `(1, *shape)` with gzip (level 1); string datasets
+(`authority`, `task_state`) are chunked `(64,)` without compression.
 
 | Dataset | Shape, type | Contents |
 | --- | --- | --- |
@@ -54,7 +57,7 @@ motor's sign, scale and offset onto its URDF joint. `head_pan` drives `neck_z` a
 | `actions` | `[T, 16]` float32 | The next frame's `qcmd`; the last row repeats its own. |
 | `action_valid` | `[T]` bool | False on the last row and before any change of authority. |
 | `authority` | `[T]` string | `human`, `policy`, `correction`, `agent` (an AI agent drove it through Helm's MCP endpoint, `helm.agent`) or `scripted_fixture`. |
-| `task_state` | `[T]` string | JSON per frame: camera, receiver and head provenance, task events. Live frames also carry `capture_admission_at` and `admission_retries` (tries of that frame whose sample expired while its images were prepared). |
+| `task_state` | `[T]` string | JSON per frame: `lifecycle`, camera, receiver and head provenance (`cameras.<role>.image_transform`, e.g. `jpeg_dct_scale` via `Pillow.Image.draft`), task events. Live frames also carry `capture_admission_at` and `admission_retries` (retries of that frame after bounded `CameraLate`, `HeadStale`, or `AdmissionExpired` waits). |
 | `timestamps/telem` | `[T]` float64 | The paired receiver sample's source time, s. Strictly increasing. |
 | `timestamps/head` | `[T]` float64 | The head sample's time, in the same clock. Never later than `timestamps/telem`. |
 | `timestamps/head_valid` | `[T]` bool | True where the frame has a head sample. |
@@ -81,9 +84,10 @@ motor's sign, scale and offset onto its URDF joint. `head_pan` drives `neck_z` a
 The head runs on its own receiver and publishes its rows locally (`neck.head_pose.HeadPoseFeed`,
 `tcp://127.0.0.1:5596`, one row per 40 ms cycle). Each live frame takes the newest head row that capture had
 **received** by the frame's receiver cutoff and that is at most `head.max_age_s` (0.1 s) old at that cutoff. Without
-one, the frame is not recorded and capture reports it is waiting for the head. A row may serve two consecutive frames,
-because its own time is recorded. `task_state.head` records the row's publisher time, receive time and age at the
-cutoff.
+one before recording starts, capture reports it is waiting for the head; during an active recording, a brief
+`HeadStale` waits up to 1 period before aborting the episode (and never admits a stale head sample). A row may serve
+two consecutive frames, because its own time is recorded. `task_state.head` records the row's publisher time, receive
+time and age at the cutoff.
 
 The camera pose is computed from the neck angles: from Helm's saved head alignment when there is one, else from the CAD
 mount. The arms are not moved by this; recording the head adds no work to the arms' control loop.
@@ -100,6 +104,7 @@ mount. The arms are not moved by this; recording the head adds no work to the ar
 | `authority_scope` | `whole_robot`: one authority per frame, covering both arms and the head. |
 | `torque_units`, `action_units` | Text, as above. |
 | `action_space`, `action_semantics` | `absolute`; next paired receiver `qcmd`. |
+| `requires_action_valid_mask` | `True` (consumers must honour `action_valid`). |
 | `hz` | The requested recording rate. The achieved rate is in the timestamps. |
 | `camera_roles` | JSON list of the recorded cameras. |
 | `data_source` | `real` or `simulation`. |
@@ -107,6 +112,7 @@ mount. The arms are not moved by this; recording the head adds no work to the ar
 | `language_instruction` | The task, in the words the operator typed in Helm's **Task** box when the episode started; the generator's or the simulated scene's task in simulation; empty when none was named. |
 | `collected_at` | ISO 8601 UTC. |
 | `complete`, `frame_count` | Set when the episode is finished. A `.partial.hdf5` was never finished. |
+| `final_task_state` | JSON string of the last frame's `task_state`. |
 | `capture_eligible` | Capture's own checks passed. A scripted fixture never is. |
 | `training_promoted`, `sim2real_validated` | Always false at capture; review is a separate step. |
 
@@ -115,12 +121,15 @@ mount. The arms are not moved by this; recording the head adds no work to the ar
 - Apply `action_valid` over a whole action chunk: a chunk must not cross an authority change or the episode's end.
 - Use a reading only where its mask is true. NaN is never replaced by zero.
 - LeRobot export (`python -m robot_platform.data.lerobot_export`) writes `observation.state` = `qpos` and `action` =
-  `actions` over all 16 axes, or with `--joints left,right` over the arms alone, each column found by its name. It adds `observation.effort`, `observation.velocity` and `observation.head_camera_pose`
-  only when every exported row has them. Episodes that differ in axes, cameras, image size or those extras are never
-  mixed in one dataset.
+  `actions` over all 16 axes, or with `--joints left,right` over the arms alone, each column found by its name. It adds
+  `observation.effort`, `observation.velocity` and `observation.head_camera_pose` only when every exported row has them,
+  and writes `meta/modality.json` alongside `meta/minerva_provenance.json`. The default fallback task is empty
+  (`TASK = ''`), so recordings with empty `language_instruction` require `--task`. Agent-driven episodes are refused
+  unless `--include-agent-outcomes` is passed; `--require-privacy-cleared` enforces `"privacy_cleared": true` in
+  `reviews.jsonl`. Episodes that differ in axes, cameras, image size or those extras are never mixed in one dataset.
 - A policy trained on all 16 axes cannot yet run on the robot: Helm's policy mode drives the 14 arm axes and refuses a
-  policy with other joints (`data/lerobot_policy.py`). One trained on an arms-only export can. Driving the head from a
-  policy is future work.
+  policy with other joints (`data/lerobot_policy.py`, `data/remote_policy.py`). One trained on an arms-only export can.
+  Driving the head from a policy is future work.
 - Training from these files is in [TRAINING.md](TRAINING.md).
 
 ## First live check of format 9
@@ -143,10 +152,11 @@ which nobody has looked at. Steps 6 and 7 are not on record. The whole check:
    - The recorded rate is about 15 Hz (`frame_count` over the span of `timestamps/telem`).
 6. Record again and stop the head's service partway through. The episode is aborted: it stays a `.partial.hdf5`, is
    never published as complete, and the exporter skips it.
-7. Export the good episode and check it on the training server ([TRAINING.md](TRAINING.md)):
+7. Export the good episode and check it on the training server ([TRAINING.md](TRAINING.md)) (`--task` is required if
+   any exported recording has an empty `language_instruction`):
    ```bash
    python -m robot_platform.data.lerobot_export --evidence <copy of ~/minerva/evidence> --out datasets/check \
-       --include-unreviewed
+       --include-unreviewed --task "<task description>"
    python scripts/training_server/check_lerobot_dataset.py datasets/check <source episode.hdf5>
    ```
    The checker's first line lists the extras; `observation.effort`, `observation.velocity` and
