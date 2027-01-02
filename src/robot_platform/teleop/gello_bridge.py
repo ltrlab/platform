@@ -143,6 +143,8 @@ class BridgeSession:
         try:
             self.send(['hello', {'version': VERSION, 'host': self.host, 'synthetic': self.synthetic}])
             welcome = read_frame(self.reader)
+            if isinstance(welcome, list) and welcome[:1] == ['error'] and len(welcome) >= 3:
+                raise RuntimeError(str(welcome[2]))
             if not (isinstance(welcome, list) and welcome[:1] == ['welcome'] and isinstance(welcome[1], dict)):
                 raise RuntimeError(f'Unexpected first answer from Helm: {welcome!r:.200}')
             if welcome[1].get('version') != VERSION:

@@ -153,8 +153,6 @@ class _TeleopRecordingReplayMixin:
         within 0.25 s of an episode's end, while the next one's reading process ran. With `hold` (the session's start)
         autoplay waits for it, so it runs before the arms are powered. `first`: (name, source) already read."""
         import subprocess
-        import sys
-        import threading
 
         r = self._replay
         if first is not None:
@@ -201,8 +199,6 @@ class _TeleopRecordingReplayMixin:
         source, so nothing here holds the interpreter for long: a JSON parse of it once held the loop's cycles about
         10 ms (2026-12-21). The loop takes it once read (_replay_take_read)."""
         import subprocess
-        import sys
-        import threading
 
         from robot_platform.teleop.episode_source import EpisodeSource, check_episode, decode
 
@@ -508,6 +504,7 @@ class _TeleopRecordingReplayMixin:
             closing=self._pedal_closing,
             task=self._pedal_task if task is None else task,
             driver=getattr(self, 'driver', None),
+            refusal=getattr(self, '_last_refusal', None),
         )
 
     def prepare_pedal(self, payload):

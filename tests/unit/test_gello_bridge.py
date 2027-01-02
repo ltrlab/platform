@@ -363,3 +363,49 @@ def test_a_sample_that_crosses_the_leaders_close_does_not_reopen_them(hub):
         assert request not in hub._leaders
     finally:
         sock.close()
+
+
+@LIVE
+def test_another_host_cannot_evict_a_bridge_serving_a_session_link(hub, tmp_path):
+    """A second PC running an idle GELLO bridge must not kick off a bridge actively serving a live teleop session's
+    leader link (2027-01-01: desktop bridge without arms evicted laptop bridge mid-session, breaking Engage)."""
+    import socket
+
+    session, _ = attach(hub, tmp_path, host='laptop-with-arms')
+    wait_until(lambda: hub.connected and hub.snapshot()['host'] == 'laptop-with-arms')
+    robot = LeaderLinkInput(KEY, PROFILE, bind=('127.0.0.1', 0), timeout_s=0.5)
+    try:
+        link = hub.serve_link(PROFILE, KEY, robot.address)
+        robot.wait_for_pc(15.0)
+        first = robot.poll()
+
+        intruder = socket.create_connection(('127.0.0.1', hub.port))
+        try:
+            writer, reader = intruder.makefile('wb'), intruder.makefile('rb')
+            write_frame(
+                writer, {'relay': hub_module.VERSION, 'token': hub.token, 'peer': '192.0.2.224', 'server': None}
+            )
+            write_frame(writer, ['hello', {'version': hub_module.VERSION, 'host': 'desktop-no-arms'}])
+            reply = read_frame(reader)
+            assert reply[0] == 'error' and 'laptop-with-arms' in reply[2]
+        finally:
+            intruder.close()
+
+        assert hub.connected and hub.snapshot()['host'] == 'laptop-with-arms'
+        assert hub.snapshot()['conflict']['kept'] == 'laptop-with-arms'
+        second = robot.poll()
+        assert second['left'].sequence > first['left'].sequence and robot.fault is None
+        link.close()
+    finally:
+        robot.close()
+
+    # Once no link or stream is active, another host may still take over the idle hub.
+    other = socket.create_connection(('127.0.0.1', hub.port))
+    try:
+        writer, reader = other.makefile('wb'), other.makefile('rb')
+        write_frame(writer, {'relay': hub_module.VERSION, 'token': hub.token, 'peer': '192.0.2.224', 'server': None})
+        write_frame(writer, ['hello', {'version': hub_module.VERSION, 'host': 'desktop-no-arms'}])
+        assert read_frame(reader)[0] == 'welcome'
+        wait_until(lambda: hub.connected and hub.snapshot()['host'] == 'desktop-no-arms')
+    finally:
+        other.close()

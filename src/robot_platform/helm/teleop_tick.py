@@ -173,6 +173,7 @@ class _TeleopCoreTickMixin:
         from robot_platform.teleop.guarded_lifecycle import minerva_action
 
         self._input_timing = {}
+        self._last_refusal = None
         if getattr(self, '_head_restarting', False) and not self.head.restart_pending:
             self._head_restarting = False
             self._head_restarted(self.head.restart_refused)
@@ -376,6 +377,8 @@ class _TeleopCoreTickMixin:
         elif action == 'engage' and target is None:
             notice = f'[{key}] Engage needs live leaders: {self.input_error or "sample arrived late; press T again"}'
             action = None
+        if key and action is None and notice:
+            self._last_refusal = notice
         if self._last_start is not None:
             self.largest_gap_ms = max(self.largest_gap_ms, (started - self._last_start) * 1000)
         self._last_start = started

@@ -281,7 +281,11 @@ class Pedals:
             # Taking over or handing back holds and switches who drives: both must have happened.
             switched = {'take_over': 'leaders', 'hand_back': 'policy'}.get(action, context.get('driver'))
             if context.get('fault') or state not in allowed or context.get('driver') != switched:
-                error = 'Pedal transition was not confirmed by the control worker'
+                error = (
+                    context.get('refusal')
+                    or context.get('fault')
+                    or 'Pedal transition was not confirmed by the control worker'
+                )
         if error is None:
             if action in ('pause', 'take_over', 'hand_back'):
                 self.paused = True

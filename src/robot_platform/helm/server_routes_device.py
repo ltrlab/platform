@@ -158,13 +158,10 @@ def build_device_handlers(ctx):
     access = ctx['access']
     body = ctx['body']
     grippers = ctx['grippers']
-    need_teleop = ctx['need_teleop']
     need_tune = ctx['need_tune']
     calibration = ctx['calibration']
     camera_video = ctx['camera_video']
-    cameras = ctx['cameras']
     check = ctx['check']
-    connection = ctx['connection']
     display = ctx['display']
     head_alignment = ctx['head_alignment']
     head_alone = ctx['head_alone']
@@ -550,10 +547,6 @@ def build_device_handlers(ctx):
             raise ValueError('The 3D view has no head model to preview')
         xr_preview['on'] = payload['on']
         return state_response()
-
-    def need_tune():
-        if tune is None:
-            raise ValueError('Helm was started without a teleop profile')
 
     async def tune_configure(request):
         payload = await body(request)
