@@ -927,4 +927,9 @@ def _restart(head, loop, placement):
     return HeadLoop(head, placement=placement).start(), None
 
 
-from .head_process import HeadProcess  # noqa: E402, F401
+def __getattr__(name):
+    if name == 'HeadProcess':
+        from .head_process import HeadProcess
+
+        return HeadProcess
+    raise AttributeError(f'module {__name__!r} has no attribute {name!r}')

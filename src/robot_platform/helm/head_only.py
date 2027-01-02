@@ -99,6 +99,7 @@ class HeadOnlyCore:
     def tick(self, key, started):
         if key:
             self.pedals.invalidate(ended=key in ('H', 'X'))
+        self._last_refusal = None
         head = self.head
         if self.fault:
             if key == 'H':
@@ -118,6 +119,8 @@ class HeadOnlyCore:
         if self.live and self._powered and previous == 'DISABLED' and action not in (None, 'disable'):
             notice = f'[{key}] The head was disabled. Stop the session and start a new one to power it again.'
             action = None
+        if key and action is None and notice:
+            self._last_refusal = notice
         try:
             record = head.cycle(action, started)
         except Exception:
@@ -246,6 +249,7 @@ class HeadOnlyCore:
             spent=bool(self.live and self._powered),
             closing=self._closing,
             task=None,
+            refusal=getattr(self, '_last_refusal', None),
         )
 
     def prepare_pedal(self, payload):

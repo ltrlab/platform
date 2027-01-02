@@ -75,6 +75,9 @@ class _Link:
                 self.report = self.hub._call(['link_stop', self.request], 'link_report', timeout) or {}
             except BridgeError as exc:
                 self.report = {'error': str(exc)}
+            finally:
+                with self.hub._lock:
+                    self.hub._links.discard(self.request)
         return self.report
 
 
@@ -137,9 +140,12 @@ class BridgeHub:
         self._sock = self.info = self.peer = None
         self._heard = None
         self._replies, self._leaders = {}, {}
-        # The open Leaders streams. A sample for any other crossed its close (the bridge sent it before reading the
-        # close) and is dropped: stored, it kept a closed stream in _leaders for good (1 close in 20, 2026-11-01).
+        # The open Leaders streams and active session links. A sample for any other crossed its close (the bridge sent
+        # it before reading the close) and is dropped: stored, it kept a closed stream in _leaders for good (1 close in
+        # 20, 2026-11-01).
         self._streaming = set()
+        self._links = set()
+        self._conflict = None
         self._ids = iter(range(1, 1 << 62))
         self._closed = False
         threading.Thread(target=self._accept, daemon=True, name='helm-bridge-accept').start()
@@ -181,6 +187,34 @@ class BridgeHub:
                 _send(sock, self._send_lock, ['error', None, f'This Helm speaks bridge version {VERSION}'])
                 return
             path = self.path_of(first.get('peer'))
+            incoming_host = hello[1].get('host')
+            incoming_peer = first.get('peer')
+            refuse = replaced = None
+            with self._lock:
+                now = self.clock()
+                active_host = (self.info or {}).get('host')
+                alive = self._sock is not None and self._heard is not None and now - self._heard <= SILENCE_S
+                busy = bool(self._links or self._streaming)
+                different = bool(
+                    (active_host and incoming_host and incoming_host != active_host)
+                    or (not active_host and self.peer and incoming_peer and incoming_peer != self.peer)
+                )
+                if alive and busy and different:
+                    refuse = (
+                        f'Another GELLO bridge ({active_host or self.peer}) is actively serving leaders; '
+                        'pause this bridge or stop the session first'
+                    )
+                    self._conflict = {
+                        'host': incoming_host,
+                        'peer': incoming_peer,
+                        'kept': active_host or self.peer,
+                        'at': now,
+                    }
+            if refuse is not None:
+                sys.stderr.write(f'helm.bridge: refused {incoming_host} ({incoming_peer}): {refuse}\n')
+                sys.stderr.flush()
+                _send(sock, self._send_lock, ['error', None, refuse])
+                return
             # The bridge pins this computer's host key; its key may only run the relay, so it checks the machine
             # id here instead of over SFTP (ops.ssh.pinned).
             _send(
@@ -198,12 +232,33 @@ class BridgeHub:
                 ],
             )
             with self._lock:
+                now = self.clock()
+                active_host = (self.info or {}).get('host')
+                active_peer = self.peer
                 previous, self._sock = self._sock, sock
-                self.info, self.peer = dict(hello[1]), first.get('peer')
+                if previous is not None and (
+                    (active_host and incoming_host and incoming_host != active_host)
+                    or (not active_host and active_peer and incoming_peer and incoming_peer != active_peer)
+                ):
+                    replaced = (active_host or active_peer, active_peer)
+                    self._conflict = {
+                        'host': incoming_host,
+                        'peer': incoming_peer,
+                        'replaced': active_host or active_peer,
+                        'at': now,
+                    }
+                elif incoming_host and active_host and incoming_host == active_host:
+                    self._conflict = None
+                self.info, self.peer = dict(hello[1]), incoming_peer
                 self.robot_address, self.path = first.get('server'), path
-                self._heard = self.clock()
+                self._heard = now
                 self._replies.clear()
                 self._lock.notify_all()
+            if replaced is not None:
+                sys.stderr.write(
+                    f'helm.bridge: {incoming_host} ({incoming_peer}) replaced idle bridge {replaced[0]} ({replaced[1]})\n'
+                )
+                sys.stderr.flush()
             if previous is not None:
                 # The newest bridge wins; the old relay ends now. close() alone leaves the socket open while its
                 # reader thread holds a file on it: a bridge that moved from Wi-Fi to a cable kept its old relay
@@ -232,6 +287,8 @@ class BridgeHub:
             with self._lock:
                 if self._sock is sock:
                     self._sock = None
+                    self._links.clear()
+                    self._streaming.clear()
                     self._lock.notify_all()
             sock.close()
 
@@ -293,20 +350,27 @@ class BridgeHub:
         """The PC end of a session's leader link, served by the bridge toward `robot` (the loop's link address,
         on the address the bridge reached Minerva at). `local` is the bridge's own business."""
         request = next(self._ids)
-        self._call(
-            [
-                'link',
-                request,
-                {
-                    'profile': profile,
-                    'key': key.hex() if isinstance(key, bytes) else key,
-                    'robot': list(robot),
-                    'real': bool(real),
-                },
-            ],
-            'link_up',
-            LINK_TIMEOUT_S,
-        )
+        with self._lock:
+            self._links.add(request)
+        try:
+            self._call(
+                [
+                    'link',
+                    request,
+                    {
+                        'profile': profile,
+                        'key': key.hex() if isinstance(key, bytes) else key,
+                        'robot': list(robot),
+                        'real': bool(real),
+                    },
+                ],
+                'link_up',
+                LINK_TIMEOUT_S,
+            )
+        except BridgeError:
+            with self._lock:
+                self._links.discard(request)
+            raise
         return _Link(self, request)
 
     def open_leaders(self, profile, rate_hz=50.0):
@@ -336,6 +400,7 @@ class BridgeHub:
                 'heard_s': heard,
                 'robot_address': self.robot_address,
                 'path': self.path,
+                'conflict': dict(self._conflict) if self._conflict is not None else None,
             }
 
     def close(self):

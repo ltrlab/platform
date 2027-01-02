@@ -1,95 +1,10 @@
 """Subprocess owner for Minerva head teleop (extracted from helm.head_teleop)."""
 
-"""The head in a teleop session: its own receiver beside the arms', driven through the same lifecycle (Idle, Enable,
-Engage, Return, Disable) as the arms, one session for both.
-
-Its target is the operator's headset (helm.xr: yaw turns neck_z, pitch turns neck_y, one to one from the headset's
-zero) while a pose is fresh. Without one it holds its last target for a moment, then looks where the operator aimed it
-from Helm (aim), at its zero pose until then. Aimed while the arms hold, it goes there by itself: the operator's hands
-are off the leaders then, which the arms would otherwise follow. Every target goes through the arms' lifecycle classes (the
-direct law: speed caps, alignment, braking near the ends) and the head receiver's own limits. With its shoulder
-clearance saved (neck.clearance), each target keeps clear of the shoulder too, and steps there so its path does.
-
-The head cannot stay at its reference: limp, it droops to where it rests (the user, 2026-10-30). A session starts
-there (its receiver checks the head is still where it was read resting, neck.head.read_rest), Engage raises it
-slowly, and Return (X), or the session's end, takes it back to its reference, then down to where it rested, before
-its torque goes: it is never dropped from straight ahead, and never crosses the shoulder corner on the way. A head
-that faulted is re-armed where its receiver holds it and lowered the same way as its process closes (land). Where it
-rests can lie just past its saved range, on what it droops against: the receiver's range then reaches the rest
-(neck.head.include_rest), while its targets keep to the saved range.
-"""
-
 from collections import deque
-from copy import deepcopy
-import json
 import math
-from pathlib import Path
 import threading
-import time
 
-from robot_platform.neck import clearance
-
-PERIOD_S = 0.04  # The head's commands at 25 Hz (its profile's loop_hz); its receiver ramps each over 40 ms.
-# The head cycles on the arms' ticks, on a grid of PERIOD_S slots: a tick this early still takes its slot (the ticks
-# meet the grid only to float precision), and a late one does not push the next slot. Each command takes a fresh offer
-# just before it goes out, so a gap between two commands must stay under the direct policy's command lifetime (100 ms,
-# less a tick of its service's).
-DUE_SLACK_S = PERIOD_S / 4
-CYCLE_BUDGET_S = 0.035
-POSE_FRESH_S = 0.2  # A headset pose this recent steers the head;
-RETURN_AFTER_S = 1.0  # without one the head holds its last target this long, then returns to its zero pose.
-# With a shoulder clearance, the head's targets step at this share of its speeds: steps the lifecycle takes whole.
-SPEED_SHARE = 0.9
-# The last cycles' timings a fault record keeps (10 s at 25 Hz): how late each started, how long its offer and its
-# command waited for the service, and how much of it the head's thread ran or was preempted.
-TIMINGS = 250
-# Why a restart did not re-arm the head follows its fault after this (HeadTeleop.restart): the receiver re-arms only a
-# head it stopped and still holds (a late command, an expired lease).
-RESTART_FAILED = ' · Restart failed: '
-# The head follows at most this share of its profile's speed, catching up included: its receiver trips at 1.25
-# times that speed (control.approach OVERSPEED_HEADROOM), and coming down at 1.0 rad/s its tilt read 1.30 (2026-11-02).
-FOLLOW_SHARE = 0.7
-
-
-def _thread_usage():
-    """The calling thread's (CPU seconds, involuntary context switches); switches None where the system does not
-    count them per thread (Windows)."""
-    try:
-        import resource
-
-        usage = resource.getrusage(resource.RUSAGE_THREAD)
-        return usage.ru_utime + usage.ru_stime, usage.ru_nivcsw
-    except (ImportError, AttributeError, OSError):
-        return time.thread_time(), None
-
-
-def aimed(request, now, range_, table=None):
-    """Where the operator's request aims the head, as the neck's CAD angles inside its range ({'pan', 'tilt'}, rad):
-    {'pan', 'tilt'}, a missing one staying as `now` has it, or {'table': True}, the workcell's table (`table`)."""
-    if request == {'table': True}:
-        if table is None:
-            raise ValueError('Where the table is is not known: aim the head with its sliders')
-        request = table
-    if not isinstance(request, dict) or not request or set(request) - {'pan', 'tilt'}:
-        raise ValueError('Aim the head with pan and tilt, or at the table')
-    if any(type(value) not in (int, float) or not math.isfinite(value) for value in request.values()):
-        raise ValueError('The head is aimed at finite angles')
-    return {
-        axis: min(max(float(request.get(axis, now[axis])), range_[axis][0]), range_[axis][1])
-        for axis in ('pan', 'tilt')
-    }
-
-
-from .head_teleop import (
-    LAND_S,
-    HeadLoop,
-    HeadTeleop,
-    START_S,
-    _restart,
-    aimed,
-    land,
-    serve_head,
-)
+from .head_teleop import LAND_S, START_S, aimed, serve_head
 
 
 class HeadProcess:

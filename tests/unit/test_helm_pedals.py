@@ -376,3 +376,41 @@ def test_http_pedal_is_authenticated_and_preserves_request_binding(tmp_path):
     finally:
         helm.close()
     assert follower.calls == [request, 'stop']  # Application shutdown retains existing cleanup.
+
+
+def test_failed_pedal_transition_surfaces_control_worker_refusal_and_fault():
+    p = Pedals()
+    c = context('HOLD')
+    intent = p.prepare(edge(p, c, 'c', identity=1), c, 1.0)
+    c['refusal'] = '[T] Engage needs live leaders: No leader reply within 4 ms'
+    result = p.finish(intent, c)
+    assert not result['accepted']
+    assert result['error'] == '[T] Engage needs live leaders: No leader reply within 4 ms'
+
+    p2 = Pedals()
+    c2 = context('HOLD')
+    intent2 = p2.prepare(edge(p2, c2, 'c', identity=1), c2, 1.0)
+    c2['fault'] = 'Receiver faulted: command_expired'
+    result2 = p2.finish(intent2, c2)
+    assert not result2['accepted']
+    assert result2['error'] == 'Receiver faulted: command_expired'
+
+    p3 = Pedals()
+    c3 = context('HOLD')
+    intent3 = p3.prepare(edge(p3, c3, 'c', identity=1), c3, 1.0)
+    result3 = p3.finish(intent3, c3)
+    assert not result3['accepted']
+    assert result3['error'] == 'Pedal transition was not confirmed by the control worker'
+
+
+def test_head_process_imports_cleanly_without_circular_import():
+    import subprocess
+    import sys
+
+    code = (
+        'import robot_platform.helm.head_process as hp; '
+        'from robot_platform.helm.head_teleop import HeadProcess; '
+        'assert hp.HeadProcess is HeadProcess'
+    )
+    done = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
