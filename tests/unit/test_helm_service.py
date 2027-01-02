@@ -262,10 +262,15 @@ def test_run_starts_helm_with_minervas_options_or_says_what_is_missing(tmp_path,
     assert Path(flags['--agent-token']) == p.base / 'helm-agent-token'  # The MCP endpoint's token (helm.agent).
     assert Path(flags['--teleop']) == ROOT / 'config/devices/minerva-teleop.json'
     assert Path(flags['--operator-files']) == p.operator and Path(flags['--mesh-store']) == p.meshes
-    assert Path(flags['--access']) == p.access and '--no-live' in options and '--tls-cert' in options
+    assert Path(flags['--access']) == p.access and '--no-live' not in options and '--tls-cert' in options
     assert os.environ['AIZEE_SSH_KEY_FILE'] == str(p.local_key) and sys.path[0] == str(p.deps / lock)
     assert os.environ['HELM_WEBRTC_DEPS'] == str(webrtc)  # The remote link's worker: its packages, and where it logs.
     assert os.environ['HELM_WEBRTC_EVIDENCE'] == str(p.base / 'evidence') and str(webrtc) not in sys.path
+    # Opting out of the automatic stopped-motor reader still works via --no-live (and in the generated unit).
+    opted_out = []
+    assert helm_service.run(['--no-live'], robot, main=lambda opts: opted_out.append(opts) or 0) == 0
+    assert '--no-live' in opted_out[0]
+    assert '--no-live' in helm_service.unit_text(live=False) and '--no-live' not in helm_service.unit_text()
 
 
 def test_the_mesh_store_gets_the_head_models_meshes_too():

@@ -171,6 +171,7 @@ def build_device_handlers(ctx):
     head_setup = ctx['head_setup']
     headset = ctx['headset']
     joint_zero = ctx['joint_zero']
+    live_view = ctx['live_view']
     maps = ctx['maps']
     network = ctx['network']
     not_checking = ctx['not_checking']
@@ -486,8 +487,10 @@ def build_device_handlers(ctx):
             held = owner()
             if held:
                 raise ValueError(f'The head is read once {held} has ended')
+            live_view.set_head_enabled(True)
             await off_loop(head_setup.start)
         else:
+            live_view.set_head_enabled(False)
             await off_loop(head_setup.stop)
         return state_response()
 

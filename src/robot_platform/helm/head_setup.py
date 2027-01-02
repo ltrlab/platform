@@ -31,6 +31,7 @@ from robot_platform.neck.feetech import RESOLUTION, FeetechError, alarms_of
 from .limits import LimitRecorder
 
 PERIOD_S = 0.1  # The reader polls both servos' positions at 10 Hz,
+ERROR_RETRY_S = 1.0  # Back off when the servos do not answer (e.g. 12 V power off) so polling stays light.
 HEALTH_EVERY = 10  # and their torque, voltage, temperature and alarms once a second.
 FRESH_S = 0.5  # An older reading is not fresh: no reference, confirm or save from it.
 MARGIN_RAD = 0.05  # The servos' own limits sit this far outside the swept range, so Helm's limits trip first.
@@ -118,8 +119,9 @@ class HeadSetup:
                     self.error = None
                 except (FeetechError, OSError, ValueError) as exc:
                     self.error = f'Reading the head: {exc}'
+                delay = ERROR_RETRY_S if self.error is not None else PERIOD_S
             count += 1
-            time.sleep(PERIOD_S)
+            time.sleep(delay)
 
     def _poll(self, count):
         ids = [m['id'] for m in self.motors]

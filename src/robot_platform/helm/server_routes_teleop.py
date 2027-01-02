@@ -162,6 +162,7 @@ def build_teleop_handlers(ctx):
     check = ctx['check']
     episodes = ctx['episodes']
     head_alone = ctx['head_alone']
+    head_setup = ctx['head_setup']
     joint_zero = ctx['joint_zero']
     leaders = ctx['leaders']
     link = ctx['link']
@@ -169,6 +170,7 @@ def build_teleop_handlers(ctx):
     need_episodes = ctx['need_episodes']
     not_checking = ctx['not_checking']
     off_loop = ctx['off_loop']
+    owner = ctx['owner']
     power_ok = ctx['power_ok']
     session = ctx['session']
     simulation_only = ctx['simulation_only']
@@ -185,14 +187,23 @@ def build_teleop_handlers(ctx):
             raise ValueError('Stop the teleop session before connecting to the motors')
         not_checking()
         live_view.set_enabled(True)
+        if not simulation_only:
+            live_view.start()
         if not link.running:
             link.connect()
+        if head_setup is not None and not head_setup.reading and owner() is None:
+            try:
+                await off_loop(head_setup.start)
+            except (OSError, ValueError, RuntimeError):
+                pass
         return state_response()
 
     async def disconnect(request):
         await body(request)
         live_view.set_enabled(False)  # The live view stays off until Connect.
         await off_loop(link.disconnect)
+        if head_setup is not None:
+            await off_loop(head_setup.stop)
         return state_response()
 
     async def limits(request):
