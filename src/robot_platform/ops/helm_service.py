@@ -376,8 +376,8 @@ def authorized(host):
 # -- the unit --------------------------------------------------------------------------------------------------------
 
 
-def unit_text(*, teleop=TELEOP, capture=CAPTURE, live=False):
-    options = f'--teleop {teleop} --capture-profile {capture}' + (' --live' if live else '')
+def unit_text(*, teleop=TELEOP, capture=CAPTURE, live=True):
+    options = f'--teleop {teleop} --capture-profile {capture}' + ('' if live else ' --no-live')
     return f"""[Unit]
 Description=Helm on Minerva: the operator console, served to the operator's devices
 After=network-online.target
@@ -404,7 +404,7 @@ WantedBy=default.target
 
 
 def install(
-    host=None, *, teleop=TELEOP, capture=CAPTURE, live=False, wait_s=60.0, clock=time.monotonic, sleep=time.sleep
+    host=None, *, teleop=TELEOP, capture=CAPTURE, live=True, wait_s=60.0, clock=time.monotonic, sleep=time.sleep
 ):
     host = host or Host()
     p = host.paths
@@ -537,7 +537,12 @@ def run(argv=None, host=None, *, release=ROOT, main=None):
     parser = argparse.ArgumentParser(prog='python3 -m robot_platform.ops.helm_service run')
     parser.add_argument('--teleop', default=TELEOP, help='Teleop profile in config/devices')
     parser.add_argument('--capture-profile', default=CAPTURE, help='Camera capture profile in config/devices')
-    parser.add_argument('--live', action='store_true', help='Start with the stopped-motor reader on')
+    parser.add_argument(
+        '--live',
+        action='store_true',
+        help='Start with the automatic stopped-motor reader on (default; kept for compatibility)',
+    )
+    parser.add_argument('--no-live', action='store_true', help='Start without the automatic stopped-motor reader')
     args = parser.parse_args(argv)
     host = host or Host()
     p = host.paths
@@ -583,7 +588,7 @@ def run(argv=None, host=None, *, release=ROOT, main=None):
         '--agent-token',
         str(p.base / AGENT_TOKEN),
     ]
-    if not args.live:
+    if args.no_live:
         options.append('--no-live')
     if p.cert.is_file() and p.tls_key.is_file():
         options += ['--tls-cert', str(p.cert), '--tls-key', str(p.tls_key)]
@@ -625,7 +630,14 @@ def main(argv=None):
     parser.add_argument('--name', help='authorize-bridge: a name for that PC, e.g. operator-3080')
     parser.add_argument('--teleop', default=TELEOP, help=f'install: teleop profile in config/devices ({TELEOP})')
     parser.add_argument('--capture-profile', default=CAPTURE, help=f'install: capture profile ({CAPTURE})')
-    parser.add_argument('--live', action='store_true', help='install: start Helm with the stopped-motor reader on')
+    parser.add_argument(
+        '--live',
+        action='store_true',
+        help='install: start Helm with the automatic stopped-motor reader on (default; kept for compatibility)',
+    )
+    parser.add_argument(
+        '--no-live', action='store_true', help='install: start Helm without the automatic stopped-motor reader'
+    )
     args = parser.parse_args(argv)
     try:
         if args.action == 'prepare':
@@ -637,7 +649,7 @@ def main(argv=None):
         elif args.action == 'authorize-bridge':
             report = authorize_bridge(args.key, args.name)
         elif args.action == 'install':
-            report = install(teleop=args.teleop, capture=args.capture_profile, live=args.live)
+            report = install(teleop=args.teleop, capture=args.capture_profile, live=not args.no_live)
         elif args.action == 'restart':
             report = restart()
         elif args.action == 'remove':

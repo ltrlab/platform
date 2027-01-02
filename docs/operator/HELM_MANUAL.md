@@ -20,7 +20,7 @@ service, the bridge and the password are installed is in [Install the Jetson](..
 3. Open `https://<robot-address>:8760` on any device, log in, and press **Take control** (a second press confirms if another device holds it). The header should show **In control**,
    **GELLO** and the battery.
 4. Press **Connect**. Helm reads the arms with the motors disabled and the pill shows `Live · frame N · X ms`.
-   (If Helm's service was installed with `--live` it connects by itself.)
+   (Helm on Minerva connects by itself whenever motor power is on, unless installed with `--no-live`.)
 5. **Check** tab: **Run check**. Do not continue unless the stopped stages pass; run the live sweeps as the check asks.
 6. **Teleop** tab: choose **Live** and **Both** (or **Left**/**Right**), **Mode** and **Input**, then **Start session**. Confirm the
    dialog. Wait for the session to be ready.

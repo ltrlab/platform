@@ -255,7 +255,7 @@ def create_app(
             return 'the joint zero'
         return None
 
-    live_view = LiveView(session, link, lambda: owner(arms=True))
+    live_view = LiveView(session, link, lambda: owner(arms=True), head_setup=head_setup, head_owner=owner)
     live_view.enabled = live
 
     async def take_motors(arms=True):
@@ -263,7 +263,7 @@ def create_app(
         head's setup stops reading, so a session's head receiver has its serial port. A session of the head alone
         (`arms` False) leaves the arms' reader running."""
         if head_setup is not None:
-            await off_loop(head_setup.stop)
+            await off_loop(live_view.yield_head)
         if arms and not simulation_only:
             await off_loop(live_view.yield_motors)
 
@@ -696,6 +696,8 @@ def create_app(
             await off_loop(teleop.stop)
         if leaders is not None:
             await off_loop(leaders.disconnect)
+        if head_setup is not None:
+            await off_loop(head_setup.stop)
         if not simulation_only:
             await off_loop(link.disconnect)
         await asyncio.gather(

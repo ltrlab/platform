@@ -45,11 +45,18 @@ def silent_motors(report, reference):
 
 
 class LiveLink:
-    def __init__(self, session, open_client, *, retry_delays=(2.0, 3.0, 5.0)):
+    def __init__(self, session, open_client, *, retry_delays=(2.0, 3.0, 5.0), all_silent_retry_delays=None):
         if not retry_delays or any(delay <= 0 for delay in retry_delays):
             raise ValueError('Positive retry delays are required')
         self.session, self.open_client = session, open_client
         self.retry_delays = tuple(retry_delays)
+        self.all_silent_retry_delays = (
+            tuple(all_silent_retry_delays)
+            if all_silent_retry_delays is not None
+            else (2.0, 5.0, 10.0)
+            if self.retry_delays == (2.0, 3.0, 5.0)
+            else self.retry_delays
+        )
         self._guard = threading.Lock()
         self._thread, self._stop = None, threading.Event()
         self.reconnections = 0
@@ -92,6 +99,8 @@ class LiveLink:
         try:
             client = self.open_client()
             waits = 0
+            last_silent = None
+            roster_count = len(self.session.reference['motors'])
             while True:
                 received = [0]
 
@@ -106,9 +115,17 @@ class LiveLink:
                         f'{exc}. Cleanup was not confirmed; the remote reader brings CAN down when its heartbeat stops'
                     ) from exc
                 self.last_report = final
-                save_json(self.session.evidence / f'link-{uuid.uuid4().hex[:8]}.json', final)
                 if received[0]:
-                    waits = 0
+                    waits, last_silent = 0, None
+                silent = None if final.get('success') else silent_motors(final, self.session.reference)
+                silent_key = tuple(silent) if silent is not None else None
+                # Do not grow the evidence folder on every unpowered retry: keep one file for identical repeats.
+                evidence_name = (
+                    'link-waiting.json'
+                    if silent_key is not None and silent_key == last_silent
+                    else f'link-{uuid.uuid4().hex[:8]}.json'
+                )
+                save_json(self.session.evidence / evidence_name, final)
                 if final.get('success'):
                     if not preview_cleanup_verified(final, self.session.reference):
                         raise RuntimeError('Stopped-reader identity and CAN-down cleanup were not confirmed')
@@ -117,11 +134,12 @@ class LiveLink:
                         continue
                     self._publish('disconnected', 'Disconnected. CAN links are down; motors were never enabled.')
                     return
-                silent = silent_motors(final, self.session.reference)
                 if silent is None or stop.is_set():
                     raise RuntimeError(final.get('error', 'Stopped reader failed'))
+                last_silent = silent_key
                 self.reconnections += 1
-                delay = self.retry_delays[min(waits, len(self.retry_delays) - 1)]
+                delays = self.all_silent_retry_delays if len(silent) >= roster_count else self.retry_delays
+                delay = delays[min(waits, len(delays) - 1)]
                 waits += 1
                 names = ', '.join(silent)
                 self._publish(
